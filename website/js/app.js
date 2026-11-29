@@ -1,4 +1,4 @@
-import { I18N, PROFILES, BENCHMARKS, MODELS, ARCH_HIGHLIGHTS, ROADMAP } from "./data.js";
+import { I18N, PROFILES, BENCHMARKS, MODELS, ARCH_HIGHLIGHTS } from "./data.js";
 
 const state = {
   lang: localStorage.getItem("tm_lang") || "zh",
@@ -29,11 +29,10 @@ function applyLang() {
     langBtn.textContent = state.lang === "zh" ? "EN" : "中文";
   }
   renderProfiles();
+  renderModels();
   renderBenchTabs();
   renderBenchmark();
-  renderModels();
   renderArchHighlights();
-  renderRoadmap();
   updateCliCommand();
 }
 
@@ -162,40 +161,15 @@ function renderArchHighlights() {
     .join("");
 }
 
-function renderRoadmap() {
-  const el = document.getElementById("roadmap-grid");
-  if (!el) return;
-  el.innerHTML = ROADMAP.map((item) => {
-    const statusClass =
-      item.status === "done"
-        ? "status-done"
-        : item.status === "wip"
-        ? "status-wip"
-        : "status-todo";
-    const stage = state.lang === "zh" ? item.stage : item.stageEn;
-    const badge = state.lang === "zh" ? item.badgeZh : item.badgeEn;
-    const desc = state.lang === "zh" ? item.zh : item.en;
-    return `
-      <article class="roadmap-item">
-        <div class="roadmap-top">
-          <span class="roadmap-stage">${stage}</span>
-          <span class="status-pill ${statusClass}">${badge}</span>
-        </div>
-        <p>${desc}</p>
-      </article>
-    `;
-  }).join("");
-}
-
 function updateCliCommand() {
   const mode = document.getElementById("cli-mode")?.value || "run";
   const backend = document.getElementById("cli-backend")?.value || "cuda";
-  const model = document.getElementById("cli-model")?.value || "Qwen3.6-35B-A3B-Q8_0.gguf";
-  const opt = document.getElementById("cli-opt")?.value || "spec";
+  const model = document.getElementById("cli-model")?.value || "Inkling-2-Mini-UD-Q4_K_M.gguf";
+  const opt = document.getElementById("cli-opt")?.value || "default";
   const out = document.getElementById("cli-output");
   if (!out) return;
 
-  const gpuFlag = backend === "cpu" ? "" : ` --${backend}`;
+  const gpuFlag = backend === "cpu" ? " --gpu cpu" : ` --${backend}`;
   let buildLine = "cargo build --release";
   if (backend === "cuda") buildLine = "cargo build --release --features cuda";
   if (backend === "metal") buildLine = "cargo build --release --features metal";
@@ -207,10 +181,8 @@ function updateCliCommand() {
       ? "TM_CUDA_MOE_HOST_OFFLOAD=10 TM_CUDA_MOE_CACHE_EXPERTS=64 "
       : "";
   const extraModelFlags =
-    model.endsWith(".strata")
-      ? " --engram models/Hy4-Flash-Engram-Q8.strata"
-      : model.startsWith("Inkling-2") && opt === "spec"
-      ? " --dspark models/dspark-Inkling-2-Mini-Q8_0.gguf"
+    model.startsWith("Inkling-2") && opt === "spec"
+      ? " -md models/dspark-Inkling-2-Mini-Q8_0.gguf --draft-max 7"
       : "";
 
   let runLine = "";
@@ -229,13 +201,21 @@ function updateCliCommand() {
         : "";
     runLine = `${envPrefix}./target/release/tinymodel run -m models/${model}${extraModelFlags} -p "Explain Rust zero-cost abstractions:" -n 128${gpuFlag}${optFlags}`;
   } else if (mode === "bench") {
-    const optFlags = opt === "spec" && !model.startsWith("Inkling-2") ? " --spec auto" : opt === "q8kv" ? " --kv-type q8_0" : "";
-    runLine = `${envPrefix}./target/release/tinymodel bench -m models/${model}${extraModelFlags} -c 4096 -n 128${gpuFlag}${optFlags}`;
+    const optFlags =
+      opt === "spec" && !model.startsWith("Inkling-2")
+        ? " --spec auto"
+        : opt === "q8kv"
+        ? " --kv-type q8_0"
+        : "";
+    runLine = `${envPrefix}./target/release/tinymodel bench -m models/${model}${extraModelFlags} -c 2048 -n 64 -t 8${gpuFlag}${optFlags}`;
   } else if (mode === "convert") {
-    const quantFlag = opt === "micro" ? "--quant q2_0 --prune-vocab 16384" : "--quant q4_0x4 --lm-head-quant q6_k";
+    const quantFlag =
+      opt === "micro"
+        ? "--quant q2_0 --prune-vocab 16384"
+        : "--quant q4_0x4 --lm-head-quant q6_k";
     runLine = `./target/release/tinymodel convert -i models/${model} -o models/packed-${model} ${quantFlag}`;
   } else if (mode === "finetune") {
-    runLine = `./target/release/tinymodel finetune -m models/${model} --data train.jsonl -o lora.gguf --rank 8 --alpha 16 --steps 100${gpuFlag}`;
+    runLine = `./target/release/tinymodel finetune -m models/${model} --data train.jsonl -o lora.gguf --rank 8 --alpha 16 --steps 100${backend === "cpu" ? "" : gpuFlag}`;
   } else if (mode === "probe") {
     runLine = `./target/release/tinymodel probe${backend === "vulkan" ? " --vulkan" : ""} --json`;
   }

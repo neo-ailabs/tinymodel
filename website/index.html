@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>tinymodel — Pure Rust Edge-to-Blackwell LLM Inference &amp; Fine-Tuning Engine</title>
-  <meta name="description" content="tinymodel: Rust stable 通用端侧与全场景 LLM 推理及微调引擎，覆盖 512MB Raspberry Pi Zero 2W、Pixel 8、RK3588、Apple Silicon、RDNA4 Vulkan 与 NVIDIA Blackwell CUDA。" />
-  <meta property="og:title" content="tinymodel — Pure Rust Edge-to-Blackwell LLM Engine" />
-  <meta property="og:description" content="One Rust stable codebase from 512MB Raspberry Pi Zero 2W to NVIDIA Blackwell GPUs. Zero-copy GGUF & .strata, Qwen3.5/3.6 GDN+MTP, Gemma 4 PLE, Mamba-2, Multimodal ViT, Vulkan CoopMat, Metal, CUDA & QLoRA." />
+  <title>tinymodel — Pure Rust LLM Inference &amp; Fine-Tuning Engine</title>
+  <meta name="description" content="tinymodel: 用 Rust stable 编写的端侧与全场景 LLM 推理及微调引擎，覆盖 512MB 树莓派、手机开发板到 Apple / AMD / Intel / NVIDIA GPU 主机。" />
+  <meta property="og:title" content="tinymodel — Pure Rust LLM Inference &amp; Fine-Tuning Engine" />
+  <meta property="og:description" content="One Rust stable codebase from 512MB Raspberry Pi Zero 2W to desktop and server GPUs. Zero-copy GGUF, Metal, Vulkan, CUDA, Multimodal Vision, and Safe-Rust QLoRA." />
   <meta property="og:type" content="website" />
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
   <link rel="stylesheet" href="./css/style.css" />
@@ -20,16 +20,15 @@
       <a class="brand" href="#top">
         <img src="./assets/favicon.svg" alt="tinymodel logo" />
         <span>tinymodel</span>
-        <span class="brand-tag">v0.2 · Rust</span>
+        <span class="brand-tag">Rust Stable</span>
       </a>
 
       <nav id="nav-links" class="nav-links" aria-label="Main navigation">
         <a href="#profiles" data-i18n="nav.profiles">硬件分档</a>
-        <a href="#benchmarks" data-i18n="nav.benchmarks">实测基准</a>
         <a href="#models" data-i18n="nav.models">模型与微调</a>
-        <a href="#architecture" data-i18n="nav.architecture">架构设计</a>
+        <a href="#benchmarks" data-i18n="nav.benchmarks">实测性能</a>
+        <a href="#architecture" data-i18n="nav.architecture">系统架构</a>
         <a href="#quickstart" data-i18n="nav.quickstart">快速开始</a>
-        <a href="#roadmap" data-i18n="nav.roadmap">路线图</a>
       </nav>
 
       <div class="nav-actions">
@@ -47,20 +46,20 @@
       <div class="container">
         <div class="hero-eyebrow">
           <span class="pulse-dot" aria-hidden="true"></span>
-          <span data-i18n="hero.eyebrow">Rust Stable · Metal / Vulkan / CUDA · MIT / Apache-2.0</span>
+          <span data-i18n="hero.eyebrow">Rust Stable · CPU / Metal / Vulkan / CUDA · MIT / Apache-2.0</span>
         </div>
 
         <h1>
-          <span data-i18n="hero.title_1">从 512MB 树莓派到 Blackwell 独显的</span><br />
-          <span class="highlight" data-i18n="hero.title_highlight">纯 Rust 端侧与全场景 LLM 引擎</span>
+          <span data-i18n="hero.title_1">一套纯 Rust 代码，覆盖</span><br />
+          <span class="highlight" data-i18n="hero.title_highlight">512MB 树莓派到旗舰 GPU 主机</span>
         </h1>
 
         <p class="hero-sub" data-i18n="hero.sub">
-          tinymodel 用同一份 Rust stable 代码库覆盖 Raspberry Pi Zero 2W（≤0.5B）、手机与 ARM 开发板（≤5B）及 Apple / AMD / NVIDIA 主机 GPU（稠密 ≤9B 与 26B–120B 稀疏 MoE）。零拷贝加载单/多分片 GGUF 与 .strata 容器，一等支持 Qwen3.5/3.6 GDN+MTP、Gemma 4 PLE、Mamba-2、多模态视觉及端侧 QLoRA 微调。
+          轻量、确定性的端侧与全场景 LLM 推理及微调引擎。推理热路径零堆分配，原生支持主流稠密架构、线性注意力混合模型、26B–120B 稀疏 MoE 三层卸载、多模态视觉与端侧 QLoRA 微调。
         </p>
 
         <div class="hero-actions">
-          <a class="btn btn-primary" href="#quickstart" data-i18n="hero.cta_start">快速生成命令</a>
+          <a class="btn btn-primary" href="#quickstart" data-i18n="hero.cta_start">生成运行命令</a>
           <a class="btn btn-secondary" href="#benchmarks" data-i18n="hero.cta_bench">查看真机实测</a>
           <a class="btn btn-secondary" href="https://github.com/neo-ailabs/tinymodel" target="_blank" rel="noopener noreferrer" data-i18n="hero.cta_repo">GitHub 仓库</a>
         </div>
@@ -75,23 +74,23 @@
         <div class="kpi-grid">
           <div class="kpi-card">
             <div class="kpi-value accent">239.4 tok/s</div>
-            <div class="kpi-label" data-i18n="kpi.1.label">Qwen3.6-35B Q8 + MTP</div>
-            <div class="kpi-desc" data-i18n="kpi.1.desc">Blackwell CUDA 图捕获投机解码；30.6G DDR 卸载+64 槽缓存亦达 109.6 tok/s</div>
+            <div class="kpi-label" data-i18n="kpi.1.label">35B MoE CUDA 投机解码</div>
+            <div class="kpi-desc" data-i18n="kpi.1.desc">Qwen3.6-35B Q8_0 图捕获解码；30.6 GiB 显存卸载模式达 109.6 tok/s</div>
           </div>
           <div class="kpi-card">
-            <div class="kpi-value blue">226%</div>
-            <div class="kpi-label" data-i18n="kpi.2.label">RX 9060 XT Vulkan 加速</div>
-            <div class="kpi-desc" data-i18n="kpi.2.desc">Decode 反超 ROCm 7.1.1 HIP 最高 2.26×，零 SDK 依赖预编译 SPIR-V</div>
+            <div class="kpi-value blue">8.05 tok/s</div>
+            <div class="kpi-label" data-i18n="kpi.2.label">8GB 独显流畅跑 26B MoE</div>
+            <div class="kpi-desc" data-i18n="kpi.2.desc">T1000 8GB + 16GB 内存零读盘运行 Inkling-2 26B UD-Q4_K_M</div>
           </div>
           <div class="kpi-card">
-            <div class="kpi-value green">0 ULP</div>
-            <div class="kpi-label" data-i18n="kpi.3.label">数值与投机确定性门禁</div>
-            <div class="kpi-desc" data-i18n="kpi.3.desc">SIMD/批 GDN/热专家缓存逐位一致，开启投机贪心输出 100% 不变</div>
+            <div class="kpi-value green">2.26×</div>
+            <div class="kpi-label" data-i18n="kpi.3.label">跨平台 Vulkan 加速</div>
+            <div class="kpi-desc" data-i18n="kpi.3.desc">预编译 SPIR-V 零 SDK 依赖，RX 9060 XT 解码最高达 ROCm HIP 的 226%</div>
           </div>
           <div class="kpi-card">
             <div class="kpi-value">1.18 MiB</div>
             <div class="kpi-label" data-i18n="kpi.4.label">micro 极简静态二进制</div>
-            <div class="kpi-desc" data-i18n="kpi.4.desc">512MB Zero 2W 纯 NEON 查表；Pixel 8 跑 Gemma 4 E2B 总 RSS 仅 1.47 GiB</div>
+            <div class="kpi-desc" data-i18n="kpi.4.desc">512MB Zero 2W 纯 NEON 查表；Pixel 8 跑 Gemma 4 E2B 仅占 1.47 GiB</div>
           </div>
         </div>
       </div>
@@ -103,13 +102,29 @@
         <div class="section-head">
           <div>
             <div class="section-tag" data-i18n="profiles.tag">Hardware Profiles</div>
-            <h2 class="section-title" data-i18n="profiles.title">一份代码，按三档硬件精准裁剪</h2>
+            <h2 class="section-title" data-i18n="profiles.title">三档硬件精准裁剪</h2>
             <p class="section-desc" data-i18n="profiles.desc">
-              通过 Cargo feature 与运行时 ISA / GPU 自动分派（NEON / dotprod / i8mm / AVX2 + Metal / Vulkan / CUDA），兼顾百兆级微设备、移动终端与旗舰独显。
+              通过编译期特性裁剪与运行时指令集自动分派，适配微控制器级 Linux 板卡、移动终端与桌面/服务器显卡。
             </p>
           </div>
         </div>
         <div id="profiles-grid" class="profiles-grid"></div>
+      </div>
+    </section>
+
+    <!-- Models & Fine-Tuning -->
+    <section id="models" class="section">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <div class="section-tag" data-i18n="models.tag">Models &amp; Capabilities</div>
+            <h2 class="section-title" data-i18n="models.title">模型架构、多模态与端侧微调</h2>
+            <p class="section-desc" data-i18n="models.desc">
+              手写零分配推理算子与确定性投机解码，配套 100% safe Rust 端侧 QLoRA 训练闭环。
+            </p>
+          </div>
+        </div>
+        <div id="models-grid" class="cards-grid"></div>
       </div>
     </section>
 
@@ -118,10 +133,10 @@
       <div class="container">
         <div class="section-head">
           <div>
-            <div class="section-tag" data-i18n="bench.tag">Verified Benchmarks</div>
-            <h2 class="section-title" data-i18n="bench.title">真机实测性能与内存基线</h2>
+            <div class="section-tag" data-i18n="bench.tag">Benchmarks</div>
+            <h2 class="section-title" data-i18n="bench.title">真机实测表现</h2>
             <p class="section-desc" data-i18n="bench.desc">
-              所有数据均来自仓库内可复现基准协议（与同一台机器上的 Strata CUDA / ROCm HIP / llama.cpp 对照实测）。
+              所有指标均按仓库基准协议在同一硬件上实测，保证多步数值精度与贪心解码确定性。
             </p>
           </div>
           <div id="bench-tabs" class="tab-group" role="tablist"></div>
@@ -140,31 +155,15 @@
       </div>
     </section>
 
-    <!-- Models & Fine-Tuning -->
-    <section id="models" class="section">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <div class="section-tag" data-i18n="models.tag">First-Class Architectures</div>
-            <h2 class="section-title" data-i18n="models.title">全谱系小模型、四大前沿 MoE、多模态与端侧微调</h2>
-            <p class="section-desc" data-i18n="models.desc">
-              不走动态计算图，每个模型结构手写零堆分配 forward、多步投机验证图捕获与独立激活重算 QLoRA 反向。
-            </p>
-          </div>
-        </div>
-        <div id="models-grid" class="cards-grid"></div>
-      </div>
-    </section>
-
     <!-- Architecture -->
     <section id="architecture" class="section">
       <div class="container">
         <div class="section-head">
           <div>
-            <div class="section-tag" data-i18n="arch.tag">System Architecture</div>
-            <h2 class="section-title" data-i18n="arch.title">为端侧带宽红线与 GPU 极致吞吐而生的分层设计</h2>
+            <div class="section-tag" data-i18n="arch.tag">Architecture</div>
+            <h2 class="section-title" data-i18n="arch.title">清晰模块化的 Rust 分层架构</h2>
             <p class="section-desc" data-i18n="arch.desc">
-              严格隔离 unsafe 边界（仅限内核、GPU 后端、FFI 与 mmap），在生成 token 热路径上实现零堆分配。
+              将 unsafe 严格限制在底层内核、GPU 驱动与 mmap 边界内，上层模型、会话与训练管线保持纯安全 Rust。
             </p>
           </div>
         </div>
@@ -172,50 +171,47 @@
         <div class="arch-layout">
           <div class="arch-stack">
             <div class="arch-layer">
-              <div class="arch-layer-title">Interfaces &amp; Training</div>
+              <div class="arch-layer-title">CLI &amp; Fine-Tuning</div>
               <div class="arch-crates">
                 <span class="crate-pill">tm-cli</span>
                 <span class="crate-pill">tm-train (Safe QLoRA / MTP)</span>
                 <span class="crate-pill">tm-lora</span>
-                <span class="crate-pill">tm-tokenizer (BPE / SPM / HF JSON)</span>
+                <span class="crate-pill">tm-tokenizer</span>
               </div>
             </div>
             <div class="arch-layer accent">
-              <div class="arch-layer-title">Runtime &amp; Speculative Engine</div>
+              <div class="arch-layer-title">Runtime &amp; Speculative Decoding</div>
               <div class="arch-crates">
                 <span class="crate-pill">tm-runtime</span>
-                <span class="crate-pill">Session</span>
+                <span class="crate-pill">Session &amp; PrefixCache</span>
                 <span class="crate-pill">LayerState (KV / MLA / GDN / SSM)</span>
-                <span class="crate-pill">PrefixCache (LRU)</span>
                 <span class="crate-pill">MTP / DFly2 / DSpark / Suffix</span>
               </div>
             </div>
             <div class="arch-layer">
-              <div class="arch-layer-title">Hand-Written Model Modules</div>
+              <div class="arch-layer-title">Model Implementations</div>
               <div class="arch-crates">
                 <span class="crate-pill">tm-models</span>
-                <span class="crate-pill">10+ Dense (llama / qwen3 / phi3 ...)</span>
-                <span class="crate-pill">qwen35 &amp; qwen36 (GDN)</span>
-                <span class="crate-pill">gemma2–4 (PLE)</span>
-                <span class="crate-pill">lfm2–3 / mamba2</span>
-                <span class="crate-pill">inkling2 / qwen4exp / hy4flash</span>
-                <span class="crate-pill">vision (mmproj ViT)</span>
+                <span class="crate-pill">Dense (Llama / Qwen / Phi / Mistral ...)</span>
+                <span class="crate-pill">Hybrid (Qwen3.5 / Gemma 4 / LFM / Mamba-2)</span>
+                <span class="crate-pill">Sparse MoE (26B–120B)</span>
+                <span class="crate-pill">Multimodal Vision</span>
               </div>
             </div>
             <div class="arch-layer">
-              <div class="arch-layer-title">Compute Backends (Isolated unsafe)</div>
+              <div class="arch-layer-title">Compute Backends</div>
               <div class="arch-crates">
-                <span class="crate-pill">tm-cpu (generic / neon LUT / dotprod / i8mm / avx2)</span>
-                <span class="crate-pill">tm-metal (objc2-metal)</span>
-                <span class="crate-pill">tm-vulkan (SPIR-V 1.2 CoopMat)</span>
-                <span class="crate-pill">tm-cuda (Driver API + WMMA64 + CudaGraph)</span>
+                <span class="crate-pill">tm-cpu (NEON / dotprod / i8mm / AVX2)</span>
+                <span class="crate-pill">tm-metal</span>
+                <span class="crate-pill">tm-vulkan (SPIR-V 1.2)</span>
+                <span class="crate-pill">tm-cuda (Driver API + CudaGraph)</span>
               </div>
             </div>
             <div class="arch-layer">
               <div class="arch-layer-title">Zero-Copy Foundation</div>
               <div class="arch-crates">
-                <span class="crate-pill">tm-gguf (Multi-Shard mmap + Q4_0x4)</span>
-                <span class="crate-pill">tm-core (DType + Q2_0/IQ + Arena)</span>
+                <span class="crate-pill">tm-gguf (Multi-Shard mmap &amp; Convert)</span>
+                <span class="crate-pill">tm-core (DType / Quant / Arena)</span>
               </div>
             </div>
           </div>
@@ -230,10 +226,10 @@
       <div class="container">
         <div class="section-head">
           <div>
-            <div class="section-tag" data-i18n="cli.tag">Interactive Quickstart</div>
-            <h2 class="section-title" data-i18n="cli.title">交互式 CLI 命令生成器</h2>
+            <div class="section-tag" data-i18n="cli.tag">Quickstart</div>
+            <h2 class="section-title" data-i18n="cli.title">快速生成 CLI 命令</h2>
             <p class="section-desc" data-i18n="cli.desc">
-              按你的任务场景、硬件后端（含 CUDA / Vulkan / Metal / CPU）与卸载缓存策略，即时生成可直接复制执行的命令。
+              选择使用场景、硬件后端与示例模型，一键复制编译与运行命令。
             </p>
           </div>
         </div>
@@ -241,46 +237,44 @@
         <div class="cli-builder">
           <div class="cli-controls">
             <div class="control-group">
-              <label for="cli-mode" data-i18n="cli.mode">子命令场景</label>
+              <label for="cli-mode" data-i18n="cli.mode">功能子命令</label>
               <select id="cli-mode">
-                <option value="run">run (推理生成)</option>
-                <option value="bench">bench (吞吐基准)</option>
+                <option value="run">run (文本生成)</option>
+                <option value="bench">bench (性能基准)</option>
                 <option value="convert">convert (重排 / 裁剪)</option>
-                <option value="finetune">finetune (端侧 QLoRA)</option>
-                <option value="probe">probe (硬件与带宽探测)</option>
+                <option value="finetune">finetune (QLoRA 微调)</option>
+                <option value="probe">probe (硬件探测)</option>
               </select>
             </div>
             <div class="control-group">
               <label for="cli-backend" data-i18n="cli.backend">计算后端</label>
               <select id="cli-backend">
-                <option value="cuda">CUDA (NVIDIA Turing–Blackwell)</option>
-                <option value="vulkan">Vulkan (AMD / Intel / Mali / V3DV)</option>
+                <option value="cuda">CUDA (NVIDIA GPU)</option>
+                <option value="vulkan">Vulkan (AMD / Intel / Mali)</option>
                 <option value="metal">Metal (Apple Silicon)</option>
-                <option value="cpu">CPU (NEON / i8mm / AVX2)</option>
+                <option value="cpu">CPU (ARM NEON / x86 AVX2)</option>
               </select>
             </div>
             <div class="control-group">
               <label for="cli-model" data-i18n="cli.model">示例模型</label>
               <select id="cli-model">
-                <option value="Qwen3.6-35B-A3B-Q8_0.gguf">Qwen3.6-35B-A3B Q8_0 (GDN+MoE+MTP)</option>
-                <option value="Inkling-2-Mini-Q8_0.gguf">Inkling-2-Mini 26B Q8_0 (+DSpark)</option>
-                <option value="Qwen3.8-Flash-Next-Q2_0-00001-of-00002.gguf">Qwen3.8-Flash-Next Q2_0 (2-Shard)</option>
-                <option value="Hy4-Flash-SQ-64.strata">Tencent Hy4-Flash (.strata + DFly2)</option>
-                <option value="qwen35-0.8b.gguf">Qwen3.5-0.8B (GDN)</option>
-                <option value="gemma4-e2b.gguf">Gemma 4 E2B (PLE)</option>
-                <option value="smollm2-360m.gguf">SmolLM2-360M (micro)</option>
+                <option value="Inkling-2-Mini-UD-Q4_K_M.gguf">Inkling-2-Mini 26B UD-Q4_K_M</option>
+                <option value="Qwen3.6-35B-A3B-Q8_0.gguf">Qwen3.6-35B-A3B Q8_0 (MoE+MTP)</option>
+                <option value="Qwen3.5-0.8B-Q4_0.gguf">Qwen3.5-0.8B Q4_0 (GDN)</option>
+                <option value="Gemma-4-E2B-Q4_0.gguf">Gemma 4 E2B Q4_0 (PLE)</option>
+                <option value="SmolLM2-360M-Q4_0.gguf">SmolLM2-360M Q4_0 (micro)</option>
               </select>
             </div>
             <div class="control-group">
-              <label for="cli-opt" data-i18n="cli.opt">优化特性</label>
+              <label for="cli-opt" data-i18n="cli.opt">可选特性</label>
               <select id="cli-opt">
-                <option value="spec">Auto Speculative (MTP / DFly2 / DSpark)</option>
-                <option value="moe_cache">DDR MoE Offload + 64-Slot VRAM Cache (&lt;32GB)</option>
-                <option value="q8kv">Q8_0 KV Cache (-45% RAM)</option>
-                <option value="mmproj">Multimodal Vision (--mmproj + --image)</option>
-                <option value="lora">Dynamic GGUF LoRA</option>
-                <option value="micro">micro Q2_0 + Vocab Prune</option>
-                <option value="default">Default (F16 KV)</option>
+                <option value="default">标准推理 (F16 KV)</option>
+                <option value="spec">投机解码 (MTP / DSpark)</option>
+                <option value="moe_cache">MoE 主机卸载 + 热专家缓存</option>
+                <option value="q8kv">Q8_0 KV 量化 (省内存)</option>
+                <option value="mmproj">多模态视觉 (--mmproj)</option>
+                <option value="lora">动态挂载 GGUF LoRA</option>
+                <option value="micro">micro Q2_0 + 词表裁剪</option>
               </select>
             </div>
           </div>
@@ -295,36 +289,19 @@
         </div>
       </div>
     </section>
-
-    <!-- Roadmap -->
-    <section id="roadmap" class="section">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <div class="section-tag" data-i18n="roadmap.tag">Project Roadmap</div>
-            <h2 class="section-title" data-i18n="roadmap.title">开发进度与里程碑</h2>
-            <p class="section-desc" data-i18n="roadmap.desc">
-              以可量化的同机吞吐、多步 KL 散度、0-ULP 对齐与二进制体积作为每阶段验收门禁。
-            </p>
-          </div>
-        </div>
-        <div id="roadmap-grid" class="roadmap-grid"></div>
-      </div>
-    </section>
   </main>
 
   <!-- Footer -->
   <footer class="footer">
     <div class="container footer-inner">
       <div>
-        <strong>tinymodel</strong> · <span data-i18n="footer.license">采用 MIT OR Apache-2.0 双许可开源</span>
+        <strong>tinymodel</strong> · <span data-i18n="footer.license">MIT OR Apache-2.0 双许可开源</span>
       </div>
       <div class="footer-links">
-        <a href="https://github.com/neo-ailabs/tinymodel/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.docs">架构文档</a>
-        <a href="https://github.com/neo-ailabs/tinymodel/blob/main/docs/DECISIONS.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.decisions">ADR 决策记录</a>
-        <a href="https://github.com/neo-ailabs/tinymodel/blob/main/docs/research/16-strata-4families-blackwell-comparison.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.blackwell">Blackwell 实测报告</a>
+        <a href="https://github.com/neo-ailabs/tinymodel/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.docs">架构设计</a>
         <a href="https://github.com/neo-ailabs/tinymodel/blob/main/docs/ROADMAP.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.roadmap">路线图</a>
-        <a href="https://github.com/neo-ailabs/tinymodel/blob/main/website/README.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.deploy">低成本云部署指南</a>
+        <a href="https://github.com/neo-ailabs/tinymodel/blob/main/docs/DECISIONS.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.decisions">决策记录</a>
+        <a href="https://github.com/neo-ailabs/tinymodel/blob/main/docs/TESTING.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.testing">测试协议</a>
       </div>
     </div>
   </footer>
