@@ -11,6 +11,7 @@ pub mod kernels;
 pub mod llama_runner;
 pub mod qwen35_runner;
 pub mod qwen4exp_runner;
+pub mod train_accel;
 
 pub use driver::{
     CUdeviceptr, CudaBuffer, CudaContext, CudaDeviceInfo, CudaEvent, CudaHostRegistered,
@@ -25,6 +26,7 @@ pub use kernels::{BLOCK_Q8_1_BYTES, CudaKernels, CudaMat, MMVQ_MAX_TOK, dtype_cu
 pub use llama_runner::{CudaProfileReport, CudaStageStat, LlamaCudaRunner};
 pub use qwen4exp_runner::Qwen4ExpCudaRunner;
 pub use qwen35_runner::Qwen35CudaRunner;
+pub use train_accel::{CudaGpuAccel, DEFAULT_CUDA_MIN_MACS};
 
 use thiserror::Error;
 use tm_core::KvType;
@@ -230,6 +232,23 @@ impl CudaRunner {
             CudaRunner::Qwen4Exp(r) => r.attach_mtp_gguf(mtp_gguf),
             _ => Err(CudaError::UnsupportedArch(format!(
                 "external --mtp GGUF attachment is not supported for architecture '{}'",
+                self.arch()
+            ))),
+        }
+    }
+
+    pub fn bind_lora(
+        &mut self,
+        base_gguf: &tm_gguf::GgufFile,
+        loras: &tm_lora::LoraSet,
+    ) -> Result<(), CudaError> {
+        if loras.is_empty() {
+            return Ok(());
+        }
+        match self {
+            CudaRunner::Inkling2(r) => r.bind_lora(base_gguf, loras),
+            _ => Err(CudaError::UnsupportedArch(format!(
+                "CUDA --lora dynamic adapter binding is currently supported on Inkling-2 (got '{}'); use CPU or lora-merge",
                 self.arch()
             ))),
         }

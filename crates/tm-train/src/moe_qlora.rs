@@ -63,6 +63,7 @@ pub(crate) struct MoeTrainScratch {
     pub d_shexp_gate: Vec<f32>,
     pub d_shexp_up: Vec<f32>,
     pub d_shexp_gate_logit: Vec<f32>,
+    pub par_z: Vec<f32>,
 }
 
 impl MoeTrainScratch {
@@ -100,6 +101,14 @@ impl MoeTrainScratch {
             d_shexp_gate: Vec::new(),
             d_shexp_up: Vec::new(),
             d_shexp_gate_logit: Vec::new(),
+            par_z: Vec::new(),
+        }
+    }
+
+    pub fn ensure_rank(&mut self, max_seq: usize, max_rank: usize) {
+        let need = max_seq * max_rank.max(1);
+        if self.par_z.len() < need {
+            self.par_z.resize(need, 0.0);
         }
     }
 
@@ -164,6 +173,7 @@ impl MoeTrainScratch {
             } else {
                 Vec::new()
             },
+            par_z: vec![0.0; max_seq * 256],
         }
     }
 }
@@ -450,6 +460,16 @@ pub(crate) fn forward_moe_chunk(
             (kt.axpy_f32)(out_chunk, 1.0, down_slice);
         }
     }
+
+    // 4. Optional `ADR-029` nonlinear Parallel Domain Expert (`blk.{l}.ffn_parallel.weight`)
+    bound.apply_parallel_expert(
+        bound.parallel_slot_for(&moe.parallel_name),
+        pool,
+        kt,
+        x_norm_chunk,
+        out_chunk,
+        b,
+    );
 }
 
 /// Exact analytical backward pass for `SparseMoeFfn` over `seq_len` tokens.
@@ -826,6 +846,26 @@ pub(crate) fn backward_moe_ffn(
             seq_len,
             true,
             lora_h,
+            lora_dh,
+            lora_bt,
+        );
+    }
+
+    // 3. Optional `ADR-029` nonlinear Parallel Domain Expert backward
+    if let Some(par_pair) = adapter.pairs.get(&moe.parallel_name) {
+        scratch.ensure_rank(seq_len, par_pair.rank);
+        crate::inkling2_qlora::backward_parallel_expert(
+            &moe.parallel_name,
+            adapter,
+            grads,
+            pool,
+            kt,
+            x_norm,
+            d_out,
+            d_x_norm,
+            seq_len,
+            lora_h,
+            &mut scratch.par_z,
             lora_dh,
             lora_bt,
         );

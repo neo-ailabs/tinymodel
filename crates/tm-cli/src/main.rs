@@ -37,7 +37,9 @@ fn print_usage() {
   tinymodel profile -m <model.gguf|model.strata> [--engram <engram.strata>] [-n <tokens>] [-t <threads>] [-c <ctx>] [--lora <adapter.gguf>[:scale]] [--cuda | --vulkan | --metal | --gpu <cuda|vulkan|metal|cpu>]
   tinymodel logits -m <model.gguf|model.strata> [--engram <engram.strata>] -o <out.bin> [-p <prompt> | --tokens 1,2,3] [-t <threads>] [-c <ctx>] [--kv-type f16|q8_0] [--lora <adapter.gguf>[:scale]] [--cuda | --vulkan | --metal | --gpu <cuda|vulkan|metal|cpu>]
   tinymodel train-mtp -m <base.gguf> --data <path> -o <mtp.gguf> [--steps <N>] [--seq-len <T>] [--lr <LR>] [--quant f16|q8_0|q4_0|f32] [-t <threads>] [--max-temp-c <C>] [--json]
-  tinymodel finetune -m <base.gguf> --data <path> -o <adapter.gguf> [--rank <R>] [--alpha <A>] [--targets q,k,v,o,gate,up,down] [--steps <N>] [--seq-len <T>] [--grad-accum <M>] [--lr <LR>] [--lora-plus-ratio <K>] [--save-every <S>] [--ckpt <ckpt.gguf>] [--resume <ckpt.gguf>] [--f16] [--vulkan | --metal | --gpu <vulkan|metal|cpu>] [--gpu-min-macs <N>] [-t <threads>] [--max-temp-c <C>] [--json]"
+  tinymodel data prepare --input <dir_or_file> -m <base.gguf> -o <train.tmsft> [--val-out <val.tmsft>] [--val-split <0.05>] [--chunk-tokens <1024>] [--dedup-jaccard <0.85>] [-s <seed>] [--json]
+  tinymodel finetune -m <base.gguf> --data <path> -o <adapter.gguf> [--val-data <val.tmsft>] [--eval-every <N>] [--early-stop <P>] [--replay <path>] [--replay-ratio <0.2>] [--pack] [--epochs <E> | --steps <N>] [--shuffle | --no-shuffle] [--rank <R>] [--alpha <A>] [--targets q,k,v,o,gate,up,down] [--seq-len <T>] [--grad-accum <M>] [--lr <LR>] [--lora-plus-ratio <K>] [--save-every <S>] [--ckpt <ckpt.gguf>] [--resume <ckpt.gguf>] [--f16] [--cuda | --vulkan | --metal | --gpu <cuda|vulkan|metal|cpu>] [--gpu-min-macs <N>] [-t <threads>] [--max-temp-c <C>] [--json]
+  tinymodel eval -m <base.gguf> [--lora <adapter.gguf>[:scale]] [--ppl <data.tmsft|txt|jsonl>]... [--qa <qa.jsonl>] [--max-new-tokens <64>] [--seq-len <1024>] [--pack] [--cuda | --vulkan | --metal | --gpu <cuda|vulkan|metal|cpu>] [-t <threads>] [--json]"
     );
 }
 
@@ -3127,6 +3129,10 @@ fn cmd_run_cuda(opts: RunOpts) -> Result<()> {
             opts.kv_type,
             draft_reserve,
         )?;
+        if !opts.lora_specs.is_empty() {
+            let loras = load_lora_set(&opts.lora_specs)?;
+            runner.bind_lora(&gguf, &loras)?;
+        }
         if let Some(ref mp) = opts.mtp_path {
             let mg = GgufFile::open(mp)?;
             runner.attach_mtp_gguf(&mg)?;
@@ -3144,7 +3150,7 @@ fn cmd_run_cuda(opts: RunOpts) -> Result<()> {
     };
     let mut ink_host_helper = match (&mut runner, opt_gguf.as_deref()) {
         (tm_cuda::CudaRunner::Inkling2(ik), Some(gguf_ref)) if ik.has_host_offload_layers() => {
-            let hm = tm_models::Inkling2Model::from_gguf_with_options(
+            let mut hm = tm_models::Inkling2Model::from_gguf_with_options(
                 gguf_ref,
                 &tm_models::Inkling2LoadOptions {
                     vram_expert_layers: ik.vram_expert_mask().to_vec(),
@@ -3152,6 +3158,10 @@ fn cmd_run_cuda(opts: RunOpts) -> Result<()> {
                     host_moe_only: true,
                 },
             )?;
+            if !opts.lora_specs.is_empty() {
+                let loras = load_lora_set(&opts.lora_specs)?;
+                hm.bind_lora(&loras);
+            }
             for ip in 0..hm.cfg.n_layers_phys {
                 if let Some((gu_pin, gu_len, dn_pin, dn_len)) = hm.host_importable_expert_pins(ip) {
                     let _ = ik.register_host_moe_layer(ip, gu_pin, gu_len, dn_pin, dn_len)?;
@@ -3712,6 +3722,10 @@ fn cmd_bench_cuda(opts: RunOpts) -> Result<()> {
                 opts.kv_type,
                 draft_reserve,
             )?;
+            if !opts.lora_specs.is_empty() {
+                let loras = load_lora_set(&opts.lora_specs)?;
+                runner.bind_lora(&gguf, &loras)?;
+            }
             if let Some(ref mp) = opts.mtp_path {
                 let mg = GgufFile::open(mp)?;
                 runner.attach_mtp_gguf(&mg)?;
@@ -3738,7 +3752,7 @@ fn cmd_bench_cuda(opts: RunOpts) -> Result<()> {
     let kt = active_kernels();
     let mut ink_host_helper = match (&mut runner, opt_bench_gguf.as_deref()) {
         (tm_cuda::CudaRunner::Inkling2(ik), Some(gguf_ref)) if ik.has_host_offload_layers() => {
-            let hm = tm_models::Inkling2Model::from_gguf_with_options(
+            let mut hm = tm_models::Inkling2Model::from_gguf_with_options(
                 gguf_ref,
                 &tm_models::Inkling2LoadOptions {
                     vram_expert_layers: ik.vram_expert_mask().to_vec(),
@@ -3746,6 +3760,10 @@ fn cmd_bench_cuda(opts: RunOpts) -> Result<()> {
                     host_moe_only: true,
                 },
             )?;
+            if !opts.lora_specs.is_empty() {
+                let loras = load_lora_set(&opts.lora_specs)?;
+                hm.bind_lora(&loras);
+            }
             for ip in 0..hm.cfg.n_layers_phys {
                 if let Some((gu_pin, gu_len, dn_pin, dn_len)) = hm.host_importable_expert_pins(ip) {
                     let _ = ik.register_host_moe_layer(ip, gu_pin, gu_len, dn_pin, dn_len)?;
@@ -5192,6 +5210,37 @@ fn cmd_logits(opts: RunOpts) -> Result<()> {
         {
             let mut runner =
                 tm_cuda::CudaRunner::from_gguf_with_kv_type(&gguf, opts.max_ctx, opts.kv_type)?;
+            if let Some(ref ls) = loras {
+                runner.bind_lora(&gguf, ls)?;
+            }
+            let pool = ThreadPool::new(opts.threads);
+            let kt = active_kernels();
+            let mut ink_host_helper = match &mut runner {
+                tm_cuda::CudaRunner::Inkling2(ik) if ik.has_host_offload_layers() => {
+                    let mut hm = tm_models::Inkling2Model::from_gguf_with_options(
+                        &gguf,
+                        &tm_models::Inkling2LoadOptions {
+                            vram_expert_layers: ik.vram_expert_mask().to_vec(),
+                            ram_expert_budget_bytes: None,
+                            host_moe_only: true,
+                        },
+                    )?;
+                    if let Some(ref ls) = loras {
+                        hm.bind_lora(ls);
+                    }
+                    for ip_idx in 0..hm.cfg.n_layers_phys {
+                        if let Some((gu_pin, gu_len, dn_pin, dn_len)) =
+                            hm.host_importable_expert_pins(ip_idx)
+                        {
+                            let _ =
+                                ik.register_host_moe_layer(ip_idx, gu_pin, gu_len, dn_pin, dn_len)?;
+                        }
+                    }
+                    let hs = tm_models::Inkling2State::new_host_moe_only(&hm);
+                    Some((hm, hs))
+                }
+                _ => None,
+            };
             let vocab = runner.vocab_size() as u32;
             writer.write_all(b"TMLG")?;
             writer.write_all(&1u32.to_le_bytes())?;
@@ -5201,7 +5250,20 @@ fn cmd_logits(opts: RunOpts) -> Result<()> {
                 writer.write_all(&id.to_le_bytes())?;
             }
             for (pos, &id) in input_ids.iter().enumerate() {
-                let logits = runner.forward_token(id, pos, true)?;
+                let logits = if let tm_cuda::CudaRunner::Inkling2(ik) = &mut runner {
+                    eval_inkling2_cuda_batch(
+                        ik,
+                        &mut ink_host_helper,
+                        None,
+                        &pool,
+                        kt,
+                        &[id],
+                        pos,
+                        true,
+                    )?
+                } else {
+                    runner.forward_token(id, pos, true)?
+                };
                 write_f32_le(&mut writer, logits)?;
             }
             writer.flush()?;
@@ -5584,6 +5646,670 @@ impl tm_train::LinearAccel for CliVulkanAccel {
     }
 }
 
+#[cfg(all(feature = "train", feature = "cuda"))]
+struct CliCudaAccel {
+    inner: tm_cuda::CudaGpuAccel,
+    dev_name: String,
+}
+
+#[cfg(all(feature = "train", feature = "cuda"))]
+impl tm_train::LinearAccel for CliCudaAccel {
+    fn backend_name(&self) -> &str {
+        "cuda"
+    }
+
+    fn device_name(&self) -> &str {
+        &self.dev_name
+    }
+
+    fn matmul_fwd(
+        &mut self,
+        name: &str,
+        _dtype: DType,
+        _w_bytes: &[u8],
+        x: &[f32],
+        out: &mut [f32],
+        rows: usize,
+        cols: usize,
+        n_tok: usize,
+    ) -> Result<bool, String> {
+        Ok(self.inner.matmul_fwd(name, rows, cols, x, out, n_tok))
+    }
+
+    fn matmul_bwd_transposed(
+        &mut self,
+        name: &str,
+        _dtype: DType,
+        _w_bytes: &[u8],
+        dy: &[f32],
+        dx: &mut [f32],
+        rows: usize,
+        cols: usize,
+        n_tok: usize,
+        accum: bool,
+    ) -> Result<bool, String> {
+        Ok(self
+            .inner
+            .matmul_bwd_transposed(name, rows, cols, dy, dx, n_tok, accum))
+    }
+}
+
+#[cfg(feature = "train")]
+fn build_cli_linear_accel(
+    gguf: std::sync::Arc<GgufFile>,
+    seq_len: usize,
+    use_cuda: bool,
+    use_vulkan: bool,
+    use_metal: bool,
+    gpu_min_macs: Option<usize>,
+) -> Result<Option<Box<dyn tm_train::LinearAccel>>> {
+    let n_gpu = usize::from(use_cuda) + usize::from(use_vulkan) + usize::from(use_metal);
+    if n_gpu > 1 {
+        bail!("cannot specify more than one GPU backend (--cuda, --vulkan, --metal)");
+    }
+    if use_cuda {
+        #[cfg(feature = "cuda")]
+        {
+            let mut ca = tm_cuda::CudaGpuAccel::from_gguf(gguf, seq_len.max(2))?;
+            if let Some(mm) = gpu_min_macs {
+                ca = ca.with_min_macs(mm);
+            }
+            let dev_name = ca.device_name().to_string();
+            return Ok(Some(Box::new(CliCudaAccel {
+                inner: ca,
+                dev_name,
+            })));
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = (gguf, seq_len, gpu_min_macs);
+            bail!("--cuda requires compiling with feature 'cuda'");
+        }
+    }
+    if use_metal {
+        #[cfg(all(feature = "metal", target_vendor = "apple"))]
+        {
+            let mut ma = tm_metal::MetalGpuAccel::from_gguf(gguf, seq_len.max(2))?;
+            if let Some(mm) = gpu_min_macs {
+                ma = ma.with_min_macs(mm);
+            }
+            let dev_name = ma.device_name();
+            return Ok(Some(Box::new(CliMetalAccel {
+                inner: ma,
+                dev_name,
+            })));
+        }
+        #[cfg(not(all(feature = "metal", target_vendor = "apple")))]
+        {
+            let _ = (gguf, seq_len, gpu_min_macs);
+            bail!("--metal requires compiling with feature 'metal' on Apple Silicon");
+        }
+    }
+    if use_vulkan {
+        #[cfg(feature = "vulkan")]
+        {
+            let mut va = tm_vulkan::VulkanGpuAccel::from_gguf(gguf, seq_len.max(2))?;
+            if let Some(mm) = gpu_min_macs {
+                va = va.with_min_macs(mm);
+            }
+            let dev_name = va.device_name();
+            return Ok(Some(Box::new(CliVulkanAccel {
+                inner: va,
+                dev_name,
+            })));
+        }
+        #[cfg(not(feature = "vulkan"))]
+        {
+            let _ = (gguf, seq_len, gpu_min_macs);
+            bail!("--vulkan requires compiling with feature 'vulkan'");
+        }
+    }
+    let _ = (gguf, seq_len, gpu_min_macs);
+    Ok(None)
+}
+
+#[cfg(feature = "train")]
+fn default_val_tmsft_path(out_train: &std::path::Path) -> PathBuf {
+    let parent = out_train
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new(""));
+    let stem = out_train
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("data");
+    let ext = out_train
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("tmsft");
+    parent.join(format!("{stem}.val.{ext}"))
+}
+
+#[cfg(feature = "train")]
+fn cmd_data(args: &[String]) -> Result<()> {
+    let sub = args
+        .first()
+        .map(String::as_str)
+        .context("missing data subcommand (expected 'prepare' or 'augment')")?;
+    match sub {
+        "prepare" => cmd_data_prepare(&args[1..]),
+        "augment" => cmd_data_augment(&args[1..]),
+        other => bail!("unknown data subcommand '{other}' (expected 'prepare' or 'augment')"),
+    }
+}
+
+#[cfg(feature = "train")]
+fn cmd_data_augment(args: &[String]) -> Result<()> {
+    let mut model_path: Option<PathBuf> = None;
+    let mut input_path: Option<PathBuf> = None;
+    let mut out_dir: Option<PathBuf> = None;
+    let mut rephrase_per_chunk = 2usize;
+    let mut qa_per_chunk = 4usize;
+    let mut max_new_tokens = 256usize;
+    let mut temperature = 0.6f32;
+    let mut dedup_jaccard = 0.85f32;
+    let mut max_chunks = 0usize;
+    let mut max_seq_tokens = 1024usize;
+    let mut seed = 42u64;
+    let mut use_cuda = false;
+    let mut threads = tm_cpu::recommended_threads();
+    let mut json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-m" | "--model" => {
+                i += 1;
+                model_path = Some(PathBuf::from(args.get(i).context("missing -m/--model")?));
+            }
+            "-i" | "--input" => {
+                i += 1;
+                input_path = Some(PathBuf::from(args.get(i).context("missing -i/--input")?));
+            }
+            "-o" | "--output" => {
+                i += 1;
+                out_dir = Some(PathBuf::from(args.get(i).context("missing -o/--output")?));
+            }
+            "--rephrase" => {
+                i += 1;
+                rephrase_per_chunk = args
+                    .get(i)
+                    .context("missing --rephrase")?
+                    .parse()
+                    .context("invalid --rephrase")?;
+            }
+            "--qa" => {
+                i += 1;
+                qa_per_chunk = args
+                    .get(i)
+                    .context("missing --qa")?
+                    .parse()
+                    .context("invalid --qa")?;
+            }
+            "--max-new-tokens" | "-n" => {
+                i += 1;
+                max_new_tokens = args
+                    .get(i)
+                    .context("missing --max-new-tokens")?
+                    .parse()
+                    .context("invalid --max-new-tokens")?;
+            }
+            "--temp" => {
+                i += 1;
+                temperature = args
+                    .get(i)
+                    .context("missing --temp")?
+                    .parse()
+                    .context("invalid --temp")?;
+            }
+            "--dedup-jaccard" => {
+                i += 1;
+                dedup_jaccard = args
+                    .get(i)
+                    .context("missing --dedup-jaccard")?
+                    .parse()
+                    .context("invalid --dedup-jaccard")?;
+            }
+            "--max-chunks" => {
+                i += 1;
+                max_chunks = args
+                    .get(i)
+                    .context("missing --max-chunks")?
+                    .parse()
+                    .context("invalid --max-chunks")?;
+            }
+            "--seq-len" | "-c" => {
+                i += 1;
+                max_seq_tokens = args
+                    .get(i)
+                    .context("missing --seq-len")?
+                    .parse()
+                    .context("invalid --seq-len")?;
+            }
+            "-s" | "--seed" => {
+                i += 1;
+                seed = args
+                    .get(i)
+                    .context("missing --seed")?
+                    .parse()
+                    .context("invalid --seed")?;
+            }
+            "--cuda" => use_cuda = true,
+            "-t" | "--threads" => {
+                i += 1;
+                threads = args
+                    .get(i)
+                    .context("missing -t")?
+                    .parse()
+                    .context("invalid -t")?;
+            }
+            "--json" => json = true,
+            other => bail!("unknown data augment argument: {other}"),
+        }
+        i += 1;
+    }
+
+    let mp = model_path.context("data augment requires -m <teacher.gguf>")?;
+    let ip = input_path.context("data augment requires --input <path>")?;
+    let od = out_dir.context("data augment requires -o <out_dir>")?;
+
+    let gguf = GgufFile::open(&mp)?;
+    let tok = Tokenizer::from_gguf(&gguf)?;
+    let max_ctx = (max_seq_tokens + max_new_tokens + 256).max(1024);
+    let cfg = tm_train::DataAugmentConfig {
+        input_path: ip.clone(),
+        out_dir: od.clone(),
+        rephrase_per_chunk,
+        qa_per_chunk,
+        max_new_tokens,
+        temperature,
+        dedup_jaccard,
+        max_chunks,
+        max_seq_tokens,
+        seed,
+    };
+
+    let rep = if use_cuda {
+        #[cfg(feature = "cuda")]
+        {
+            let mut runner =
+                tm_cuda::CudaRunner::from_gguf_with_kv_type(&gguf, max_ctx, KvType::F16)?;
+            let pool = ThreadPool::new(threads);
+            let kt = active_kernels();
+            let mut ink_host_helper = match &mut runner {
+                tm_cuda::CudaRunner::Inkling2(ik) if ik.has_host_offload_layers() => {
+                    let hm = tm_models::Inkling2Model::from_gguf_with_options(
+                        &gguf,
+                        &tm_models::Inkling2LoadOptions {
+                            vram_expert_layers: ik.vram_expert_mask().to_vec(),
+                            ram_expert_budget_bytes: None,
+                            host_moe_only: true,
+                        },
+                    )?;
+                    for ip_idx in 0..hm.cfg.n_layers_phys {
+                        if let Some((gu_pin, gu_len, dn_pin, dn_len)) =
+                            hm.host_importable_expert_pins(ip_idx)
+                        {
+                            let _ =
+                                ik.register_host_moe_layer(ip_idx, gu_pin, gu_len, dn_pin, dn_len)?;
+                        }
+                    }
+                    let hs = tm_models::Inkling2State::new_host_moe_only(&hm);
+                    Some((hm, hs))
+                }
+                _ => None,
+            };
+            let vocab = runner.vocab_size();
+            tm_train::run_data_augment(&cfg, &tok, |prompt, max_new, temp, call_seed| {
+                let mut p_ids = tok.encode(prompt, tok.add_bos);
+                let p_cap = max_ctx.saturating_sub(max_new + 4).max(8);
+                if p_ids.len() > p_cap {
+                    p_ids.truncate(p_cap);
+                }
+                if p_ids.is_empty() {
+                    return Ok(String::new());
+                }
+                runner
+                    .reset_state()
+                    .map_err(|e| tm_train::TrainError::Accelerator(e.to_string()))?;
+                if let Some((_, ref mut hs)) = ink_host_helper {
+                    hs.reset();
+                }
+                let mut scfg = tm_models::SamplerConfig {
+                    temperature: temp,
+                    top_p: 0.9,
+                    top_k: 40,
+                    repeat_penalty: 1.05,
+                    seed: call_seed,
+                    ..tm_models::SamplerConfig::default()
+                };
+                if temp <= 0.0 {
+                    scfg.repeat_penalty = 1.0;
+                }
+                let mut sampler = Sampler::new(scfg, vocab);
+                let mut history = p_ids.clone();
+                let logits = if let tm_cuda::CudaRunner::Inkling2(ik) = &mut runner {
+                    eval_inkling2_cuda_batch(
+                        ik,
+                        &mut ink_host_helper,
+                        None,
+                        &pool,
+                        kt,
+                        &p_ids,
+                        0,
+                        true,
+                    )
+                    .map_err(|e| tm_train::TrainError::Accelerator(e.to_string()))?
+                } else {
+                    runner
+                        .forward_batch(&p_ids, 0, true)
+                        .map_err(|e| tm_train::TrainError::Accelerator(e.to_string()))?
+                };
+                let mut next_tok = sampler.sample(logits, &history);
+                let mut out_bytes = Vec::new();
+                for step in 0..max_new {
+                    let pos = p_ids.len() + step;
+                    if tok.is_stop_token(next_tok) {
+                        break;
+                    }
+                    out_bytes.extend_from_slice(&tok.decode_token_bytes(next_tok));
+                    history.push(next_tok);
+                    let cur = String::from_utf8_lossy(&out_bytes);
+                    if cur.contains("<|im_end|>") || cur.contains("<|eot_id|>") {
+                        break;
+                    }
+                    if step + 1 >= max_new || pos + 1 >= max_ctx {
+                        break;
+                    }
+                    let lg = if let tm_cuda::CudaRunner::Inkling2(ik) = &mut runner {
+                        eval_inkling2_cuda_token(
+                            ik,
+                            &mut ink_host_helper,
+                            &pool,
+                            kt,
+                            next_tok,
+                            pos,
+                            true,
+                        )
+                        .map_err(|e| tm_train::TrainError::Accelerator(e.to_string()))?
+                    } else {
+                        runner
+                            .forward_token(next_tok, pos, true)
+                            .map_err(|e| tm_train::TrainError::Accelerator(e.to_string()))?
+                    };
+                    next_tok = sampler.sample(lg, &history);
+                }
+                Ok(String::from_utf8_lossy(&out_bytes)
+                    .replace("<|im_end|>", "")
+                    .replace("<|eot_id|>", "")
+                    .trim()
+                    .to_string())
+            })?
+        }
+        #[cfg(not(feature = "cuda"))]
+        bail!("--cuda requires compiling with feature 'cuda'");
+    } else {
+        let model = CpuModel::from_gguf(&gguf)?;
+        let pool = ThreadPool::new(threads);
+        let mut session = Session::new(&model, max_ctx, 0);
+        let vocab = model.vocab_size();
+        tm_train::run_data_augment(&cfg, &tok, |prompt, max_new, temp, call_seed| {
+            let mut p_ids = tok.encode(prompt, tok.add_bos);
+            let p_cap = max_ctx.saturating_sub(max_new + 4).max(8);
+            if p_ids.len() > p_cap {
+                p_ids.truncate(p_cap);
+            }
+            if p_ids.is_empty() {
+                return Ok(String::new());
+            }
+            session.state.reset();
+            let _ = session
+                .prefill_with_cache(&pool, &p_ids, None)
+                .map_err(tm_train::TrainError::from)?;
+            let mut scfg = tm_models::SamplerConfig {
+                temperature: temp,
+                top_p: 0.9,
+                top_k: 40,
+                repeat_penalty: 1.05,
+                seed: call_seed,
+                ..tm_models::SamplerConfig::default()
+            };
+            if temp <= 0.0 {
+                scfg.repeat_penalty = 1.0;
+            }
+            let mut sampler = Sampler::new(scfg, vocab);
+            let mut history = p_ids.clone();
+            let mut next_tok = sampler.sample(session.logits(), &history);
+            let mut out_bytes = Vec::new();
+            for step in 0..max_new {
+                if tok.is_stop_token(next_tok) {
+                    break;
+                }
+                out_bytes.extend_from_slice(&tok.decode_token_bytes(next_tok));
+                history.push(next_tok);
+                let cur = String::from_utf8_lossy(&out_bytes);
+                if cur.contains("<|im_end|>") || cur.contains("<|eot_id|>") {
+                    break;
+                }
+                if step + 1 >= max_new {
+                    break;
+                }
+                session
+                    .decode_step(&pool, next_tok, true)
+                    .map_err(tm_train::TrainError::from)?;
+                next_tok = sampler.sample(session.logits(), &history);
+            }
+            Ok(String::from_utf8_lossy(&out_bytes)
+                .replace("<|im_end|>", "")
+                .replace("<|eot_id|>", "")
+                .trim()
+                .to_string())
+        })?
+    };
+
+    if json {
+        println!(
+            "{{\"mode\":\"data_augment\",\"input\":\"{}\",\"out_dir\":\"{}\",\"source_chunks\":{},\
+            \"raw_rephrasings\":{},\"kept_rephrasings\":{},\"dedup_dropped_rephrasings\":{},\
+            \"raw_qa\":{},\"kept_qa\":{},\"hallucination_filtered_qa\":{},\"qa_filter_rate\":{:.4},\
+            \"cpt_samples\":{},\"cpt_tokens\":{},\"sft_samples\":{},\"elapsed_sec\":{:.3}}}",
+            probe::json_escape(&ip.display().to_string()),
+            probe::json_escape(&od.display().to_string()),
+            rep.source_chunks,
+            rep.raw_rephrasings,
+            rep.kept_rephrasings,
+            rep.dedup_dropped_rephrasings,
+            rep.raw_qa_candidates,
+            rep.kept_qa,
+            rep.hallucination_filtered_qa,
+            rep.qa_filter_rate,
+            rep.cpt_samples,
+            rep.cpt_tokens,
+            rep.kept_qa,
+            rep.elapsed_sec,
+        );
+    } else {
+        println!(
+            "data augment: src_chunks={} | rephrase={} kept ({} dedup-dropped) | qa={}/{} kept (filtered={} = {:.1}%) | cpt={} samples ({} tok) | sft={} pairs | {:.2}s -> {}",
+            rep.source_chunks,
+            rep.kept_rephrasings,
+            rep.dedup_dropped_rephrasings,
+            rep.kept_qa,
+            rep.raw_qa_candidates,
+            rep.hallucination_filtered_qa,
+            rep.qa_filter_rate * 100.0,
+            rep.cpt_samples,
+            rep.cpt_tokens,
+            rep.kept_qa,
+            rep.elapsed_sec,
+            od.display(),
+        );
+    }
+    Ok(())
+}
+
+#[cfg(feature = "train")]
+fn cmd_data_prepare(args: &[String]) -> Result<()> {
+    let mut model_path: Option<PathBuf> = None;
+    let mut input_path: Option<PathBuf> = None;
+    let mut out_train: Option<PathBuf> = None;
+    let mut out_val: Option<PathBuf> = None;
+    let mut chunk_tokens = 1024usize;
+    let mut val_split = 0.05f32;
+    let mut dedup_jaccard = 0.85f32;
+    let mut seed = 42u64;
+    let mut json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-m" | "--model" => {
+                i += 1;
+                model_path = Some(PathBuf::from(args.get(i).context("missing -m/--model")?));
+            }
+            "-i" | "--input" => {
+                i += 1;
+                input_path = Some(PathBuf::from(args.get(i).context("missing -i/--input")?));
+            }
+            "-o" | "--output" => {
+                i += 1;
+                out_train = Some(PathBuf::from(args.get(i).context("missing -o/--output")?));
+            }
+            "--val-out" => {
+                i += 1;
+                out_val = Some(PathBuf::from(args.get(i).context("missing --val-out")?));
+            }
+            "--val-split" => {
+                i += 1;
+                val_split = args
+                    .get(i)
+                    .context("missing --val-split")?
+                    .parse()
+                    .context("invalid --val-split")?;
+            }
+            "--chunk-tokens" => {
+                i += 1;
+                chunk_tokens = args
+                    .get(i)
+                    .context("missing --chunk-tokens")?
+                    .parse()
+                    .context("invalid --chunk-tokens")?;
+            }
+            "--dedup-jaccard" => {
+                i += 1;
+                dedup_jaccard = args
+                    .get(i)
+                    .context("missing --dedup-jaccard")?
+                    .parse()
+                    .context("invalid --dedup-jaccard")?;
+            }
+            "-s" | "--seed" => {
+                i += 1;
+                seed = args
+                    .get(i)
+                    .context("missing --seed")?
+                    .parse()
+                    .context("invalid --seed")?;
+            }
+            "--json" => json = true,
+            other => bail!("unknown data prepare argument: {other}"),
+        }
+        i += 1;
+    }
+
+    let mp = model_path.context("data prepare requires -m <base.gguf>")?;
+    let ip = input_path.context("data prepare requires --input <dir_or_file>")?;
+    let op = out_train.context("data prepare requires -o <train.tmsft>")?;
+    let resolved_val = if out_val.is_some() {
+        out_val
+    } else if val_split > 0.0 {
+        Some(default_val_tmsft_path(&op))
+    } else {
+        None
+    };
+
+    let t0 = Instant::now();
+    let gguf = GgufFile::open(&mp)?;
+    let tok = Tokenizer::from_gguf(&gguf)?;
+    let prep_cfg = tm_train::DataPrepareConfig {
+        input_path: ip.clone(),
+        out_train: op.clone(),
+        out_val: resolved_val.clone(),
+        chunk_tokens,
+        val_split,
+        dedup_jaccard,
+        seed,
+    };
+    let rep = tm_train::run_data_prepare(&prep_cfg, &tok)?;
+    let elapsed = t0.elapsed().as_secs_f64();
+
+    if json {
+        println!(
+            "{{\"mode\":\"data_prepare\",\"input\":\"{}\",\"out_train\":\"{}\",\"out_val\":\"{}\",\
+            \"total_docs\":{},\"train_docs\":{},\"val_docs\":{},\"raw_chunks\":{},\"dedup_dropped_chunks\":{},\
+            \"dedup_rate\":{:.4},\"train_chunks\":{},\"val_chunks\":{},\"train_tokens\":{},\"val_tokens\":{},\
+            \"train_bytes\":{},\"val_bytes\":{},\"single_doc_tail_split\":{},\"elapsed_sec\":{:.3}}}",
+            probe::json_escape(&ip.display().to_string()),
+            probe::json_escape(&op.display().to_string()),
+            probe::json_escape(
+                resolved_val
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .as_deref()
+                    .unwrap_or("")
+            ),
+            rep.total_docs,
+            rep.train_docs,
+            rep.val_docs,
+            rep.raw_chunks,
+            rep.dedup_dropped_chunks,
+            rep.dedup_rate,
+            rep.train_chunks,
+            rep.val_chunks,
+            rep.train_tokens,
+            rep.val_tokens,
+            rep.train_bytes,
+            rep.val_bytes,
+            rep.single_doc_tail_split,
+            elapsed,
+        );
+    } else {
+        println!(
+            "data prepare: docs={} (train={}, val={}{}) | chunks={} -> train={} ({} tok), val={} ({} tok) | dedup_dropped={} ({:.1}%) | {:.2}s",
+            rep.total_docs,
+            rep.train_docs,
+            rep.val_docs,
+            if rep.single_doc_tail_split {
+                ", tail-split"
+            } else {
+                ""
+            },
+            rep.raw_chunks,
+            rep.train_chunks,
+            rep.train_tokens,
+            rep.val_chunks,
+            rep.val_tokens,
+            rep.dedup_dropped_chunks,
+            rep.dedup_rate * 100.0,
+            elapsed,
+        );
+        println!(
+            "  train: {} ({:.2} KiB)",
+            op.display(),
+            rep.train_bytes as f64 / 1024.0
+        );
+        if rep.val_chunks > 0
+            && let Some(ref vp) = resolved_val
+        {
+            println!(
+                "  val:   {} ({:.2} KiB)",
+                vp.display(),
+                rep.val_bytes as f64 / 1024.0
+            );
+        }
+    }
+    Ok(())
+}
+
 #[cfg(feature = "train")]
 fn cmd_finetune(args: &[String]) -> Result<()> {
     let mut model_path: Option<PathBuf> = None;
@@ -5599,6 +6325,10 @@ fn cmd_finetune(args: &[String]) -> Result<()> {
     let mut use_vulkan = false;
     let mut use_cuda = false;
     let mut gpu_min_macs: Option<usize> = None;
+    let mut pack = false;
+    let mut val_data_path: Option<PathBuf> = None;
+    let mut replay_path: Option<PathBuf> = None;
+    let mut replay_ratio = 0.20f32;
 
     let mut i = 0;
     while i < args.len() {
@@ -5650,6 +6380,51 @@ fn cmd_finetune(args: &[String]) -> Result<()> {
                     .context("missing --steps")?
                     .parse()
                     .context("invalid --steps")?;
+            }
+            "--epochs" => {
+                i += 1;
+                cfg.epochs = Some(
+                    args.get(i)
+                        .context("missing --epochs")?
+                        .parse()
+                        .context("invalid --epochs")?,
+                );
+            }
+            "--shuffle" => cfg.shuffle = true,
+            "--no-shuffle" => cfg.shuffle = false,
+            "--pack" => pack = true,
+            "--val-data" => {
+                i += 1;
+                val_data_path = Some(PathBuf::from(args.get(i).context("missing --val-data")?));
+            }
+            "--eval-every" => {
+                i += 1;
+                cfg.eval_every = args
+                    .get(i)
+                    .context("missing --eval-every")?
+                    .parse()
+                    .context("invalid --eval-every")?;
+            }
+            "--early-stop" | "--early-stop-patience" => {
+                i += 1;
+                cfg.early_stop_patience = args
+                    .get(i)
+                    .context("missing --early-stop")?
+                    .parse()
+                    .context("invalid --early-stop")?;
+            }
+            "--no-save-best" => cfg.save_best = false,
+            "--replay" => {
+                i += 1;
+                replay_path = Some(PathBuf::from(args.get(i).context("missing --replay")?));
+            }
+            "--replay-ratio" => {
+                i += 1;
+                replay_ratio = args
+                    .get(i)
+                    .context("missing --replay-ratio")?
+                    .parse()
+                    .context("invalid --replay-ratio")?;
             }
             "--seq-len" | "-c" => {
                 i += 1;
@@ -5722,6 +6497,63 @@ fn cmd_finetune(args: &[String]) -> Result<()> {
             "--resume" => {
                 i += 1;
                 cfg.resume_ckpt = Some(PathBuf::from(args.get(i).context("missing --resume")?));
+            }
+            "--init-lora" => {
+                i += 1;
+                cfg.init_adapter_path =
+                    Some(PathBuf::from(args.get(i).context("missing --init-lora")?));
+            }
+            "--moe-adapter" => {
+                i += 1;
+                let spec = args.get(i).context("missing --moe-adapter")?;
+                let prev = cfg.moe_adapter.clone();
+                let mut parsed = tm_train::MoeAdapterConfig::parse_csv(spec)?;
+                if let Some(p) = prev {
+                    parsed.parallel_rank = p.parallel_rank;
+                    parsed.parallel_alpha = p.parallel_alpha;
+                    if p.hot_experts > 0 {
+                        parsed.hot_experts = p.hot_experts;
+                    }
+                    parsed.hot_rank = p.hot_rank;
+                }
+                cfg.moe_adapter = Some(parsed);
+            }
+            "--parallel-rank" => {
+                i += 1;
+                let r_p: usize = args
+                    .get(i)
+                    .context("missing --parallel-rank")?
+                    .parse()
+                    .context("invalid --parallel-rank")?;
+                let mc = cfg
+                    .moe_adapter
+                    .get_or_insert_with(tm_train::MoeAdapterConfig::default);
+                mc.parallel_expert = r_p > 0;
+                mc.parallel_rank = r_p;
+            }
+            "--hot-experts" => {
+                i += 1;
+                let k_h: usize = args
+                    .get(i)
+                    .context("missing --hot-experts")?
+                    .parse()
+                    .context("invalid --hot-experts")?;
+                let mc = cfg
+                    .moe_adapter
+                    .get_or_insert_with(tm_train::MoeAdapterConfig::default);
+                mc.hot_experts = k_h;
+            }
+            "--hot-rank" => {
+                i += 1;
+                let r_h: usize = args
+                    .get(i)
+                    .context("missing --hot-rank")?
+                    .parse()
+                    .context("invalid --hot-rank")?;
+                let mc = cfg
+                    .moe_adapter
+                    .get_or_insert_with(tm_train::MoeAdapterConfig::default);
+                mc.hot_rank = r_h;
             }
             "--f16" => cfg.save_f16_adapter = true,
             "--fp32-ckpt" => cfg.checkpoint_mode = tm_train::CheckpointMode::Fp32,
@@ -5817,12 +6649,6 @@ fn cmd_finetune(args: &[String]) -> Result<()> {
         i += 1;
     }
 
-    if use_cuda {
-        bail!("finetune --cuda is not yet wired (use --metal, --vulkan, or CPU)");
-    }
-    if use_metal && use_vulkan {
-        bail!("cannot specify both --metal and --vulkan");
-    }
     if !alpha_explicit {
         cfg.alpha = (2 * cfg.rank) as f32;
     }
@@ -5836,51 +6662,41 @@ fn cmd_finetune(args: &[String]) -> Result<()> {
     let arch = gguf.req_str("general.architecture")?.to_string();
     let tok = Tokenizer::from_gguf(&gguf).ok();
     // Load up to `seq_len + 1` tokens per sample (`seq_len` input tokens + 1 shifted label)
-    let ds = tm_train::TrainDataset::load(&dp, tok.as_ref(), cfg.seq_len + 1)?;
+    let mut ds = tm_train::TrainDataset::load(&dp, tok.as_ref(), cfg.seq_len + 1)?;
+    if pack {
+        ds = ds.pack_sequences(cfg.seq_len + 1, cfg.seed, false)?;
+    }
+    if let Some(ref rp) = replay_path {
+        let mut rep_ds = tm_train::TrainDataset::load(rp, tok.as_ref(), cfg.seq_len + 1)?;
+        if pack {
+            rep_ds =
+                rep_ds.pack_sequences(cfg.seq_len + 1, cfg.seed ^ 0x517C_C1B7_2722_0A95, false)?;
+        }
+        ds = ds.mix_replay(&rep_ds, replay_ratio, cfg.seed)?;
+    }
+    let val_ds = if let Some(ref vp) = val_data_path {
+        let v = tm_train::TrainDataset::load(vp, tok.as_ref(), cfg.seq_len + 1)?;
+        Some(if pack {
+            v.pack_sequences(cfg.seq_len + 1, cfg.seed, false)?
+        } else {
+            v
+        })
+    } else {
+        None
+    };
+
     let model = CpuModel::from_gguf(&gguf)?;
     let pool = ThreadPool::new(threads);
     let kt = active_kernels();
 
-    let mut accel: Option<Box<dyn tm_train::LinearAccel>> = None;
-    if use_metal {
-        #[cfg(all(feature = "metal", target_vendor = "apple"))]
-        {
-            let mut ma = tm_metal::MetalGpuAccel::from_gguf(gguf.clone(), cfg.seq_len.max(2))?;
-            if let Some(mm) = gpu_min_macs {
-                ma = ma.with_min_macs(mm);
-            }
-            let dev_name = ma.device_name();
-            accel = Some(Box::new(CliMetalAccel {
-                inner: ma,
-                dev_name,
-            }));
-        }
-        #[cfg(not(all(feature = "metal", target_vendor = "apple")))]
-        {
-            let _ = gpu_min_macs;
-            bail!("--metal requires compiling with feature 'metal' on Apple Silicon");
-        }
-    } else if use_vulkan {
-        #[cfg(feature = "vulkan")]
-        {
-            let mut va = tm_vulkan::VulkanGpuAccel::from_gguf(gguf.clone(), cfg.seq_len.max(2))?;
-            if let Some(mm) = gpu_min_macs {
-                va = va.with_min_macs(mm);
-            }
-            let dev_name = va.device_name();
-            accel = Some(Box::new(CliVulkanAccel {
-                inner: va,
-                dev_name,
-            }));
-        }
-        #[cfg(not(feature = "vulkan"))]
-        {
-            let _ = gpu_min_macs;
-            bail!("--vulkan requires compiling with feature 'vulkan'");
-        }
-    } else {
-        let _ = gpu_min_macs;
-    }
+    let mut accel = build_cli_linear_accel(
+        gguf.clone(),
+        cfg.seq_len,
+        use_cuda,
+        use_vulkan,
+        use_metal,
+        gpu_min_macs,
+    )?;
 
     let backend_label = accel
         .as_ref()
@@ -5891,18 +6707,28 @@ fn cmd_finetune(args: &[String]) -> Result<()> {
         .map(|a| a.device_name().to_string())
         .unwrap_or_else(probe::detect_device_model_name);
 
+    let planned_steps = if let Some(ep) = cfg.epochs {
+        (ep.max(1) * ds.samples.len())
+            .div_ceil(cfg.grad_accum.max(1))
+            .max(1)
+    } else {
+        cfg.steps
+    };
+
     if !json {
         eprintln!(
-            "[finetune] model={} arch={} backend={} ({}) isa={} threads={} rank={} alpha={} steps={} seq_len={} grad_accum={} lr={} lora+={}",
+            "[finetune] model={} arch={} backend={} ({}) isa={} threads={} samples={}{} rank={} alpha={} steps={} seq_len={} grad_accum={} lr={} lora+={}",
             mp.display(),
             arch,
             backend_label,
             device_label,
             kt.isa.name(),
             pool.num_threads(),
+            ds.samples.len(),
+            if pack { " (packed)" } else { "" },
             cfg.rank,
             cfg.alpha,
-            cfg.steps,
+            planned_steps,
             cfg.seq_len,
             cfg.grad_accum,
             cfg.optim.lr,
@@ -5911,19 +6737,20 @@ fn cmd_finetune(args: &[String]) -> Result<()> {
     }
 
     let le = log_every.max(1);
-    let (adapter, rep) = tm_train::run_cpu_qlora_training(
+    let (adapter, rep) = tm_train::run_cpu_qlora_training_ext(
         &model,
         &pool,
         &ds,
+        val_ds.as_ref(),
         &cfg,
         accel.as_deref_mut(),
         |m| {
             enforce_thermal_guard(max_temp_c);
-            if !json && (m.step == 1 || m.step.is_multiple_of(le) || m.step == cfg.steps) {
+            if !json && (m.step == 1 || m.step.is_multiple_of(le) || m.step == planned_steps) {
                 eprintln!(
                     "  step {:4}/{} | loss={:.4} | grad_norm={:.4} | lr={:.2e} | sup_tok={}/{} | {:.1} ms ({:.1} tok/s)",
                     m.step,
-                    cfg.steps,
+                    planned_steps,
                     m.loss,
                     m.grad_norm,
                     m.lr,
@@ -5935,6 +6762,14 @@ fn cmd_finetune(args: &[String]) -> Result<()> {
             }
             Ok(())
         },
+        |vstep, vrep| {
+            if !json {
+                eprintln!(
+                    "  [val @ step {:4}] nll={:.4} | ppl={:.3} | sup_tok={} | {:.2}s",
+                    vstep, vrep.nll, vrep.perplexity, vrep.supervised_tokens, vrep.elapsed_sec
+                );
+            }
+        },
     )?;
 
     let adapter_bytes = adapter.save_gguf(&op, cfg.save_f16_adapter)?;
@@ -5942,10 +6777,15 @@ fn cmd_finetune(args: &[String]) -> Result<()> {
     let mstats = probe_process_memory_stats();
     let tok_s = (rep.total_tokens as f64) / rep.elapsed_sec.max(1e-9);
     if json {
+        let opt_f64_json = |v: Option<f64>| match v {
+            Some(x) => format!("{x:.5}"),
+            None => "null".to_string(),
+        };
         println!(
             "{{\"mode\":\"finetune\",\"model\":\"{}\",\"arch\":\"{}\",\"backend\":\"{}\",\"device_name\":\"{}\",\"isa\":\"{}\",\"threads\":{},\
-            \"rank\":{},\"alpha\":{},\"trainable_params\":{},\"steps\":{},\"seq_len\":{},\"grad_accum\":{},\
+            \"rank\":{},\"alpha\":{},\"trainable_params\":{},\"steps\":{},\"best_step\":{},\"early_stopped\":{},\"pack\":{},\"seq_len\":{},\"grad_accum\":{},\
             \"total_tokens\":{},\"supervised_tokens\":{},\"initial_loss\":{:.5},\"final_loss\":{:.5},\"min_loss\":{:.5},\
+            \"init_val_ppl\":{},\"best_val_ppl\":{},\"final_val_ppl\":{},\
             \"elapsed_sec\":{:.3},\"tok_per_sec\":{:.2},\"adapter_bytes\":{},\"est_dirty_bytes\":{},\
             \"rss_bytes\":{},\"peak_rss_bytes\":{},\"private_dirty_bytes\":{},\"pss_anon_bytes\":{},\
             \"telemetry_before\":{},\"telemetry_after\":{}}}",
@@ -5959,6 +6799,9 @@ fn cmd_finetune(args: &[String]) -> Result<()> {
             cfg.alpha,
             rep.trainable_params,
             rep.total_steps,
+            rep.best_step,
+            rep.early_stopped,
+            pack,
             cfg.seq_len,
             cfg.grad_accum,
             rep.total_tokens,
@@ -5966,6 +6809,9 @@ fn cmd_finetune(args: &[String]) -> Result<()> {
             rep.initial_loss,
             rep.final_loss,
             rep.min_loss,
+            opt_f64_json(rep.init_val_ppl),
+            opt_f64_json(rep.best_val_ppl),
+            opt_f64_json(rep.final_val_ppl),
             rep.elapsed_sec,
             tok_s,
             adapter_bytes,
@@ -5978,8 +6824,22 @@ fn cmd_finetune(args: &[String]) -> Result<()> {
             tel_after.to_json(),
         );
     } else {
+        let val_note = match (rep.init_val_ppl, rep.best_val_ppl) {
+            (Some(iv), Some(bv)) => format!(
+                " | val_ppl {:.3} -> {:.3} (best @ step {}{})",
+                iv,
+                bv,
+                rep.best_step,
+                if rep.early_stopped {
+                    ", early-stopped"
+                } else {
+                    ""
+                }
+            ),
+            _ => String::new(),
+        };
         println!(
-            "finetune: saved {} ({:.2} MiB, {} trainable params, backend={}) | loss {:.4} -> {:.4} (min {:.4}) | {:.1} tok/s ({:.2}s)",
+            "finetune: saved {} ({:.2} MiB, {} trainable params, backend={}) | loss {:.4} -> {:.4} (min {:.4}){} | {:.1} tok/s ({:.2}s)",
             op.display(),
             adapter_bytes as f64 / 1048576.0,
             rep.trainable_params,
@@ -5987,8 +6847,414 @@ fn cmd_finetune(args: &[String]) -> Result<()> {
             rep.initial_loss,
             rep.final_loss,
             rep.min_loss,
+            val_note,
             tok_s,
             rep.elapsed_sec,
+        );
+    }
+    Ok(())
+}
+
+#[cfg(feature = "train")]
+fn cmd_eval(args: &[String]) -> Result<()> {
+    let mut model_path: Option<PathBuf> = None;
+    let mut lora_specs: Vec<(PathBuf, f32)> = Vec::new();
+    let mut ppl_paths: Vec<PathBuf> = Vec::new();
+    let mut qa_path: Option<PathBuf> = None;
+    let mut max_new_tokens = 64usize;
+    let mut seq_len = 1024usize;
+    let mut pack = false;
+    let mut use_cuda = false;
+    let mut use_vulkan = false;
+    let mut use_metal = false;
+    let mut gpu_min_macs: Option<usize> = None;
+    let mut threads = tm_cpu::recommended_threads();
+    let mut json = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-m" | "--model" => {
+                i += 1;
+                model_path = Some(PathBuf::from(args.get(i).context("missing -m/--model")?));
+            }
+            "--lora" => {
+                i += 1;
+                let raw = args.get(i).context("missing --lora")?;
+                let (p, sc) = parse_lora_spec(raw).map_err(|e| anyhow::anyhow!(e))?;
+                lora_specs.push((PathBuf::from(p), sc));
+            }
+            "--ppl" => {
+                i += 1;
+                ppl_paths.push(PathBuf::from(args.get(i).context("missing --ppl")?));
+            }
+            "--qa" => {
+                i += 1;
+                qa_path = Some(PathBuf::from(args.get(i).context("missing --qa")?));
+            }
+            "--max-new-tokens" | "-n" => {
+                i += 1;
+                max_new_tokens = args
+                    .get(i)
+                    .context("missing --max-new-tokens")?
+                    .parse()
+                    .context("invalid --max-new-tokens")?;
+            }
+            "--seq-len" | "-c" => {
+                i += 1;
+                seq_len = args
+                    .get(i)
+                    .context("missing --seq-len")?
+                    .parse()
+                    .context("invalid --seq-len")?;
+            }
+            "--pack" => pack = true,
+            "--cuda" => {
+                use_cuda = true;
+                use_vulkan = false;
+                use_metal = false;
+            }
+            "--vulkan" => {
+                use_vulkan = true;
+                use_cuda = false;
+                use_metal = false;
+            }
+            "--metal" => {
+                use_metal = true;
+                use_cuda = false;
+                use_vulkan = false;
+            }
+            "--gpu" => {
+                i += 1;
+                let bk = args.get(i).context("missing --gpu")?;
+                match bk.as_str() {
+                    "cuda" | "nv" => {
+                        use_cuda = true;
+                        use_vulkan = false;
+                        use_metal = false;
+                    }
+                    "vulkan" | "vk" => {
+                        use_vulkan = true;
+                        use_cuda = false;
+                        use_metal = false;
+                    }
+                    "metal" | "mtl" => {
+                        use_metal = true;
+                        use_cuda = false;
+                        use_vulkan = false;
+                    }
+                    "cpu" | "none" => {
+                        use_cuda = false;
+                        use_vulkan = false;
+                        use_metal = false;
+                    }
+                    other => bail!("unknown --gpu '{other}' (expected cuda, vulkan, metal, cpu)"),
+                }
+            }
+            "--gpu-min-macs" => {
+                i += 1;
+                gpu_min_macs = Some(
+                    args.get(i)
+                        .context("missing --gpu-min-macs")?
+                        .parse()
+                        .context("invalid --gpu-min-macs")?,
+                );
+            }
+            "-t" | "--threads" => {
+                i += 1;
+                threads = args
+                    .get(i)
+                    .context("missing -t")?
+                    .parse()
+                    .context("invalid -t")?;
+            }
+            "--json" => json = true,
+            other => bail!("unknown eval argument: {other}"),
+        }
+        i += 1;
+    }
+
+    let mp = model_path.context("eval requires -m <base.gguf>")?;
+    if ppl_paths.is_empty() && qa_path.is_none() {
+        bail!("eval requires at least one of --ppl <path> or --qa <qa.jsonl>");
+    }
+
+    let gguf = std::sync::Arc::new(GgufFile::open(&mp)?);
+    let arch = gguf.req_str("general.architecture")?.to_string();
+    let tok = Tokenizer::from_gguf(&gguf)?;
+    let loras = if lora_specs.is_empty() {
+        None
+    } else {
+        Some(load_lora_set(&lora_specs)?)
+    };
+    let mut model = CpuModel::from_gguf(&gguf)?;
+    if let Some(ref ls) = loras {
+        model.bind_lora(&gguf, ls)?;
+    }
+    let pool = ThreadPool::new(threads);
+
+    let mut ppl_reports = Vec::new();
+    if !ppl_paths.is_empty() {
+        let mut accel = build_cli_linear_accel(
+            gguf.clone(),
+            seq_len,
+            use_cuda,
+            use_vulkan,
+            use_metal,
+            gpu_min_macs,
+        )?;
+        for pp in &ppl_paths {
+            let mut ds = tm_train::TrainDataset::load(pp, Some(&tok), seq_len + 1)?;
+            if pack {
+                ds = ds.pack_sequences(seq_len + 1, 42, false)?;
+            }
+            let rep = tm_train::eval_dataset_ppl(
+                &pp.display().to_string(),
+                &model,
+                &pool,
+                &ds,
+                loras.as_ref(),
+                seq_len,
+                accel.as_deref_mut(),
+            )?;
+            if !json {
+                println!(
+                    "eval ppl [{}]: ppl={:.4} | nll={:.5} | sup_tokens={} | samples={} | {:.2}s",
+                    rep.label,
+                    rep.perplexity,
+                    rep.nll,
+                    rep.supervised_tokens,
+                    rep.total_samples,
+                    rep.elapsed_sec
+                );
+            }
+            ppl_reports.push(rep);
+        }
+    }
+
+    let qa_report = if let Some(ref qp) = qa_path {
+        let items = tm_train::load_qa_jsonl(qp)?;
+        let max_ctx = (seq_len + max_new_tokens + 64).max(512);
+        let format_q = |q: &str| -> String {
+            if q.contains("<|im_start|>")
+                || q.contains("<|start_header_id|>")
+                || q.trim_end().ends_with("Answer:")
+                || q.trim_end().ends_with("答：")
+            {
+                q.to_string()
+            } else {
+                format!("Question: {}\nAnswer:", q.trim())
+            }
+        };
+        let rep = if use_cuda && (loras.is_none() || arch == "inkling2" || arch == "inkling2_loop")
+        {
+            #[cfg(feature = "cuda")]
+            {
+                let mut runner =
+                    tm_cuda::CudaRunner::from_gguf_with_kv_type(&gguf, max_ctx, KvType::F16)?;
+                if let Some(ref ls) = loras {
+                    runner.bind_lora(&gguf, ls)?;
+                }
+                let kt = active_kernels();
+                let mut ink_host_helper = match &mut runner {
+                    tm_cuda::CudaRunner::Inkling2(ik) if ik.has_host_offload_layers() => {
+                        let mut hm = tm_models::Inkling2Model::from_gguf_with_options(
+                            &gguf,
+                            &tm_models::Inkling2LoadOptions {
+                                vram_expert_layers: ik.vram_expert_mask().to_vec(),
+                                ram_expert_budget_bytes: None,
+                                host_moe_only: true,
+                            },
+                        )?;
+                        if let Some(ref ls) = loras {
+                            hm.bind_lora(ls);
+                        }
+                        for ip_idx in 0..hm.cfg.n_layers_phys {
+                            if let Some((gu_pin, gu_len, dn_pin, dn_len)) =
+                                hm.host_importable_expert_pins(ip_idx)
+                            {
+                                let _ = ik.register_host_moe_layer(
+                                    ip_idx, gu_pin, gu_len, dn_pin, dn_len,
+                                )?;
+                            }
+                        }
+                        let hs = tm_models::Inkling2State::new_host_moe_only(&hm);
+                        Some((hm, hs))
+                    }
+                    _ => None,
+                };
+                tm_train::evaluate_closed_book_qa(&qp.display().to_string(), &items, |q| {
+                    let prompt = format_q(q);
+                    let p_ids = tok.encode(&prompt, tok.add_bos);
+                    if p_ids.is_empty() {
+                        return Ok(String::new());
+                    }
+                    runner
+                        .reset_state()
+                        .map_err(|e| tm_train::TrainError::Accelerator(e.to_string()))?;
+                    if let Some((_, ref mut hs)) = ink_host_helper {
+                        hs.reset();
+                    }
+                    let logits = if let tm_cuda::CudaRunner::Inkling2(ik) = &mut runner {
+                        eval_inkling2_cuda_batch(
+                            ik,
+                            &mut ink_host_helper,
+                            None,
+                            &pool,
+                            kt,
+                            &p_ids,
+                            0,
+                            true,
+                        )
+                        .map_err(|e| tm_train::TrainError::Accelerator(e.to_string()))?
+                    } else {
+                        runner
+                            .forward_batch(&p_ids, 0, true)
+                            .map_err(|e| tm_train::TrainError::Accelerator(e.to_string()))?
+                    };
+                    let mut gen_bytes = Vec::new();
+                    let mut next_tok = argmax(logits);
+                    let mut pos = p_ids.len();
+                    for step in 0..max_new_tokens {
+                        if tok.is_stop_token(next_tok) {
+                            break;
+                        }
+                        gen_bytes.extend_from_slice(&tok.decode_token_bytes(next_tok));
+                        let cur_str = String::from_utf8_lossy(&gen_bytes);
+                        if cur_str.contains("\nQuestion:") || cur_str.contains("\n\n") {
+                            break;
+                        }
+                        if step + 1 < max_new_tokens && pos < max_ctx {
+                            next_tok = if let tm_cuda::CudaRunner::Inkling2(ik) = &mut runner {
+                                eval_inkling2_cuda_greedy(
+                                    ik,
+                                    &mut ink_host_helper,
+                                    &pool,
+                                    kt,
+                                    next_tok,
+                                    pos,
+                                )
+                                .map_err(|e| tm_train::TrainError::Accelerator(e.to_string()))?
+                            } else {
+                                runner
+                                    .forward_token_greedy(next_tok, pos)
+                                    .map_err(|e| tm_train::TrainError::Accelerator(e.to_string()))?
+                            };
+                            pos += 1;
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&gen_bytes);
+                    let trimmed = text
+                        .split("\nQuestion:")
+                        .next()
+                        .unwrap_or(&text)
+                        .split("\n\n")
+                        .next()
+                        .unwrap_or(&text)
+                        .trim()
+                        .to_string();
+                    Ok(trimmed)
+                })?
+            }
+            #[cfg(not(feature = "cuda"))]
+            bail!("--cuda requires compiling with feature 'cuda'");
+        } else {
+            let mut session = Session::new(&model, max_ctx, 0);
+            tm_train::evaluate_closed_book_qa(&qp.display().to_string(), &items, |q| {
+                let prompt = format_q(q);
+                let p_ids = tok.encode(&prompt, tok.add_bos);
+                if p_ids.is_empty() {
+                    return Ok(String::new());
+                }
+                let _ = session
+                    .prefill_with_cache(&pool, &p_ids, None)
+                    .map_err(tm_train::TrainError::from)?;
+                let mut gen_bytes = Vec::new();
+                let mut next_tok = argmax(session.logits());
+                for step in 0..max_new_tokens {
+                    if tok.is_stop_token(next_tok) {
+                        break;
+                    }
+                    gen_bytes.extend_from_slice(&tok.decode_token_bytes(next_tok));
+                    let cur_str = String::from_utf8_lossy(&gen_bytes);
+                    if cur_str.contains("\nQuestion:") || cur_str.contains("\n\n") {
+                        break;
+                    }
+                    if step + 1 < max_new_tokens {
+                        session
+                            .decode_step(&pool, next_tok, true)
+                            .map_err(tm_train::TrainError::from)?;
+                        next_tok = argmax(session.logits());
+                    }
+                }
+                let text = String::from_utf8_lossy(&gen_bytes);
+                let trimmed = text
+                    .split("\nQuestion:")
+                    .next()
+                    .unwrap_or(&text)
+                    .split("\n\n")
+                    .next()
+                    .unwrap_or(&text)
+                    .trim()
+                    .to_string();
+                Ok(trimmed)
+            })?
+        };
+        if !json {
+            println!(
+                "eval qa  [{}]: contain_acc={:.1}% ({}/{}) | exact_acc={:.1}% ({}/{}) | {:.2}s",
+                rep.label,
+                rep.contain_acc * 100.0,
+                rep.contain_correct,
+                rep.total,
+                rep.exact_acc * 100.0,
+                rep.exact_correct,
+                rep.total,
+                rep.elapsed_sec,
+            );
+        }
+        Some(rep)
+    } else {
+        None
+    };
+
+    if json {
+        let mut ppl_json = String::from("[");
+        for (idx, r) in ppl_reports.iter().enumerate() {
+            if idx > 0 {
+                ppl_json.push(',');
+            }
+            ppl_json.push_str(&format!(
+                "{{\"label\":\"{}\",\"nll\":{:.6},\"perplexity\":{:.6},\"supervised_tokens\":{},\"samples\":{},\"elapsed_sec\":{:.3}}}",
+                probe::json_escape(&r.label),
+                r.nll,
+                r.perplexity,
+                r.supervised_tokens,
+                r.total_samples,
+                r.elapsed_sec,
+            ));
+        }
+        ppl_json.push(']');
+        let qa_json = match qa_report {
+            Some(ref q) => format!(
+                "{{\"label\":\"{}\",\"total\":{},\"contain_correct\":{},\"contain_acc\":{:.4},\"exact_correct\":{},\"exact_acc\":{:.4},\"elapsed_sec\":{:.3}}}",
+                probe::json_escape(&q.label),
+                q.total,
+                q.contain_correct,
+                q.contain_acc,
+                q.exact_correct,
+                q.exact_acc,
+                q.elapsed_sec,
+            ),
+            None => "null".to_string(),
+        };
+        println!(
+            "{{\"mode\":\"eval\",\"model\":\"{}\",\"arch\":\"{}\",\"loras\":{},\"ppl\":{},\"qa\":{}}}",
+            probe::json_escape(mp.file_name().and_then(|s| s.to_str()).unwrap_or("?")),
+            probe::json_escape(&arch),
+            lora_specs.len(),
+            ppl_json,
+            qa_json,
         );
     }
     Ok(())
@@ -6014,6 +7280,10 @@ fn main() -> Result<()> {
         "profile" => cmd_profile(parse_run_opts(&args[2..])?),
         "logits" => cmd_logits(parse_run_opts(&args[2..])?),
         #[cfg(feature = "train")]
+        "data" => cmd_data(&args[2..]),
+        #[cfg(not(feature = "train"))]
+        "data" => bail!("'data' requires compiling with feature 'train'"),
+        #[cfg(feature = "train")]
         "train-mtp" => cmd_train_mtp(&args[2..]),
         #[cfg(not(feature = "train"))]
         "train-mtp" => bail!("'train-mtp' requires compiling with feature 'train'"),
@@ -6021,6 +7291,10 @@ fn main() -> Result<()> {
         "finetune" => cmd_finetune(&args[2..]),
         #[cfg(not(feature = "train"))]
         "finetune" => bail!("'finetune' requires compiling with feature 'train'"),
+        #[cfg(feature = "train")]
+        "eval" => cmd_eval(&args[2..]),
+        #[cfg(not(feature = "train"))]
+        "eval" => bail!("'eval' requires compiling with feature 'train'"),
         "-h" | "--help" => {
             print_usage();
             Ok(())

@@ -1,0 +1,4479 @@
+{
+  "timestamp": "2026-11-29T16:54:01+0800",
+  "machine": {
+    "gpu": "NVIDIA GeForce RTX 2080 Ti (22528 MiB GDDR6, sm_75, 68 SMs, 616 GB/s peak)",
+    "cpu": "12th Gen Intel Core i7-12700 (12C/20T, AVX2)",
+    "ram_gib": 15.39,
+    "driver": "580.95.05"
+  },
+  "ud_q4_k_m_group_a_from_part1": {
+    "bench512": {
+      "cuda_pure_samples_pp_tps": [
+        340.92,
+        338.75,
+        339.24
+      ],
+      "cuda_pure_samples_tg_tps": [
+        61.32,
+        60.81,
+        60.64
+      ],
+      "cuda_pure_vram_mib": 17067.0,
+      "cuda_pure_power_w": 215.4,
+      "cuda_pure_hash": "217c46d9bc88f9b4",
+      "cuda_dspark_samples_pp_tps": [
+        340.62,
+        338.97,
+        339.0
+      ],
+      "cuda_dspark_samples_tg_tps": [
+        58.04,
+        57.84,
+        57.85
+      ],
+      "cuda_dspark_vram_mib": 17511.0,
+      "cuda_dspark_power_w": 222.3
+    },
+    "p_code_mixed": {
+      "cuda_pure_samples_pp_tps": [
+        201.94,
+        209.65,
+        207.69
+      ],
+      "cuda_pure_samples_tg_tps": [
+        59.48,
+        59.14,
+        59.05
+      ],
+      "cuda_pure_hash": "4f35215751508a58",
+      "cuda_dspark_samples_pp_tps": [
+        210.19,
+        209.27,
+        207.03
+      ],
+      "cuda_dspark_samples_tg_tps": [
+        53.85,
+        53.8,
+        53.79
+      ]
+    },
+    "p64_prose": {
+      "cuda_pure_samples_pp_tps": [
+        239.66,
+        247.76,
+        242.79
+      ],
+      "cuda_pure_samples_tg_tps": [
+        58.68,
+        58.37,
+        58.39
+      ],
+      "cuda_pure_hash": "94238818cd07d863",
+      "cuda_dspark_samples_pp_tps": [
+        250.54,
+        250.2,
+        245.61
+      ],
+      "cuda_dspark_samples_tg_tps": [
+        53.36,
+        53.26,
+        53.27
+      ],
+      "cuda_dspark_hash": "94238818cd07d863"
+    },
+    "cpu_avx2_8t_ref": {
+      "pp_tps": 4.51,
+      "tg_tps": 2.7,
+      "rss_peak_mib": 11866.0
+    },
+    "pre_prmt_cuda_baseline": {
+      "profile_tg_tps": 27.07,
+      "p_code_tg_tps": 30.3,
+      "effective_bw_gbps": 106.54
+    },
+    "post_prmt_cuda_profile": {
+      "profile_tg_tps": 49.22,
+      "effective_bw_gbps": 193.71
+    }
+  },
+  "ud_q4_k_m_p_rust38": {
+    "q4km_cuda_pure": {
+      "label": "Inkling-2-Mini-UD-Q4_K_M \u00b7 CUDA Pure",
+      "workloads": {
+        "p_rust38": {
+          "reps": 3,
+          "weights_mode": "device-vram",
+          "n_pp": 117,
+          "n_gen": 128,
+          "median_load_ms": 11374.7,
+          "median_ttft_ms": 416.8,
+          "median_pp_tps": 280.71,
+          "median_tg_tps": 57.89,
+          "median_ms_per_tok": 17.27,
+          "median_eff_bw_gbs": 228.49,
+          "samples_pp_tps": [
+            286.54,
+            275.71,
+            280.71
+          ],
+          "samples_tg_tps": [
+            58.07,
+            57.89,
+            57.7
+          ],
+          "vram_peak_mib": 17067.0,
+          "rss_peak_mib": 625.1,
+          "gpu_power_avg_w": 201.4,
+          "greedy_hashes": [
+            "fd8c31b1e7a0d780"
+          ],
+          "last_toks": [
+            149860
+          ],
+          "deterministic": true,
+          "raw_runs": [
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-UD-Q4_K_M.gguf",
+              "arch": "inkling2_loop",
+              "backend": "cuda",
+              "isa": "cuda",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti (sm_75)",
+              "weights_mode": "device-vram",
+              "threads": 1,
+              "max_ctx": 2048,
+              "corpus_mode": true,
+              "active_decode_bytes": 3947122832,
+              "load_ms": 11480.13,
+              "ttft_ms": 408.31,
+              "pp_tokens": 117,
+              "pp_ms": 408.31,
+              "pp_tps": 286.54,
+              "tg_tokens": 128,
+              "tg_ms": 2204.06,
+              "tg_tps": 58.07,
+              "ms_per_tok": 17.219,
+              "decode_eff_bw_gbs": 229.23,
+              "last_tok": 149860,
+              "greedy_tokens_fnv1a64": "fd8c31b1e7a0d780",
+              "rss_bytes": 164913152,
+              "peak_rss_bytes": 655458304,
+              "private_dirty_bytes": 80609280,
+              "pss_anon_bytes": 51441664,
+              "telemetry_before": {
+                "max_temp_c": 37.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 2764.1,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 37.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 28.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4900.0,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 28.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 17067.0,
+                "gpu_power_avg_w": 201.45,
+                "gpu_power_max_w": 236.66,
+                "gpu_temp_max_c": 48.0,
+                "rss_peak_mib": 625.1
+              }
+            },
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-UD-Q4_K_M.gguf",
+              "arch": "inkling2_loop",
+              "backend": "cuda",
+              "isa": "cuda",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti (sm_75)",
+              "weights_mode": "device-vram",
+              "threads": 1,
+              "max_ctx": 2048,
+              "corpus_mode": true,
+              "active_decode_bytes": 3947122832,
+              "load_ms": 11374.71,
+              "ttft_ms": 424.36,
+              "pp_tokens": 117,
+              "pp_ms": 424.36,
+              "pp_tps": 275.71,
+              "tg_tokens": 128,
+              "tg_ms": 2211.13,
+              "tg_tps": 57.89,
+              "ms_per_tok": 17.274,
+              "decode_eff_bw_gbs": 228.49,
+              "last_tok": 149860,
+              "greedy_tokens_fnv1a64": "fd8c31b1e7a0d780",
+              "rss_bytes": 164732928,
+              "peak_rss_bytes": 655048704,
+              "private_dirty_bytes": 72773632,
+              "pss_anon_bytes": 51433472,
+              "telemetry_before": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 2470.3,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 42.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4888.7,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 42.0
+                  },
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 17067.0,
+                "gpu_power_avg_w": 196.69,
+                "gpu_power_max_w": 234.46,
+                "gpu_temp_max_c": 52.0,
+                "rss_peak_mib": 624.7
+              }
+            },
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-UD-Q4_K_M.gguf",
+              "arch": "inkling2_loop",
+              "backend": "cuda",
+              "isa": "cuda",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti (sm_75)",
+              "weights_mode": "device-vram",
+              "threads": 1,
+              "max_ctx": 2048,
+              "corpus_mode": true,
+              "active_decode_bytes": 3947122832,
+              "load_ms": 11353.19,
+              "ttft_ms": 416.8,
+              "pp_tokens": 117,
+              "pp_ms": 416.8,
+              "pp_tps": 280.71,
+              "tg_tokens": 128,
+              "tg_ms": 2218.34,
+              "tg_tps": 57.7,
+              "ms_per_tok": 17.331,
+              "decode_eff_bw_gbs": 227.75,
+              "last_tok": 149860,
+              "greedy_tokens_fnv1a64": "fd8c31b1e7a0d780",
+              "rss_bytes": 164179968,
+              "peak_rss_bytes": 655224832,
+              "private_dirty_bytes": 72773632,
+              "pss_anon_bytes": 51433472,
+              "telemetry_before": {
+                "max_temp_c": 35.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4775.1,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4888.7,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 30.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 17067.0,
+                "gpu_power_avg_w": 207.0,
+                "gpu_power_max_w": 235.27,
+                "gpu_temp_max_c": 54.0,
+                "rss_peak_mib": 624.9
+              }
+            }
+          ]
+        }
+      }
+    },
+    "q4km_cuda_dspark": {
+      "label": "Inkling-2-Mini-UD-Q4_K_M \u00b7 CUDA + DSpark (k=7)",
+      "workloads": {
+        "p_rust38": {
+          "reps": 3,
+          "weights_mode": "device-vram+dspark_gpu_k7(36/111)",
+          "n_pp": 117,
+          "n_gen": 128,
+          "median_load_ms": 11482.3,
+          "median_ttft_ms": 417.14,
+          "median_pp_tps": 280.48,
+          "median_tg_tps": 51.02,
+          "median_ms_per_tok": 19.6,
+          "median_eff_bw_gbs": 201.38,
+          "samples_pp_tps": [
+            279.13,
+            284.23,
+            280.48
+          ],
+          "samples_tg_tps": [
+            51.19,
+            51.02,
+            50.88
+          ],
+          "vram_peak_mib": 17511.0,
+          "rss_peak_mib": 642.1,
+          "gpu_power_avg_w": 218.3,
+          "greedy_hashes": [
+            "fd8c31b1e7a0d780"
+          ],
+          "last_toks": [
+            149860
+          ],
+          "deterministic": true,
+          "raw_runs": [
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-UD-Q4_K_M.gguf",
+              "arch": "inkling2_loop",
+              "backend": "cuda",
+              "isa": "cuda",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti (sm_75)",
+              "weights_mode": "device-vram+dspark_gpu_k7(36/111)",
+              "threads": 1,
+              "max_ctx": 2048,
+              "corpus_mode": true,
+              "active_decode_bytes": 3947122832,
+              "load_ms": 11482.31,
+              "ttft_ms": 419.16,
+              "pp_tokens": 117,
+              "pp_ms": 419.16,
+              "pp_tps": 279.13,
+              "tg_tokens": 128,
+              "tg_ms": 2500.35,
+              "tg_tps": 51.19,
+              "ms_per_tok": 19.534,
+              "decode_eff_bw_gbs": 202.06,
+              "last_tok": 149860,
+              "greedy_tokens_fnv1a64": "fd8c31b1e7a0d780",
+              "rss_bytes": 165474304,
+              "peak_rss_bytes": 673034240,
+              "private_dirty_bytes": 73261056,
+              "pss_anon_bytes": 51798016,
+              "telemetry_before": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 1502.6,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4152.1,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 17511.0,
+                "gpu_power_avg_w": 221.71,
+                "gpu_power_max_w": 275.26,
+                "gpu_temp_max_c": 51.0,
+                "rss_peak_mib": 641.9
+              }
+            },
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-UD-Q4_K_M.gguf",
+              "arch": "inkling2_loop",
+              "backend": "cuda",
+              "isa": "cuda",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti (sm_75)",
+              "weights_mode": "device-vram+dspark_gpu_k7(36/111)",
+              "threads": 1,
+              "max_ctx": 2048,
+              "corpus_mode": true,
+              "active_decode_bytes": 3947122832,
+              "load_ms": 11447.81,
+              "ttft_ms": 411.64,
+              "pp_tokens": 117,
+              "pp_ms": 411.64,
+              "pp_tps": 284.23,
+              "tg_tokens": 128,
+              "tg_ms": 2508.86,
+              "tg_tps": 51.02,
+              "ms_per_tok": 19.6,
+              "decode_eff_bw_gbs": 201.38,
+              "last_tok": 149860,
+              "greedy_tokens_fnv1a64": "fd8c31b1e7a0d780",
+              "rss_bytes": 165904384,
+              "peak_rss_bytes": 673239040,
+              "private_dirty_bytes": 73269248,
+              "pss_anon_bytes": 51806208,
+              "telemetry_before": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 1741.7,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 35.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4899.4,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 17511.0,
+                "gpu_power_avg_w": 214.35,
+                "gpu_power_max_w": 246.8,
+                "gpu_temp_max_c": 53.0,
+                "rss_peak_mib": 642.1
+              }
+            },
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-UD-Q4_K_M.gguf",
+              "arch": "inkling2_loop",
+              "backend": "cuda",
+              "isa": "cuda",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti (sm_75)",
+              "weights_mode": "device-vram+dspark_gpu_k7(36/111)",
+              "threads": 1,
+              "max_ctx": 2048,
+              "corpus_mode": true,
+              "active_decode_bytes": 3947122832,
+              "load_ms": 11510.82,
+              "ttft_ms": 417.14,
+              "pp_tokens": 117,
+              "pp_ms": 417.14,
+              "pp_tps": 280.48,
+              "tg_tokens": 128,
+              "tg_ms": 2515.96,
+              "tg_tps": 50.88,
+              "ms_per_tok": 19.656,
+              "decode_eff_bw_gbs": 200.81,
+              "last_tok": 149860,
+              "greedy_tokens_fnv1a64": "fd8c31b1e7a0d780",
+              "rss_bytes": 165560320,
+              "peak_rss_bytes": 672681984,
+              "private_dirty_bytes": 73261056,
+              "pss_anon_bytes": 51798016,
+              "telemetry_before": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 1271.6,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 37.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4830.6,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 37.0
+                  },
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 17511.0,
+                "gpu_power_avg_w": 218.31,
+                "gpu_power_max_w": 263.96,
+                "gpu_temp_max_c": 55.0,
+                "rss_peak_mib": 641.5
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "q8_0": {
+    "q8_cuda_pure": {
+      "label": "Inkling-2-Mini-Q8_0 \u00b7 CUDA Pure",
+      "workloads": {
+        "bench512": {
+          "reps": 3,
+          "weights_mode": "tiered_cuda(vram=18,devmap=6,nvme=0)",
+          "n_pp": 512,
+          "n_gen": 128,
+          "median_load_ms": 16731.7,
+          "median_ttft_ms": 3289.49,
+          "median_pp_tps": 155.65,
+          "median_tg_tps": 30.53,
+          "median_ms_per_tok": 32.75,
+          "median_eff_bw_gbs": 165.14,
+          "samples_pp_tps": [
+            157.42,
+            155.65,
+            155.0
+          ],
+          "samples_tg_tps": [
+            30.53,
+            30.58,
+            30.1
+          ],
+          "vram_peak_mib": 21311.0,
+          "rss_peak_mib": 6400.2,
+          "gpu_power_avg_w": 163.0,
+          "greedy_hashes": [
+            "696c91ced00d4bf0"
+          ],
+          "last_toks": [
+            19305
+          ],
+          "deterministic": true,
+          "raw_runs": [
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "cuda",
+              "isa": "cuda",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti (sm_75)",
+              "weights_mode": "tiered_cuda(vram=18,devmap=6,nvme=0)",
+              "threads": 1,
+              "max_ctx": 2048,
+              "corpus_mode": false,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 16712.29,
+              "ttft_ms": 3252.48,
+              "pp_tokens": 512,
+              "pp_ms": 3252.48,
+              "pp_tps": 157.42,
+              "tg_tokens": 128,
+              "tg_ms": 4192.22,
+              "tg_tps": 30.53,
+              "ms_per_tok": 32.752,
+              "decode_eff_bw_gbs": 165.14,
+              "last_tok": 19305,
+              "greedy_tokens_fnv1a64": "696c91ced00d4bf0",
+              "rss_bytes": 6710657024,
+              "peak_rss_bytes": 6710657024,
+              "private_dirty_bytes": 6618279936,
+              "pss_anon_bytes": 6594781184,
+              "telemetry_before": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 3572.0,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4580.1,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21311.0,
+                "gpu_power_avg_w": 162.78,
+                "gpu_power_max_w": 235.61,
+                "gpu_temp_max_c": 56.0,
+                "rss_peak_mib": 6400.0
+              }
+            },
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "cuda",
+              "isa": "cuda",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti (sm_75)",
+              "weights_mode": "tiered_cuda(vram=18,devmap=6,nvme=0)",
+              "threads": 1,
+              "max_ctx": 2048,
+              "corpus_mode": false,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 16731.73,
+              "ttft_ms": 3289.49,
+              "pp_tokens": 512,
+              "pp_ms": 3289.49,
+              "pp_tps": 155.65,
+              "tg_tokens": 128,
+              "tg_ms": 4185.55,
+              "tg_tps": 30.58,
+              "ms_per_tok": 32.7,
+              "decode_eff_bw_gbs": 165.4,
+              "last_tok": 19305,
+              "greedy_tokens_fnv1a64": "696c91ced00d4bf0",
+              "rss_bytes": 6710693888,
+              "peak_rss_bytes": 6710693888,
+              "private_dirty_bytes": 6618279936,
+              "pss_anon_bytes": 6594781184,
+              "telemetry_before": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 901.3,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4588.0,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 33.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21311.0,
+                "gpu_power_avg_w": 166.76,
+                "gpu_power_max_w": 240.59,
+                "gpu_temp_max_c": 56.0,
+                "rss_peak_mib": 6400.0
+              }
+            },
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "cuda",
+              "isa": "cuda",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti (sm_75)",
+              "weights_mode": "tiered_cuda(vram=18,devmap=6,nvme=0)",
+              "threads": 1,
+              "max_ctx": 2048,
+              "corpus_mode": false,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 16842.86,
+              "ttft_ms": 3303.27,
+              "pp_tokens": 512,
+              "pp_ms": 3303.27,
+              "pp_tps": 155.0,
+              "tg_tokens": 128,
+              "tg_ms": 4252.64,
+              "tg_tps": 30.1,
+              "ms_per_tok": 33.224,
+              "decode_eff_bw_gbs": 162.79,
+              "last_tok": 19305,
+              "greedy_tokens_fnv1a64": "696c91ced00d4bf0",
+              "rss_bytes": 6710902784,
+              "peak_rss_bytes": 6710902784,
+              "private_dirty_bytes": 6618284032,
+              "pss_anon_bytes": 6594785280,
+              "telemetry_before": {
+                "max_temp_c": 39.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 901.8,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 39.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 41.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4553.5,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 41.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 39.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21311.0,
+                "gpu_power_avg_w": 163.01,
+                "gpu_power_max_w": 240.54,
+                "gpu_temp_max_c": 57.0,
+                "rss_peak_mib": 6400.2
+              }
+            }
+          ]
+        },
+        "p_rust38": {
+          "reps": 3,
+          "weights_mode": "tiered_cuda(vram=18,devmap=6,nvme=0)",
+          "n_pp": 117,
+          "n_gen": 128,
+          "median_load_ms": 16709.2,
+          "median_ttft_ms": 836.64,
+          "median_pp_tps": 139.84,
+          "median_tg_tps": 29.64,
+          "median_ms_per_tok": 33.74,
+          "median_eff_bw_gbs": 160.34,
+          "samples_pp_tps": [
+            139.84,
+            140.73,
+            139.07
+          ],
+          "samples_tg_tps": [
+            29.62,
+            29.73,
+            29.64
+          ],
+          "vram_peak_mib": 21311.0,
+          "rss_peak_mib": 6403.8,
+          "gpu_power_avg_w": 161.4,
+          "greedy_hashes": [
+            "fd8c31b1e7a0d780"
+          ],
+          "last_toks": [
+            149860
+          ],
+          "deterministic": true,
+          "raw_runs": [
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "cuda",
+              "isa": "cuda",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti (sm_75)",
+              "weights_mode": "tiered_cuda(vram=18,devmap=6,nvme=0)",
+              "threads": 1,
+              "max_ctx": 2048,
+              "corpus_mode": true,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 16709.24,
+              "ttft_ms": 836.64,
+              "pp_tokens": 117,
+              "pp_ms": 836.64,
+              "pp_tps": 139.84,
+              "tg_tokens": 128,
+              "tg_ms": 4321.26,
+              "tg_tps": 29.62,
+              "ms_per_tok": 33.76,
+              "decode_eff_bw_gbs": 160.21,
+              "last_tok": 149860,
+              "greedy_tokens_fnv1a64": "fd8c31b1e7a0d780",
+              "rss_bytes": 6714658816,
+              "peak_rss_bytes": 6714658816,
+              "private_dirty_bytes": 6621990912,
+              "pss_anon_bytes": 6598578176,
+              "telemetry_before": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4750.7,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 35.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4662.4,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 33.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21311.0,
+                "gpu_power_avg_w": 159.98,
+                "gpu_power_max_w": 237.64,
+                "gpu_temp_max_c": 56.0,
+                "rss_peak_mib": 6403.8
+              }
+            },
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "cuda",
+              "isa": "cuda",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti (sm_75)",
+              "weights_mode": "tiered_cuda(vram=18,devmap=6,nvme=0)",
+              "threads": 1,
+              "max_ctx": 2048,
+              "corpus_mode": true,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 16836.67,
+              "ttft_ms": 831.4,
+              "pp_tokens": 117,
+              "pp_ms": 831.4,
+              "pp_tps": 140.73,
+              "tg_tokens": 128,
+              "tg_ms": 4306.1,
+              "tg_tps": 29.73,
+              "ms_per_tok": 33.641,
+              "decode_eff_bw_gbs": 160.77,
+              "last_tok": 149860,
+              "greedy_tokens_fnv1a64": "fd8c31b1e7a0d780",
+              "rss_bytes": 6714376192,
+              "peak_rss_bytes": 6714376192,
+              "private_dirty_bytes": 6621990912,
+              "pss_anon_bytes": 6598578176,
+              "telemetry_before": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 1125.9,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4600.0,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 34.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21311.0,
+                "gpu_power_avg_w": 165.26,
+                "gpu_power_max_w": 212.79,
+                "gpu_temp_max_c": 57.0,
+                "rss_peak_mib": 6403.3
+              }
+            },
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "cuda",
+              "isa": "cuda",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti (sm_75)",
+              "weights_mode": "tiered_cuda(vram=18,devmap=6,nvme=0)",
+              "threads": 1,
+              "max_ctx": 2048,
+              "corpus_mode": true,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 16705.29,
+              "ttft_ms": 841.29,
+              "pp_tokens": 117,
+              "pp_ms": 841.29,
+              "pp_tps": 139.07,
+              "tg_tokens": 128,
+              "tg_ms": 4317.88,
+              "tg_tps": 29.64,
+              "ms_per_tok": 33.733,
+              "decode_eff_bw_gbs": 160.34,
+              "last_tok": 149860,
+              "greedy_tokens_fnv1a64": "fd8c31b1e7a0d780",
+              "rss_bytes": 6714359808,
+              "peak_rss_bytes": 6714359808,
+              "private_dirty_bytes": 6621995008,
+              "pss_anon_bytes": 6598582272,
+              "telemetry_before": {
+                "max_temp_c": 40.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 900.4,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 40.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 41.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4584.2,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 41.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 34.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21311.0,
+                "gpu_power_avg_w": 161.44,
+                "gpu_power_max_w": 241.12,
+                "gpu_temp_max_c": 57.0,
+                "rss_peak_mib": 6403.5
+              }
+            }
+          ]
+        },
+        "p64": {
+          "reps": 3,
+          "weights_mode": "tiered_cuda(vram=18,devmap=6,nvme=0)",
+          "n_pp": 93,
+          "n_gen": 128,
+          "median_load_ms": 16891.8,
+          "median_ttft_ms": 824.34,
+          "median_pp_tps": 112.82,
+          "median_tg_tps": 29.86,
+          "median_ms_per_tok": 33.49,
+          "median_eff_bw_gbs": 161.49,
+          "samples_pp_tps": [
+            113.4,
+            112.82,
+            110.24
+          ],
+          "samples_tg_tps": [
+            29.86,
+            29.97,
+            29.7
+          ],
+          "vram_peak_mib": 21311.0,
+          "rss_peak_mib": 6402.7,
+          "gpu_power_avg_w": 166.0,
+          "greedy_hashes": [
+            "08b4d7c775f524e4"
+          ],
+          "last_toks": [
+            177902
+          ],
+          "deterministic": true,
+          "raw_runs": [
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "cuda",
+              "isa": "cuda",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti (sm_75)",
+              "weights_mode": "tiered_cuda(vram=18,devmap=6,nvme=0)",
+              "threads": 1,
+              "max_ctx": 2048,
+              "corpus_mode": true,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 16746.44,
+              "ttft_ms": 820.11,
+              "pp_tokens": 93,
+              "pp_ms": 820.11,
+              "pp_tps": 113.4,
+              "tg_tokens": 128,
+              "tg_ms": 4286.89,
+              "tg_tps": 29.86,
+              "ms_per_tok": 33.491,
+              "decode_eff_bw_gbs": 161.49,
+              "last_tok": 177902,
+              "greedy_tokens_fnv1a64": "08b4d7c775f524e4",
+              "rss_bytes": 6713741312,
+              "peak_rss_bytes": 6713741312,
+              "private_dirty_bytes": 6620217344,
+              "pss_anon_bytes": 6596804608,
+              "telemetry_before": {
+                "max_temp_c": 35.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 1456.3,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4585.8,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 34.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21311.0,
+                "gpu_power_avg_w": 160.09,
+                "gpu_power_max_w": 192.89,
+                "gpu_temp_max_c": 56.0,
+                "rss_peak_mib": 6402.7
+              }
+            },
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "cuda",
+              "isa": "cuda",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti (sm_75)",
+              "weights_mode": "tiered_cuda(vram=18,devmap=6,nvme=0)",
+              "threads": 1,
+              "max_ctx": 2048,
+              "corpus_mode": true,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 16891.75,
+              "ttft_ms": 824.34,
+              "pp_tokens": 93,
+              "pp_ms": 824.34,
+              "pp_tps": 112.82,
+              "tg_tokens": 128,
+              "tg_ms": 4270.31,
+              "tg_tps": 29.97,
+              "ms_per_tok": 33.362,
+              "decode_eff_bw_gbs": 162.12,
+              "last_tok": 177902,
+              "greedy_tokens_fnv1a64": "08b4d7c775f524e4",
+              "rss_bytes": 6712930304,
+              "peak_rss_bytes": 6712930304,
+              "private_dirty_bytes": 6620213248,
+              "pss_anon_bytes": 6596800512,
+              "telemetry_before": {
+                "max_temp_c": 35.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4697.2,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 30.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4631.9,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 34.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21311.0,
+                "gpu_power_avg_w": 166.01,
+                "gpu_power_max_w": 226.54,
+                "gpu_temp_max_c": 57.0,
+                "rss_peak_mib": 6402.1
+              }
+            },
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "cuda",
+              "isa": "cuda",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti (sm_75)",
+              "weights_mode": "tiered_cuda(vram=18,devmap=6,nvme=0)",
+              "threads": 1,
+              "max_ctx": 2048,
+              "corpus_mode": true,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 16895.39,
+              "ttft_ms": 843.6,
+              "pp_tokens": 93,
+              "pp_ms": 843.6,
+              "pp_tps": 110.24,
+              "tg_tokens": 128,
+              "tg_ms": 4309.94,
+              "tg_tps": 29.7,
+              "ms_per_tok": 33.671,
+              "decode_eff_bw_gbs": 160.63,
+              "last_tok": 177902,
+              "greedy_tokens_fnv1a64": "08b4d7c775f524e4",
+              "rss_bytes": 6712770560,
+              "peak_rss_bytes": 6712770560,
+              "private_dirty_bytes": 6620217344,
+              "pss_anon_bytes": 6596804608,
+              "telemetry_before": {
+                "max_temp_c": 41.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4500.1,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 41.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 30.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 41.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4568.6,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 41.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 40.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21311.0,
+                "gpu_power_avg_w": 166.49,
+                "gpu_power_max_w": 173.52,
+                "gpu_temp_max_c": 56.0,
+                "rss_peak_mib": 6401.8
+              }
+            }
+          ]
+        }
+      }
+    },
+    "q8_cuda_dspark": {
+      "label": "Inkling-2-Mini-Q8_0 \u00b7 CUDA + DSpark (k=7)",
+      "workloads": {
+        "bench512": {
+          "reps": 3,
+          "weights_mode": "tiered_cuda(vram=18,devmap=6,nvme=0)+dspark_gpu_k7(1/10)",
+          "n_pp": 512,
+          "n_gen": 128,
+          "median_load_ms": 16831.6,
+          "median_ttft_ms": 3277.99,
+          "median_pp_tps": 156.19,
+          "median_tg_tps": 29.24,
+          "median_ms_per_tok": 34.2,
+          "median_eff_bw_gbs": 158.17,
+          "samples_pp_tps": [
+            156.19,
+            156.48,
+            155.83
+          ],
+          "samples_tg_tps": [
+            29.33,
+            29.24,
+            29.18
+          ],
+          "vram_peak_mib": 21743.0,
+          "rss_peak_mib": 6400.6,
+          "gpu_power_avg_w": 163.8,
+          "greedy_hashes": [
+            "696c91ced00d4bf0"
+          ],
+          "last_toks": [
+            19305
+          ],
+          "deterministic": true,
+          "raw_runs": [
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "cuda",
+              "isa": "cuda",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti (sm_75)",
+              "weights_mode": "tiered_cuda(vram=18,devmap=6,nvme=0)+dspark_gpu_k7(1/10)",
+              "threads": 1,
+              "max_ctx": 2048,
+              "corpus_mode": false,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 16767.98,
+              "ttft_ms": 3277.99,
+              "pp_tokens": 512,
+              "pp_ms": 3277.99,
+              "pp_tps": 156.19,
+              "tg_tokens": 128,
+              "tg_ms": 4364.32,
+              "tg_tps": 29.33,
+              "ms_per_tok": 34.096,
+              "decode_eff_bw_gbs": 158.63,
+              "last_tok": 19305,
+              "greedy_tokens_fnv1a64": "696c91ced00d4bf0",
+              "rss_bytes": 6711492608,
+              "peak_rss_bytes": 6711492608,
+              "private_dirty_bytes": 6618447872,
+              "pss_anon_bytes": 6594756608,
+              "telemetry_before": {
+                "max_temp_c": 35.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 900.5,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 35.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4600.0,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 33.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21743.0,
+                "gpu_power_avg_w": 162.32,
+                "gpu_power_max_w": 242.01,
+                "gpu_temp_max_c": 57.0,
+                "rss_peak_mib": 6400.6
+              }
+            },
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "cuda",
+              "isa": "cuda",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti (sm_75)",
+              "weights_mode": "tiered_cuda(vram=18,devmap=6,nvme=0)+dspark_gpu_k7(1/10)",
+              "threads": 1,
+              "max_ctx": 2048,
+              "corpus_mode": false,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 16831.57,
+              "ttft_ms": 3272.04,
+              "pp_tokens": 512,
+              "pp_ms": 3272.04,
+              "pp_tps": 156.48,
+              "tg_tokens": 128,
+              "tg_ms": 4376.98,
+              "tg_tps": 29.24,
+              "ms_per_tok": 34.195,
+              "decode_eff_bw_gbs": 158.17,
+              "last_tok": 19305,
+              "greedy_tokens_fnv1a64": "696c91ced00d4bf0",
+              "rss_bytes": 6711242752,
+              "peak_rss_bytes": 6711242752,
+              "private_dirty_bytes": 6618443776,
+              "pss_anon_bytes": 6594752512,
+              "telemetry_before": {
+                "max_temp_c": 35.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 900.0,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 39.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4577.8,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 39.0
+                  },
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21743.0,
+                "gpu_power_avg_w": 167.2,
+                "gpu_power_max_w": 244.91,
+                "gpu_temp_max_c": 57.0,
+                "rss_peak_mib": 6400.3
+              }
+            },
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "cuda",
+              "isa": "cuda",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti (sm_75)",
+              "weights_mode": "tiered_cuda(vram=18,devmap=6,nvme=0)+dspark_gpu_k7(1/10)",
+              "threads": 1,
+              "max_ctx": 2048,
+              "corpus_mode": false,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 17066.46,
+              "ttft_ms": 3285.65,
+              "pp_tokens": 512,
+              "pp_ms": 3285.65,
+              "pp_tps": 155.83,
+              "tg_tokens": 128,
+              "tg_ms": 4386.11,
+              "tg_tps": 29.18,
+              "ms_per_tok": 34.266,
+              "decode_eff_bw_gbs": 157.84,
+              "last_tok": 19305,
+              "greedy_tokens_fnv1a64": "696c91ced00d4bf0",
+              "rss_bytes": 6711005184,
+              "peak_rss_bytes": 6711005184,
+              "private_dirty_bytes": 6618275840,
+              "pss_anon_bytes": 6594740224,
+              "telemetry_before": {
+                "max_temp_c": 41.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 895.6,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 41.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 41.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4569.5,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 41.0
+                  },
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 39.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21743.0,
+                "gpu_power_avg_w": 163.8,
+                "gpu_power_max_w": 248.47,
+                "gpu_temp_max_c": 57.0,
+                "rss_peak_mib": 6400.3
+              }
+            }
+          ]
+        },
+        "p_rust38": {
+          "reps": 3,
+          "weights_mode": "tiered_cuda(vram=18,devmap=6,nvme=0)+dspark_gpu_k7(86/165)",
+          "n_pp": 117,
+          "n_gen": 128,
+          "median_load_ms": 16852.9,
+          "median_ttft_ms": 843.79,
+          "median_pp_tps": 138.66,
+          "median_tg_tps": 34.2,
+          "median_ms_per_tok": 29.24,
+          "median_eff_bw_gbs": 184.97,
+          "samples_pp_tps": [
+            138.66,
+            138.11,
+            139.42
+          ],
+          "samples_tg_tps": [
+            27.84,
+            34.2,
+            34.35
+          ],
+          "vram_peak_mib": 21743.0,
+          "rss_peak_mib": 6408.9,
+          "gpu_power_avg_w": 174.3,
+          "greedy_hashes": [
+            "fd8c31b1e7a0d780"
+          ],
+          "last_toks": [
+            149860
+          ],
+          "deterministic": true,
+          "raw_runs": [
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "cuda",
+              "isa": "cuda",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti (sm_75)",
+              "weights_mode": "tiered_cuda(vram=18,devmap=6,nvme=0)+dspark_gpu_k7(52/139)",
+              "threads": 1,
+              "max_ctx": 2048,
+              "corpus_mode": true,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 16817.85,
+              "ttft_ms": 843.79,
+              "pp_tokens": 117,
+              "pp_ms": 843.79,
+              "pp_tps": 138.66,
+              "tg_tokens": 128,
+              "tg_ms": 4598.05,
+              "tg_tps": 27.84,
+              "ms_per_tok": 35.922,
+              "decode_eff_bw_gbs": 150.57,
+              "last_tok": 149860,
+              "greedy_tokens_fnv1a64": "fd8c31b1e7a0d780",
+              "rss_bytes": 6719770624,
+              "peak_rss_bytes": 6719770624,
+              "private_dirty_bytes": 6627065856,
+              "pss_anon_bytes": 6603464704,
+              "telemetry_before": {
+                "max_temp_c": 35.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 1412.4,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4628.1,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21743.0,
+                "gpu_power_avg_w": 172.28,
+                "gpu_power_max_w": 212.08,
+                "gpu_temp_max_c": 57.0,
+                "rss_peak_mib": 6408.5
+              }
+            },
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "cuda",
+              "isa": "cuda",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti (sm_75)",
+              "weights_mode": "tiered_cuda(vram=18,devmap=6,nvme=0)+dspark_gpu_k7(86/165)",
+              "threads": 1,
+              "max_ctx": 2048,
+              "corpus_mode": true,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 16852.89,
+              "ttft_ms": 847.13,
+              "pp_tokens": 117,
+              "pp_ms": 847.13,
+              "pp_tps": 138.11,
+              "tg_tokens": 128,
+              "tg_ms": 3742.85,
+              "tg_tps": 34.2,
+              "ms_per_tok": 29.241,
+              "decode_eff_bw_gbs": 184.97,
+              "last_tok": 149860,
+              "greedy_tokens_fnv1a64": "fd8c31b1e7a0d780",
+              "rss_bytes": 6720008192,
+              "peak_rss_bytes": 6720008192,
+              "private_dirty_bytes": 6627000320,
+              "pss_anon_bytes": 6603460608,
+              "telemetry_before": {
+                "max_temp_c": 35.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 3550.5,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 30.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 37.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4500.0,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 37.0
+                  },
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21743.0,
+                "gpu_power_avg_w": 174.35,
+                "gpu_power_max_w": 214.45,
+                "gpu_temp_max_c": 57.0,
+                "rss_peak_mib": 6408.7
+              }
+            },
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "cuda",
+              "isa": "cuda",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti (sm_75)",
+              "weights_mode": "tiered_cuda(vram=18,devmap=6,nvme=0)+dspark_gpu_k7(86/165)",
+              "threads": 1,
+              "max_ctx": 2048,
+              "corpus_mode": true,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 16923.23,
+              "ttft_ms": 839.21,
+              "pp_tokens": 117,
+              "pp_ms": 839.21,
+              "pp_tps": 139.42,
+              "tg_tokens": 128,
+              "tg_ms": 3725.89,
+              "tg_tps": 34.35,
+              "ms_per_tok": 29.109,
+              "decode_eff_bw_gbs": 185.81,
+              "last_tok": 149860,
+              "greedy_tokens_fnv1a64": "fd8c31b1e7a0d780",
+              "rss_bytes": 6720225280,
+              "peak_rss_bytes": 6720225280,
+              "private_dirty_bytes": 6627004416,
+              "pss_anon_bytes": 6603464704,
+              "telemetry_before": {
+                "max_temp_c": 38.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 2803.9,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 38.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 31.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 41.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4776.1,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 41.0
+                  },
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 37.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21743.0,
+                "gpu_power_avg_w": 175.01,
+                "gpu_power_max_w": 210.82,
+                "gpu_temp_max_c": 57.0,
+                "rss_peak_mib": 6408.9
+              }
+            }
+          ]
+        },
+        "p64": {
+          "reps": 3,
+          "weights_mode": "tiered_cuda(vram=18,devmap=6,nvme=0)+dspark_gpu_k7(10/36)",
+          "n_pp": 93,
+          "n_gen": 128,
+          "median_load_ms": 16832.9,
+          "median_ttft_ms": 851.89,
+          "median_pp_tps": 109.17,
+          "median_tg_tps": 28.2,
+          "median_ms_per_tok": 35.46,
+          "median_eff_bw_gbs": 152.53,
+          "samples_pp_tps": [
+            108.57,
+            110.27,
+            109.17
+          ],
+          "samples_tg_tps": [
+            28.29,
+            28.2,
+            27.98
+          ],
+          "vram_peak_mib": 21743.0,
+          "rss_peak_mib": 6407.4,
+          "gpu_power_avg_w": 162.7,
+          "greedy_hashes": [
+            "94238818cd07d863"
+          ],
+          "last_toks": [
+            153606
+          ],
+          "deterministic": true,
+          "raw_runs": [
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "cuda",
+              "isa": "cuda",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti (sm_75)",
+              "weights_mode": "tiered_cuda(vram=18,devmap=6,nvme=0)+dspark_gpu_k7(10/36)",
+              "threads": 1,
+              "max_ctx": 2048,
+              "corpus_mode": true,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 16832.92,
+              "ttft_ms": 856.6,
+              "pp_tokens": 93,
+              "pp_ms": 856.6,
+              "pp_tps": 108.57,
+              "tg_tokens": 128,
+              "tg_ms": 4524.09,
+              "tg_tps": 28.29,
+              "ms_per_tok": 35.344,
+              "decode_eff_bw_gbs": 153.03,
+              "last_tok": 153606,
+              "greedy_tokens_fnv1a64": "94238818cd07d863",
+              "rss_bytes": 6718091264,
+              "peak_rss_bytes": 6718091264,
+              "private_dirty_bytes": 6625300480,
+              "pss_anon_bytes": 6601699328,
+              "telemetry_before": {
+                "max_temp_c": 35.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 1309.9,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 35.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4591.3,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 31.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21743.0,
+                "gpu_power_avg_w": 161.61,
+                "gpu_power_max_w": 204.94,
+                "gpu_temp_max_c": 57.0,
+                "rss_peak_mib": 6406.9
+              }
+            },
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "cuda",
+              "isa": "cuda",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti (sm_75)",
+              "weights_mode": "tiered_cuda(vram=18,devmap=6,nvme=0)+dspark_gpu_k7(10/36)",
+              "threads": 1,
+              "max_ctx": 2048,
+              "corpus_mode": true,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 16836.59,
+              "ttft_ms": 843.37,
+              "pp_tokens": 93,
+              "pp_ms": 843.37,
+              "pp_tps": 110.27,
+              "tg_tokens": 128,
+              "tg_ms": 4538.96,
+              "tg_tps": 28.2,
+              "ms_per_tok": 35.461,
+              "decode_eff_bw_gbs": 152.53,
+              "last_tok": 153606,
+              "greedy_tokens_fnv1a64": "94238818cd07d863",
+              "rss_bytes": 6718545920,
+              "peak_rss_bytes": 6718545920,
+              "private_dirty_bytes": 6625300480,
+              "pss_anon_bytes": 6601699328,
+              "telemetry_before": {
+                "max_temp_c": 35.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4276.6,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 30.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 35.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4632.4,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21743.0,
+                "gpu_power_avg_w": 165.72,
+                "gpu_power_max_w": 230.13,
+                "gpu_temp_max_c": 56.0,
+                "rss_peak_mib": 6407.3
+              }
+            },
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "cuda",
+              "isa": "cuda",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti (sm_75)",
+              "weights_mode": "tiered_cuda(vram=18,devmap=6,nvme=0)+dspark_gpu_k7(10/36)",
+              "threads": 1,
+              "max_ctx": 2048,
+              "corpus_mode": true,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 16817.33,
+              "ttft_ms": 851.89,
+              "pp_tokens": 93,
+              "pp_ms": 851.89,
+              "pp_tps": 109.17,
+              "tg_tokens": 128,
+              "tg_ms": 4574.68,
+              "tg_tps": 27.98,
+              "ms_per_tok": 35.74,
+              "decode_eff_bw_gbs": 151.33,
+              "last_tok": 153606,
+              "greedy_tokens_fnv1a64": "94238818cd07d863",
+              "rss_bytes": 6718468096,
+              "peak_rss_bytes": 6718468096,
+              "private_dirty_bytes": 6625300480,
+              "pss_anon_bytes": 6601699328,
+              "telemetry_before": {
+                "max_temp_c": 37.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 1233.4,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 37.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 30.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 39.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4600.0,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 39.0
+                  },
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21743.0,
+                "gpu_power_avg_w": 162.66,
+                "gpu_power_max_w": 197.47,
+                "gpu_temp_max_c": 57.0,
+                "rss_peak_mib": 6407.4
+              }
+            }
+          ]
+        }
+      }
+    },
+    "q8_vulkan_pure": {
+      "label": "Inkling-2-Mini-Q8_0 \u00b7 Vulkan Pure",
+      "workloads": {
+        "bench512": {
+          "reps": 3,
+          "weights_mode": "hybrid-vram18+ext6/24exps",
+          "n_pp": 512,
+          "n_gen": 128,
+          "median_load_ms": 11051.7,
+          "median_ttft_ms": 2875.75,
+          "median_pp_tps": 178.04,
+          "median_tg_tps": 24.38,
+          "median_ms_per_tok": 41.02,
+          "median_eff_bw_gbs": 131.86,
+          "samples_pp_tps": [
+            178.98,
+            177.84,
+            178.04
+          ],
+          "samples_tg_tps": [
+            24.66,
+            24.25,
+            24.38
+          ],
+          "vram_peak_mib": 21018.0,
+          "rss_peak_mib": 6596.9,
+          "gpu_power_avg_w": 163.6,
+          "greedy_hashes": [
+            "217c46d9bc88f9b4"
+          ],
+          "last_toks": [
+            17207
+          ],
+          "deterministic": true,
+          "raw_runs": [
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "vulkan",
+              "isa": "avx2",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti",
+              "weights_mode": "hybrid-vram18+ext6/24exps",
+              "threads": 8,
+              "max_ctx": 2048,
+              "corpus_mode": false,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 10910.9,
+              "ttft_ms": 2860.69,
+              "pp_tokens": 512,
+              "pp_ms": 2860.69,
+              "pp_tps": 178.98,
+              "tg_tokens": 128,
+              "tg_ms": 5191.48,
+              "tg_tps": 24.66,
+              "ms_per_tok": 40.558,
+              "decode_eff_bw_gbs": 133.35,
+              "last_tok": 17207,
+              "greedy_tokens_fnv1a64": "217c46d9bc88f9b4",
+              "rss_bytes": 6917029888,
+              "peak_rss_bytes": 6917029888,
+              "private_dirty_bytes": 6767300608,
+              "pss_anon_bytes": 6737903616,
+              "telemetry_before": {
+                "max_temp_c": 35.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 3534.2,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 31.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 35.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 1485.6,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21018.0,
+                "gpu_power_avg_w": 163.84,
+                "gpu_power_max_w": 253.66,
+                "gpu_temp_max_c": 56.0,
+                "rss_peak_mib": 6596.6
+              }
+            },
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "vulkan",
+              "isa": "avx2",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti",
+              "weights_mode": "hybrid-vram18+ext6/24exps",
+              "threads": 8,
+              "max_ctx": 2048,
+              "corpus_mode": false,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 11051.67,
+              "ttft_ms": 2878.99,
+              "pp_tokens": 512,
+              "pp_ms": 2878.99,
+              "pp_tps": 177.84,
+              "tg_tokens": 128,
+              "tg_ms": 5277.44,
+              "tg_tps": 24.25,
+              "ms_per_tok": 41.23,
+              "decode_eff_bw_gbs": 131.18,
+              "last_tok": 17207,
+              "greedy_tokens_fnv1a64": "217c46d9bc88f9b4",
+              "rss_bytes": 6917132288,
+              "peak_rss_bytes": 6917132288,
+              "private_dirty_bytes": 6767370240,
+              "pss_anon_bytes": 6737973248,
+              "telemetry_before": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 901.2,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 39.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4581.9,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 39.0
+                  },
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21018.0,
+                "gpu_power_avg_w": 157.61,
+                "gpu_power_max_w": 252.86,
+                "gpu_temp_max_c": 56.0,
+                "rss_peak_mib": 6596.9
+              }
+            },
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "vulkan",
+              "isa": "avx2",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti",
+              "weights_mode": "hybrid-vram18+ext6/24exps",
+              "threads": 8,
+              "max_ctx": 2048,
+              "corpus_mode": false,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 11084.71,
+              "ttft_ms": 2875.75,
+              "pp_tokens": 512,
+              "pp_ms": 2875.75,
+              "pp_tps": 178.04,
+              "tg_tokens": 128,
+              "tg_ms": 5250.17,
+              "tg_tps": 24.38,
+              "ms_per_tok": 41.017,
+              "decode_eff_bw_gbs": 131.86,
+              "last_tok": 17207,
+              "greedy_tokens_fnv1a64": "217c46d9bc88f9b4",
+              "rss_bytes": 6917070848,
+              "peak_rss_bytes": 6917070848,
+              "private_dirty_bytes": 6767403008,
+              "pss_anon_bytes": 6738006016,
+              "telemetry_before": {
+                "max_temp_c": 37.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4628.9,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 37.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 1536.2,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21018.0,
+                "gpu_power_avg_w": 163.62,
+                "gpu_power_max_w": 252.31,
+                "gpu_temp_max_c": 56.0,
+                "rss_peak_mib": 6596.8
+              }
+            }
+          ]
+        },
+        "p_rust38": {
+          "reps": 3,
+          "weights_mode": "hybrid-vram18+ext6/24exps",
+          "n_pp": 117,
+          "n_gen": 128,
+          "median_load_ms": 10917.7,
+          "median_ttft_ms": 769.21,
+          "median_pp_tps": 152.1,
+          "median_tg_tps": 24.21,
+          "median_ms_per_tok": 41.31,
+          "median_eff_bw_gbs": 130.96,
+          "samples_pp_tps": [
+            159.44,
+            152.1,
+            151.42
+          ],
+          "samples_tg_tps": [
+            24.75,
+            24.21,
+            24.03
+          ],
+          "vram_peak_mib": 21018.0,
+          "rss_peak_mib": 6614.6,
+          "gpu_power_avg_w": 160.9,
+          "greedy_hashes": [
+            "fd8c31b1e7a0d780"
+          ],
+          "last_toks": [
+            149860
+          ],
+          "deterministic": true,
+          "raw_runs": [
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "vulkan",
+              "isa": "avx2",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti",
+              "weights_mode": "hybrid-vram18+ext6/24exps",
+              "threads": 8,
+              "max_ctx": 2048,
+              "corpus_mode": true,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 10885.09,
+              "ttft_ms": 733.83,
+              "pp_tokens": 117,
+              "pp_ms": 733.83,
+              "pp_tps": 159.44,
+              "tg_tokens": 128,
+              "tg_ms": 5171.85,
+              "tg_tps": 24.75,
+              "ms_per_tok": 40.405,
+              "decode_eff_bw_gbs": 133.86,
+              "last_tok": 149860,
+              "greedy_tokens_fnv1a64": "fd8c31b1e7a0d780",
+              "rss_bytes": 6935576576,
+              "peak_rss_bytes": 6935576576,
+              "private_dirty_bytes": 6786646016,
+              "pss_anon_bytes": 6756446208,
+              "telemetry_before": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 1041.7,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 999.3,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21018.0,
+                "gpu_power_avg_w": 163.59,
+                "gpu_power_max_w": 244.07,
+                "gpu_temp_max_c": 55.0,
+                "rss_peak_mib": 6614.3
+              }
+            },
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "vulkan",
+              "isa": "avx2",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti",
+              "weights_mode": "hybrid-vram18+ext6/24exps",
+              "threads": 8,
+              "max_ctx": 2048,
+              "corpus_mode": true,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 10917.73,
+              "ttft_ms": 769.21,
+              "pp_tokens": 117,
+              "pp_ms": 769.21,
+              "pp_tps": 152.1,
+              "tg_tokens": 128,
+              "tg_ms": 5286.35,
+              "tg_tps": 24.21,
+              "ms_per_tok": 41.3,
+              "decode_eff_bw_gbs": 130.96,
+              "last_tok": 149860,
+              "greedy_tokens_fnv1a64": "fd8c31b1e7a0d780",
+              "rss_bytes": 6935945216,
+              "peak_rss_bytes": 6935945216,
+              "private_dirty_bytes": 6786650112,
+              "pss_anon_bytes": 6756450304,
+              "telemetry_before": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 2769.1,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 1000.0,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21018.0,
+                "gpu_power_avg_w": 158.29,
+                "gpu_power_max_w": 244.86,
+                "gpu_temp_max_c": 55.0,
+                "rss_peak_mib": 6614.6
+              }
+            },
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "vulkan",
+              "isa": "avx2",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti",
+              "weights_mode": "hybrid-vram18+ext6/24exps",
+              "threads": 8,
+              "max_ctx": 2048,
+              "corpus_mode": true,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 11137.55,
+              "ttft_ms": 772.66,
+              "pp_tokens": 117,
+              "pp_ms": 772.66,
+              "pp_tps": 151.42,
+              "tg_tokens": 128,
+              "tg_ms": 5326.5,
+              "tg_tps": 24.03,
+              "ms_per_tok": 41.613,
+              "decode_eff_bw_gbs": 129.97,
+              "last_tok": 149860,
+              "greedy_tokens_fnv1a64": "fd8c31b1e7a0d780",
+              "rss_bytes": 6935732224,
+              "peak_rss_bytes": 6935732224,
+              "private_dirty_bytes": 6786654208,
+              "pss_anon_bytes": 6756454400,
+              "telemetry_before": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 984.7,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 38.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 964.0,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 38.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21018.0,
+                "gpu_power_avg_w": 160.88,
+                "gpu_power_max_w": 254.16,
+                "gpu_temp_max_c": 55.0,
+                "rss_peak_mib": 6614.4
+              }
+            }
+          ]
+        },
+        "p64": {
+          "reps": 3,
+          "weights_mode": "hybrid-vram18+ext6/24exps",
+          "n_pp": 93,
+          "n_gen": 128,
+          "median_load_ms": 10908.5,
+          "median_ttft_ms": 784.64,
+          "median_pp_tps": 118.53,
+          "median_tg_tps": 24.28,
+          "median_ms_per_tok": 41.19,
+          "median_eff_bw_gbs": 131.33,
+          "samples_pp_tps": [
+            118.53,
+            122.07,
+            117.87
+          ],
+          "samples_tg_tps": [
+            24.28,
+            24.28,
+            24.02
+          ],
+          "vram_peak_mib": 21018.0,
+          "rss_peak_mib": 6612.8,
+          "gpu_power_avg_w": 159.0,
+          "greedy_hashes": [
+            "c3635a17a97507a9"
+          ],
+          "last_toks": [
+            151918
+          ],
+          "deterministic": true,
+          "raw_runs": [
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "vulkan",
+              "isa": "avx2",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti",
+              "weights_mode": "hybrid-vram18+ext6/24exps",
+              "threads": 8,
+              "max_ctx": 2048,
+              "corpus_mode": true,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 10916.37,
+              "ttft_ms": 784.64,
+              "pp_tokens": 93,
+              "pp_ms": 784.64,
+              "pp_tps": 118.53,
+              "tg_tokens": 128,
+              "tg_ms": 5271.07,
+              "tg_tps": 24.28,
+              "ms_per_tok": 41.18,
+              "decode_eff_bw_gbs": 131.34,
+              "last_tok": 151918,
+              "greedy_tokens_fnv1a64": "c3635a17a97507a9",
+              "rss_bytes": 6933209088,
+              "peak_rss_bytes": 6933209088,
+              "private_dirty_bytes": 6784196608,
+              "pss_anon_bytes": 6754217984,
+              "telemetry_before": {
+                "max_temp_c": 35.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 900.5,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 942.9,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21018.0,
+                "gpu_power_avg_w": 157.88,
+                "gpu_power_max_w": 223.26,
+                "gpu_temp_max_c": 55.0,
+                "rss_peak_mib": 6612.2
+              }
+            },
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "vulkan",
+              "isa": "avx2",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti",
+              "weights_mode": "hybrid-vram18+ext6/24exps",
+              "threads": 8,
+              "max_ctx": 2048,
+              "corpus_mode": true,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 10888.5,
+              "ttft_ms": 761.85,
+              "pp_tokens": 93,
+              "pp_ms": 761.85,
+              "pp_tps": 122.07,
+              "tg_tokens": 128,
+              "tg_ms": 5271.34,
+              "tg_tps": 24.28,
+              "ms_per_tok": 41.182,
+              "decode_eff_bw_gbs": 131.33,
+              "last_tok": 151918,
+              "greedy_tokens_fnv1a64": "c3635a17a97507a9",
+              "rss_bytes": 6933975040,
+              "peak_rss_bytes": 6933975040,
+              "private_dirty_bytes": 6784200704,
+              "pss_anon_bytes": 6754222080,
+              "telemetry_before": {
+                "max_temp_c": 35.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 900.0,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 3513.4,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21018.0,
+                "gpu_power_avg_w": 160.01,
+                "gpu_power_max_w": 248.76,
+                "gpu_temp_max_c": 55.0,
+                "rss_peak_mib": 6612.8
+              }
+            },
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "vulkan",
+              "isa": "avx2",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti",
+              "weights_mode": "hybrid-vram18+ext6/24exps",
+              "threads": 8,
+              "max_ctx": 2048,
+              "corpus_mode": true,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 10908.55,
+              "ttft_ms": 789.01,
+              "pp_tokens": 93,
+              "pp_ms": 789.01,
+              "pp_tps": 117.87,
+              "tg_tokens": 128,
+              "tg_ms": 5327.81,
+              "tg_tps": 24.02,
+              "ms_per_tok": 41.624,
+              "decode_eff_bw_gbs": 129.94,
+              "last_tok": 151918,
+              "greedy_tokens_fnv1a64": "c3635a17a97507a9",
+              "rss_bytes": 6933639168,
+              "peak_rss_bytes": 6933639168,
+              "private_dirty_bytes": 6784196608,
+              "pss_anon_bytes": 6754217984,
+              "telemetry_before": {
+                "max_temp_c": 38.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 1104.5,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 38.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 38.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 937.6,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 38.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21018.0,
+                "gpu_power_avg_w": 158.98,
+                "gpu_power_max_w": 210.41,
+                "gpu_temp_max_c": 55.0,
+                "rss_peak_mib": 6612.6
+              }
+            }
+          ]
+        }
+      }
+    },
+    "q8_vulkan_dspark": {
+      "label": "Inkling-2-Mini-Q8_0 \u00b7 Vulkan + DSpark (k=3)",
+      "workloads": {
+        "bench512": {
+          "reps": 3,
+          "weights_mode": "hybrid-vram18+ext6/24exps+dspark_gpu_k3(1/9)",
+          "n_pp": 512,
+          "n_gen": 128,
+          "median_load_ms": 11121.3,
+          "median_ttft_ms": 2840.01,
+          "median_pp_tps": 180.28,
+          "median_tg_tps": 23.45,
+          "median_ms_per_tok": 42.64,
+          "median_eff_bw_gbs": 126.84,
+          "samples_pp_tps": [
+            180.45,
+            180.28,
+            180.11
+          ],
+          "samples_tg_tps": [
+            23.45,
+            23.3,
+            23.49
+          ],
+          "vram_peak_mib": 21453.0,
+          "rss_peak_mib": 6649.7,
+          "gpu_power_avg_w": 161.3,
+          "greedy_hashes": [
+            "217c46d9bc88f9b4"
+          ],
+          "last_toks": [
+            17207
+          ],
+          "deterministic": true,
+          "raw_runs": [
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "vulkan",
+              "isa": "avx2",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti",
+              "weights_mode": "hybrid-vram18+ext6/24exps+dspark_gpu_k3(1/10)",
+              "threads": 8,
+              "max_ctx": 2048,
+              "corpus_mode": false,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 11092.03,
+              "ttft_ms": 2837.38,
+              "pp_tokens": 512,
+              "pp_ms": 2837.38,
+              "pp_tps": 180.45,
+              "tg_tokens": 128,
+              "tg_ms": 5457.95,
+              "tg_tps": 23.45,
+              "ms_per_tok": 42.64,
+              "decode_eff_bw_gbs": 126.84,
+              "last_tok": 17207,
+              "greedy_tokens_fnv1a64": "217c46d9bc88f9b4",
+              "rss_bytes": 6972395520,
+              "peak_rss_bytes": 6972395520,
+              "private_dirty_bytes": 6804459520,
+              "pss_anon_bytes": 6753968128,
+              "telemetry_before": {
+                "max_temp_c": 35.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 1294.0,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 28.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 35.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 1503.0,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21453.0,
+                "gpu_power_avg_w": 162.51,
+                "gpu_power_max_w": 258.69,
+                "gpu_temp_max_c": 55.0,
+                "rss_peak_mib": 6649.6
+              }
+            },
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "vulkan",
+              "isa": "avx2",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti",
+              "weights_mode": "hybrid-vram18+ext6/24exps+dspark_gpu_k3(1/10)",
+              "threads": 8,
+              "max_ctx": 2048,
+              "corpus_mode": false,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 11121.26,
+              "ttft_ms": 2840.01,
+              "pp_tokens": 512,
+              "pp_ms": 2840.01,
+              "pp_tps": 180.28,
+              "tg_tokens": 128,
+              "tg_ms": 5494.74,
+              "tg_tps": 23.3,
+              "ms_per_tok": 42.928,
+              "decode_eff_bw_gbs": 125.99,
+              "last_tok": 17207,
+              "greedy_tokens_fnv1a64": "217c46d9bc88f9b4",
+              "rss_bytes": 6972739584,
+              "peak_rss_bytes": 6972739584,
+              "private_dirty_bytes": 6804422656,
+              "pss_anon_bytes": 6753931264,
+              "telemetry_before": {
+                "max_temp_c": 35.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 920.3,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 981.5,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21453.0,
+                "gpu_power_avg_w": 161.27,
+                "gpu_power_max_w": 252.18,
+                "gpu_temp_max_c": 55.0,
+                "rss_peak_mib": 6649.7
+              }
+            },
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "vulkan",
+              "isa": "avx2",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti",
+              "weights_mode": "hybrid-vram18+ext6/24exps+dspark_gpu_k3(1/9)",
+              "threads": 8,
+              "max_ctx": 2048,
+              "corpus_mode": false,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 11207.25,
+              "ttft_ms": 2842.64,
+              "pp_tokens": 512,
+              "pp_ms": 2842.64,
+              "pp_tps": 180.11,
+              "tg_tokens": 128,
+              "tg_ms": 5450.23,
+              "tg_tps": 23.49,
+              "ms_per_tok": 42.58,
+              "decode_eff_bw_gbs": 127.02,
+              "last_tok": 17207,
+              "greedy_tokens_fnv1a64": "217c46d9bc88f9b4",
+              "rss_bytes": 6972534784,
+              "peak_rss_bytes": 6972534784,
+              "private_dirty_bytes": 6804459520,
+              "pss_anon_bytes": 6753968128,
+              "telemetry_before": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 930.8,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 28.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 901.1,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21453.0,
+                "gpu_power_avg_w": 157.54,
+                "gpu_power_max_w": 263.61,
+                "gpu_temp_max_c": 56.0,
+                "rss_peak_mib": 6649.7
+              }
+            }
+          ]
+        },
+        "p_rust38": {
+          "reps": 3,
+          "weights_mode": "hybrid-vram18+ext6/24exps+dspark_gpu_k3(48/83)",
+          "n_pp": 117,
+          "n_gen": 128,
+          "median_load_ms": 11270.4,
+          "median_ttft_ms": 730.49,
+          "median_pp_tps": 160.17,
+          "median_tg_tps": 23.78,
+          "median_ms_per_tok": 42.05,
+          "median_eff_bw_gbs": 128.63,
+          "samples_pp_tps": [
+            160.1,
+            160.17,
+            162.64
+          ],
+          "samples_tg_tps": [
+            25.51,
+            23.67,
+            23.78
+          ],
+          "vram_peak_mib": 21447.0,
+          "rss_peak_mib": 6652.1,
+          "gpu_power_avg_w": 164.8,
+          "greedy_hashes": [
+            "fd8c31b1e7a0d780"
+          ],
+          "last_toks": [
+            149860
+          ],
+          "deterministic": true,
+          "raw_runs": [
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "vulkan",
+              "isa": "avx2",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti",
+              "weights_mode": "hybrid-vram18+ext6/24exps+dspark_gpu_k3(81/127)",
+              "threads": 8,
+              "max_ctx": 2048,
+              "corpus_mode": true,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 11192.33,
+              "ttft_ms": 730.79,
+              "pp_tokens": 117,
+              "pp_ms": 730.79,
+              "pp_tps": 160.1,
+              "tg_tokens": 128,
+              "tg_ms": 5017.62,
+              "tg_tps": 25.51,
+              "ms_per_tok": 39.2,
+              "decode_eff_bw_gbs": 137.98,
+              "last_tok": 149860,
+              "greedy_tokens_fnv1a64": "fd8c31b1e7a0d780",
+              "rss_bytes": 6972719104,
+              "peak_rss_bytes": 6972719104,
+              "private_dirty_bytes": 6809051136,
+              "pss_anon_bytes": 6764408832,
+              "telemetry_before": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 900.7,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 35.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 1104.4,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21447.0,
+                "gpu_power_avg_w": 165.78,
+                "gpu_power_max_w": 258.72,
+                "gpu_temp_max_c": 56.0,
+                "rss_peak_mib": 6649.7
+              }
+            },
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "vulkan",
+              "isa": "avx2",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti",
+              "weights_mode": "hybrid-vram18+ext6/24exps+dspark_gpu_k3(48/83)",
+              "threads": 8,
+              "max_ctx": 2048,
+              "corpus_mode": true,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 11285.56,
+              "ttft_ms": 730.49,
+              "pp_tokens": 117,
+              "pp_ms": 730.49,
+              "pp_tps": 160.17,
+              "tg_tokens": 128,
+              "tg_ms": 5406.86,
+              "tg_tps": 23.67,
+              "ms_per_tok": 42.241,
+              "decode_eff_bw_gbs": 128.04,
+              "last_tok": 149860,
+              "greedy_tokens_fnv1a64": "fd8c31b1e7a0d780",
+              "rss_bytes": 6975205376,
+              "peak_rss_bytes": 6975205376,
+              "private_dirty_bytes": 6810144768,
+              "pss_anon_bytes": 6764539904,
+              "telemetry_before": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4666.8,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 39.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 1134.3,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 39.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21447.0,
+                "gpu_power_avg_w": 164.84,
+                "gpu_power_max_w": 245.53,
+                "gpu_temp_max_c": 55.0,
+                "rss_peak_mib": 6652.1
+              }
+            },
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "vulkan",
+              "isa": "avx2",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti",
+              "weights_mode": "hybrid-vram18+ext6/24exps+dspark_gpu_k3(48/83)",
+              "threads": 8,
+              "max_ctx": 2048,
+              "corpus_mode": true,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 11270.4,
+              "ttft_ms": 719.4,
+              "pp_tokens": 117,
+              "pp_ms": 719.4,
+              "pp_tps": 162.64,
+              "tg_tokens": 128,
+              "tg_ms": 5382.3,
+              "tg_tps": 23.78,
+              "ms_per_tok": 42.049,
+              "decode_eff_bw_gbs": 128.63,
+              "last_tok": 149860,
+              "greedy_tokens_fnv1a64": "fd8c31b1e7a0d780",
+              "rss_bytes": 6975115264,
+              "peak_rss_bytes": 6975115264,
+              "private_dirty_bytes": 6810120192,
+              "pss_anon_bytes": 6764515328,
+              "telemetry_before": {
+                "max_temp_c": 37.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 901.0,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 37.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 28.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 38.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 3330.7,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 38.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 28.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21447.0,
+                "gpu_power_avg_w": 162.7,
+                "gpu_power_max_w": 245.76,
+                "gpu_temp_max_c": 55.0,
+                "rss_peak_mib": 6652.0
+              }
+            }
+          ]
+        },
+        "p64": {
+          "reps": 3,
+          "weights_mode": "hybrid-vram18+ext6/24exps+dspark_gpu_k3(10/30)",
+          "n_pp": 93,
+          "n_gen": 128,
+          "median_load_ms": 11203.0,
+          "median_ttft_ms": 746.58,
+          "median_pp_tps": 124.57,
+          "median_tg_tps": 22.63,
+          "median_ms_per_tok": 44.19,
+          "median_eff_bw_gbs": 122.38,
+          "samples_pp_tps": [
+            121.91,
+            124.57,
+            124.59
+          ],
+          "samples_tg_tps": [
+            22.53,
+            22.76,
+            22.63
+          ],
+          "vram_peak_mib": 21453.0,
+          "rss_peak_mib": 6656.7,
+          "gpu_power_avg_w": 156.4,
+          "greedy_hashes": [
+            "c3635a17a97507a9"
+          ],
+          "last_toks": [
+            151918
+          ],
+          "deterministic": true,
+          "raw_runs": [
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "vulkan",
+              "isa": "avx2",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti",
+              "weights_mode": "hybrid-vram18+ext6/24exps+dspark_gpu_k3(10/30)",
+              "threads": 8,
+              "max_ctx": 2048,
+              "corpus_mode": true,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 11203.0,
+              "ttft_ms": 762.86,
+              "pp_tokens": 93,
+              "pp_ms": 762.86,
+              "pp_tps": 121.91,
+              "tg_tokens": 128,
+              "tg_ms": 5681.46,
+              "tg_tps": 22.53,
+              "ms_per_tok": 44.386,
+              "decode_eff_bw_gbs": 121.85,
+              "last_tok": 151918,
+              "greedy_tokens_fnv1a64": "c3635a17a97507a9",
+              "rss_bytes": 6979788800,
+              "peak_rss_bytes": 6979788800,
+              "private_dirty_bytes": 6813175808,
+              "pss_anon_bytes": 6763040768,
+              "telemetry_before": {
+                "max_temp_c": 35.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 901.5,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 28.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 35.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4500.0,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 35.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 30.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21453.0,
+                "gpu_power_avg_w": 158.69,
+                "gpu_power_max_w": 247.43,
+                "gpu_temp_max_c": 55.0,
+                "rss_peak_mib": 6656.6
+              }
+            },
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "vulkan",
+              "isa": "avx2",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti",
+              "weights_mode": "hybrid-vram18+ext6/24exps+dspark_gpu_k3(10/30)",
+              "threads": 8,
+              "max_ctx": 2048,
+              "corpus_mode": true,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 11186.88,
+              "ttft_ms": 746.58,
+              "pp_tokens": 93,
+              "pp_ms": 746.58,
+              "pp_tps": 124.57,
+              "tg_tokens": 128,
+              "tg_ms": 5624.82,
+              "tg_tps": 22.76,
+              "ms_per_tok": 43.944,
+              "decode_eff_bw_gbs": 123.08,
+              "last_tok": 151918,
+              "greedy_tokens_fnv1a64": "c3635a17a97507a9",
+              "rss_bytes": 6980005888,
+              "peak_rss_bytes": 6980005888,
+              "private_dirty_bytes": 6813192192,
+              "pss_anon_bytes": 6763057152,
+              "telemetry_before": {
+                "max_temp_c": 39.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 4519.6,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 39.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 28.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 40.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 966.8,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 40.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21453.0,
+                "gpu_power_avg_w": 156.36,
+                "gpu_power_max_w": 248.21,
+                "gpu_temp_max_c": 55.0,
+                "rss_peak_mib": 6656.7
+              }
+            },
+            {
+              "schema_version": 1,
+              "model": "Inkling-2-Mini-Q8_0.gguf",
+              "arch": "inkling2_loop",
+              "backend": "vulkan",
+              "isa": "avx2",
+              "device_name": "NVIDIA GeForce RTX 2080 Ti",
+              "weights_mode": "hybrid-vram18+ext6/24exps+dspark_gpu_k3(10/30)",
+              "threads": 8,
+              "max_ctx": 2048,
+              "corpus_mode": true,
+              "active_decode_bytes": 5408648592,
+              "load_ms": 11367.33,
+              "ttft_ms": 746.45,
+              "pp_tokens": 93,
+              "pp_ms": 746.45,
+              "pp_tps": 124.59,
+              "tg_tokens": 128,
+              "tg_ms": 5657.02,
+              "tg_tps": 22.63,
+              "ms_per_tok": 44.196,
+              "decode_eff_bw_gbs": 122.38,
+              "last_tok": 151918,
+              "greedy_tokens_fnv1a64": "c3635a17a97507a9",
+              "rss_bytes": 6979301376,
+              "peak_rss_bytes": 6979301376,
+              "private_dirty_bytes": 6813188096,
+              "pss_anon_bytes": 6763053056,
+              "telemetry_before": {
+                "max_temp_c": 38.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 1088.8,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 38.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 28.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "telemetry_after": {
+                "max_temp_c": 36.0,
+                "skin_temp_c": null,
+                "thermal_status": null,
+                "cur_freq_mhz_max": 1048.8,
+                "governor": "powersave",
+                "battery_power_mw": null,
+                "battery_status": null,
+                "zones": [
+                  {
+                    "zone": "iwlwifi_1",
+                    "temp_c": 36.0
+                  },
+                  {
+                    "zone": "x86_pkg_temp",
+                    "temp_c": 29.0
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 27.8
+                  },
+                  {
+                    "zone": "acpitz",
+                    "temp_c": 16.8
+                  }
+                ]
+              },
+              "nvidia_smi": {
+                "vram_peak_mib": 21453.0,
+                "gpu_power_avg_w": 154.68,
+                "gpu_power_max_w": 251.7,
+                "gpu_temp_max_c": 55.0,
+                "rss_peak_mib": 6656.1
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "q8_0_cpu_avx2_8t_ref": {
+    "schema_version": 1,
+    "model": "Inkling-2-Mini-Q8_0.gguf",
+    "arch": "inkling2_loop",
+    "backend": "cpu",
+    "isa": "avx2",
+    "device_name": "linux-x86_64",
+    "weights_mode": "mmap",
+    "threads": 8,
+    "max_ctx": 2048,
+    "corpus_mode": true,
+    "active_decode_bytes": 5408648592,
+    "load_ms": 4369.57,
+    "ttft_ms": 28397.81,
+    "pp_tokens": 117,
+    "pp_ms": 28397.81,
+    "pp_tps": 4.12,
+    "tg_tokens": 16,
+    "tg_ms": 9368.98,
+    "tg_tps": 1.71,
+    "ms_per_tok": 585.561,
+    "decode_eff_bw_gbs": 9.24,
+    "last_tok": 196980,
+    "greedy_tokens_fnv1a64": "a6d0711310d75879",
+    "rss_bytes": 12586795008,
+    "peak_rss_bytes": 12586795008,
+    "private_dirty_bytes": 12567695360,
+    "pss_anon_bytes": 12567695360,
+    "telemetry_before": {
+      "max_temp_c": 36.0,
+      "skin_temp_c": null,
+      "thermal_status": null,
+      "cur_freq_mhz_max": 1500.2,
+      "governor": "powersave",
+      "battery_power_mw": null,
+      "battery_status": null,
+      "zones": [
+        {
+          "zone": "iwlwifi_1",
+          "temp_c": 36.0
+        },
+        {
+          "zone": "x86_pkg_temp",
+          "temp_c": 28.0
+        },
+        {
+          "zone": "acpitz",
+          "temp_c": 27.8
+        },
+        {
+          "zone": "acpitz",
+          "temp_c": 16.8
+        }
+      ]
+    },
+    "telemetry_after": {
+      "max_temp_c": 36.0,
+      "skin_temp_c": null,
+      "thermal_status": null,
+      "cur_freq_mhz_max": 2086.1,
+      "governor": "powersave",
+      "battery_power_mw": null,
+      "battery_status": null,
+      "zones": [
+        {
+          "zone": "iwlwifi_1",
+          "temp_c": 36.0
+        },
+        {
+          "zone": "x86_pkg_temp",
+          "temp_c": 30.0
+        },
+        {
+          "zone": "acpitz",
+          "temp_c": 27.8
+        },
+        {
+          "zone": "acpitz",
+          "temp_c": 16.8
+        }
+      ]
+    },
+    "nvidia_smi": {
+      "vram_peak_mib": 12.0,
+      "gpu_power_avg_w": 10.65,
+      "gpu_power_max_w": 93.51,
+      "gpu_temp_max_c": 54.0,
+      "rss_peak_mib": 12003.7
+    }
+  }
+}

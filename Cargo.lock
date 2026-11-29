@@ -215,7 +215,9 @@ dependencies = [
  "tm-gguf",
  "tm-lora",
  "tm-models",
+ "tm-runtime",
  "tm-tokenizer",
+ "tm-train",
 ]
 
 [[package]]

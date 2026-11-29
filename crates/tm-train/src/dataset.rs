@@ -16,11 +16,15 @@ use crate::TrainError;
 pub const TMSFT_MAGIC: &[u8; 4] = b"TMSF";
 pub const TMSFT_VERSION: u32 = 1;
 
-/// One training sequence of length `2..=max_seq_len` with token-aligned `loss_mask`.
+/// One training sequence of length `2..=max_seq_len` with token-aligned `loss_mask`
+/// and optional packed-document start offsets (`doc_offs`, `ADR-029` `D1`).
 #[derive(Debug, Clone)]
 pub struct TrainSample {
     pub tokens: Vec<u32>,
     pub loss_mask: Vec<u8>,
+    /// Sorted document start indices inside `tokens` (`[0, d1, d2, ...]`) when `--pack` combines
+    /// multiple documents into a single sequence. Empty when the sample is a single document.
+    pub doc_offs: Vec<usize>,
 }
 
 impl TrainSample {
@@ -30,6 +34,75 @@ impl TrainSample {
             return 0;
         }
         self.loss_mask[1..].iter().filter(|&&m| m != 0).count()
+    }
+}
+
+/// Returns `true` when `pos` (`0..seq_len`) begins a new packed document (`pos == 0` or in `doc_offs`).
+#[inline]
+pub fn is_doc_start(doc_offs: &[usize], pos: usize) -> bool {
+    if pos == 0 {
+        return true;
+    }
+    doc_offs.binary_search(&pos).is_ok()
+}
+
+/// Returns the start token index (`<= pos`) of the packed document containing `pos`.
+#[inline]
+pub fn doc_start_for(doc_offs: &[usize], pos: usize) -> usize {
+    if doc_offs.len() <= 1 {
+        return 0;
+    }
+    match doc_offs.binary_search(&pos) {
+        Ok(_) => pos,
+        Err(idx) => {
+            if idx == 0 {
+                0
+            } else {
+                doc_offs[idx - 1]
+            }
+        }
+    }
+}
+
+/// Returns the exclusive end token index (`<= seq_len`) of the packed document containing `pos`.
+#[inline]
+pub fn doc_end_for(doc_offs: &[usize], pos: usize, seq_len: usize) -> usize {
+    if doc_offs.len() <= 1 {
+        return seq_len;
+    }
+    let idx = match doc_offs.binary_search(&pos) {
+        Ok(i) => i + 1,
+        Err(i) => i,
+    };
+    for &d in &doc_offs[idx..] {
+        if d > pos {
+            return d.min(seq_len);
+        }
+    }
+    seq_len
+}
+
+/// Splits `[range_start .. range_end)` at any packed-document boundaries in `doc_offs`,
+/// invoking `f(doc_start, sub_start, sub_end)` for each sub-interval inside a single document.
+#[inline]
+pub fn for_each_doc_subrange<F>(doc_offs: &[usize], range_start: usize, range_end: usize, mut f: F)
+where
+    F: FnMut(usize, usize, usize),
+{
+    if range_start >= range_end {
+        return;
+    }
+    if doc_offs.len() <= 1 {
+        f(0, range_start, range_end);
+        return;
+    }
+    let mut cur = range_start;
+    while cur < range_end {
+        let doc_s = doc_start_for(doc_offs, cur);
+        let doc_e = doc_end_for(doc_offs, cur, range_end);
+        let sub_e = doc_e.min(range_end);
+        f(doc_s, cur, sub_e);
+        cur = sub_e;
     }
 }
 
@@ -168,6 +241,7 @@ impl TrainDataset {
                 samples.push(TrainSample {
                     tokens: toks[..keep].to_vec(),
                     loss_mask: mask[..keep].to_vec(),
+                    doc_offs: Vec::new(),
                 });
             }
         }
@@ -198,6 +272,7 @@ impl TrainDataset {
             samples.push(TrainSample {
                 tokens: slice,
                 loss_mask: mask,
+                doc_offs: Vec::new(),
             });
             if end == ids.len() {
                 break;
@@ -252,6 +327,7 @@ impl TrainDataset {
                 samples.push(TrainSample {
                     tokens: toks_u32,
                     loss_mask: mask[..keep].to_vec(),
+                    doc_offs: Vec::new(),
                 });
                 continue;
             }
@@ -298,6 +374,7 @@ impl TrainDataset {
                 samples.push(TrainSample {
                     tokens: full,
                     loss_mask: mask,
+                    doc_offs: Vec::new(),
                 });
             } else if let Some(txt) = obj.strings.get("text") {
                 let mut ids = tok.encode(txt, tok.add_bos);
@@ -310,6 +387,7 @@ impl TrainDataset {
                     samples.push(TrainSample {
                         tokens: ids,
                         loss_mask: mask,
+                        doc_offs: Vec::new(),
                     });
                 }
             } else {
@@ -323,6 +401,130 @@ impl TrainDataset {
             }
         }
         Self::from_samples(path_str, samples)
+    }
+
+    /// Packs short documents into sequences up to `max_seq_len` tokens (`cfg.seq_len + 1`),
+    /// setting `loss_mask[doc_start] = 0` and recording exact `doc_offs` boundaries (`ADR-029` `D1`).
+    pub fn pack_sequences(
+        &self,
+        max_seq_len: usize,
+        seed: u64,
+        shuffle: bool,
+    ) -> Result<Self, TrainError> {
+        if max_seq_len < 2 {
+            return Err(TrainError::InvalidConfig(format!(
+                "pack_sequences requires max_seq_len >= 2, got {max_seq_len}"
+            )));
+        }
+        let mut indices: Vec<usize> = (0..self.samples.len()).collect();
+        if shuffle && indices.len() > 1 {
+            let mut rng = crate::optim::SplitMix64::new(seed);
+            for i in (1..indices.len()).rev() {
+                let j = (rng.next_u64() as usize) % (i + 1);
+                indices.swap(i, j);
+            }
+        }
+
+        let mut packed: Vec<TrainSample> = Vec::new();
+        let mut cur_toks: Vec<u32> = Vec::new();
+        let mut cur_mask: Vec<u8> = Vec::new();
+        let mut cur_offs: Vec<usize> = Vec::new();
+
+        let flush_bin = |toks: &mut Vec<u32>,
+                         mask: &mut Vec<u8>,
+                         offs: &mut Vec<usize>,
+                         dst: &mut Vec<TrainSample>| {
+            if toks.len() >= 2 {
+                let eff_offs = if offs.len() <= 1 {
+                    Vec::new()
+                } else {
+                    offs.clone()
+                };
+                dst.push(TrainSample {
+                    tokens: core::mem::take(toks),
+                    loss_mask: core::mem::take(mask),
+                    doc_offs: eff_offs,
+                });
+            } else {
+                toks.clear();
+                mask.clear();
+            }
+            offs.clear();
+        };
+
+        for idx in indices {
+            let s = &self.samples[idx];
+            let keep = s.tokens.len().min(max_seq_len);
+            if keep < 2 {
+                continue;
+            }
+            if !cur_toks.is_empty() && cur_toks.len() + keep > max_seq_len {
+                flush_bin(&mut cur_toks, &mut cur_mask, &mut cur_offs, &mut packed);
+            }
+            let base = cur_toks.len();
+            if s.doc_offs.len() > 1 {
+                for &d in &s.doc_offs {
+                    if d < keep {
+                        cur_offs.push(base + d);
+                    }
+                }
+            } else {
+                cur_offs.push(base);
+            }
+            cur_toks.extend_from_slice(&s.tokens[..keep]);
+            cur_mask.extend_from_slice(&s.loss_mask[..keep]);
+            cur_mask[base] = 0;
+        }
+        flush_bin(&mut cur_toks, &mut cur_mask, &mut cur_offs, &mut packed);
+        Self::from_samples("packed", packed)
+    }
+
+    /// Mixes general-corpus replay samples at `replay_ratio` (`0.0 < ratio < 1.0`) to mitigate
+    /// catastrophic forgetting during Continued Pre-Training (`ADR-029` `D1`).
+    pub fn mix_replay(
+        &self,
+        replay: &Self,
+        replay_ratio: f32,
+        seed: u64,
+    ) -> Result<Self, TrainError> {
+        if replay_ratio <= 0.0 {
+            return Ok(self.clone());
+        }
+        if replay_ratio >= 0.95 {
+            return Err(TrainError::InvalidConfig(format!(
+                "--replay-ratio must be in 0.0..0.95, got {replay_ratio}"
+            )));
+        }
+        if replay.samples.is_empty() {
+            return Ok(self.clone());
+        }
+        let n_dom = self.samples.len();
+        let n_rep = (((n_dom as f64) * (replay_ratio as f64) / (1.0 - (replay_ratio as f64)))
+            .round() as usize)
+            .max(1);
+
+        let mut combined = Vec::with_capacity(n_dom + n_rep);
+        combined.extend(self.samples.iter().cloned());
+
+        let mut rng = crate::optim::SplitMix64::new(seed ^ 0xD1B5_4A32_D192_ED03);
+        let mut rep_order: Vec<usize> = (0..replay.samples.len()).collect();
+        for k in 0..n_rep {
+            if k % rep_order.len() == 0 && rep_order.len() > 1 {
+                for i in (1..rep_order.len()).rev() {
+                    let j = (rng.next_u64() as usize) % (i + 1);
+                    rep_order.swap(i, j);
+                }
+            }
+            let r_idx = rep_order[k % rep_order.len()];
+            combined.push(replay.samples[r_idx].clone());
+        }
+
+        // Deterministically interleave domain & replay samples
+        for i in (1..combined.len()).rev() {
+            let j = (rng.next_u64() as usize) % (i + 1);
+            combined.swap(i, j);
+        }
+        Self::from_samples("replay_mixed", combined)
     }
 }
 

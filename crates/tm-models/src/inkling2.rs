@@ -26,6 +26,7 @@ use tm_cpu::{
     release_mmap_page_cache, rms_norm, rms_norm_unit_inplace, softcap_inplace_parallel,
 };
 use tm_gguf::{DirectTensorReader, GgufError, GgufFile, PageAlignedSlot};
+use tm_lora::{BoundLora, LoraScratch, LoraSet};
 
 use crate::llama::ModelError;
 use crate::state::{LayerState, MAX_SPEC_WINDOW, SpecVerifyBuf, decode_embedding_row};
@@ -316,6 +317,15 @@ pub struct Inkling2LayerWeights<'a> {
     /// Optional per-expert global FP32 output scale (`blk.{ip}.ffn_down_exps.scale`, `[n_expert]`) for `NVFP4`.
     pub ffn_down_exps_scale: Option<Vec<f32>>,
     pub experts: ExpertLayerStore<'a>,
+    pub lora_wq: Option<usize>,
+    pub lora_wk: Option<usize>,
+    pub lora_wv: Option<usize>,
+    pub lora_wo: Option<usize>,
+    pub lora_wgate: Option<usize>,
+    pub lora_parallel: Option<usize>,
+    pub lora_hot_gu: Vec<Option<usize>>,
+    pub lora_hot_dn: Vec<Option<usize>>,
+    pub has_hot_lora: bool,
 }
 
 /// Loaded `Inkling-2` / `Inkling-2-Mini` (`inkling2_loop`) model.
@@ -323,12 +333,15 @@ pub struct Inkling2Model<'a> {
     pub cfg: Inkling2Config,
     pub stats: Inkling2PlacementStats,
     pub token_embd: OwnedOrBorrowedMat<'a>,
+    pub token_embd_lora: Option<usize>,
     pub token_embd_norm: Vec<f32>,
     pub output_res_query: Vec<f32>,
     pub output_norm: Vec<f32>,
     pub output: OwnedOrBorrowedMat<'a>,
+    pub output_lora: Option<usize>,
     pub layers: Vec<Inkling2LayerWeights<'a>>,
     pub loop_layers: Vec<Inkling2LoopWeights>,
+    pub lora: BoundLora,
     direct_reader: Option<DirectTensorReader>,
     max_expert_chunk_bytes: usize,
 }
@@ -468,6 +481,7 @@ pub struct ExpertWorkSlot {
     /// Per-worker chunk buffer for sequential super-chunk prefill (`<= ceil(16 / n_workers)` experts).
     pub chunk_hidden_buf: Vec<f32>,
     pub chunk_out_buf: Vec<f32>,
+    pub lora_scratch: LoraScratch,
 }
 
 /// Disjoint mutable borrow bundle from [`Inkling2State`] for zero-allocation overlapped
@@ -575,6 +589,7 @@ pub struct Inkling2State {
     win_moe_out: Vec<f32>,
     win_top_ids: Vec<usize>,
     win_top_weights: Vec<f32>,
+    pub lora_scratch: LoraScratch,
 }
 
 fn read_u_or_arr(
@@ -1555,6 +1570,15 @@ impl<'a> Inkling2Model<'a> {
                 ffn_gate_up_exps_scale,
                 ffn_down_exps_scale,
                 experts,
+                lora_wq: None,
+                lora_wk: None,
+                lora_wv: None,
+                lora_wo: None,
+                lora_wgate: None,
+                lora_parallel: None,
+                lora_hot_gu: Vec::new(),
+                lora_hot_dn: Vec::new(),
+                has_hot_lora: false,
             });
         }
 
@@ -1616,15 +1640,94 @@ impl<'a> Inkling2Model<'a> {
             cfg,
             stats,
             token_embd,
+            token_embd_lora: None,
             token_embd_norm,
             output_res_query,
             output_norm,
             output,
+            output_lora: None,
             layers,
             loop_layers,
+            lora: BoundLora::default(),
             direct_reader,
             max_expert_chunk_bytes,
         })
+    }
+
+    /// Returns a reference to the optional `DirectTensorReader` used for `NvmeDirect` expert streaming.
+    #[inline]
+    pub fn direct_reader_ref(&self) -> Option<&DirectTensorReader> {
+        self.direct_reader.as_ref()
+    }
+
+    /// Binds one or more LoRA / Parallel-Domain-Expert / Hot-Expert adapters (`ADR-029` `D3`).
+    pub fn bind_lora(&mut self, set: &LoraSet) {
+        let bound = BoundLora::from_lora_set(set);
+        self.token_embd_lora = bound.slot_for("token_embd.weight");
+        self.output_lora = bound.slot_for("output.weight");
+        let n_exp = self.cfg.n_expert;
+        for (ip, lw) in self.layers.iter_mut().enumerate() {
+            lw.lora_wq = bound.slot_for(&format!("blk.{ip}.attn_q.weight"));
+            lw.lora_wk = bound.slot_for(&format!("blk.{ip}.attn_k.weight"));
+            lw.lora_wv = bound.slot_for(&format!("blk.{ip}.attn_v.weight"));
+            lw.lora_wo = bound.slot_for(&format!("blk.{ip}.attn_output.weight"));
+            lw.lora_wgate = bound.slot_for(&format!("blk.{ip}.attn_gate.weight"));
+            lw.lora_parallel = bound.parallel_slot_for(&format!("blk.{ip}.ffn_parallel.weight"));
+            lw.lora_hot_gu.clear();
+            lw.lora_hot_dn.clear();
+            lw.has_hot_lora = false;
+            if !bound.chains.is_empty() {
+                lw.lora_hot_gu.resize(n_exp, None);
+                lw.lora_hot_dn.resize(n_exp, None);
+                for e_id in 0..n_exp {
+                    let s_gu = bound.slot_for(&format!("blk.{ip}.ffn_gate_up_exps.{e_id}.weight"));
+                    let s_dn = bound.slot_for(&format!("blk.{ip}.ffn_down_exps.{e_id}.weight"));
+                    lw.lora_hot_gu[e_id] = s_gu;
+                    lw.lora_hot_dn[e_id] = s_dn;
+                    if s_gu.is_some() || s_dn.is_some() {
+                        lw.has_hot_lora = true;
+                    }
+                }
+                if !lw.has_hot_lora {
+                    lw.lora_hot_gu.clear();
+                    lw.lora_hot_dn.clear();
+                }
+            }
+        }
+        self.lora = bound;
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn apply_lora_chunked(
+        &self,
+        slot: Option<usize>,
+        pool: &ThreadPool,
+        kt: &KernelTable,
+        x: &[f32],
+        y: &mut [f32],
+        d_in: usize,
+        d_out: usize,
+        n_tok: usize,
+        scratch: &mut LoraScratch,
+    ) {
+        if slot.is_none() || n_tok == 0 {
+            return;
+        }
+        let mut off = 0usize;
+        while off < n_tok {
+            let b = (n_tok - off).min(MAX_CPU_BATCH);
+            self.lora.apply_linear(
+                slot,
+                pool,
+                kt,
+                &x[off * d_in..(off + b) * d_in],
+                &mut y[off * d_out..(off + b) * d_out],
+                b,
+                scratch,
+            );
+            off += b;
+        }
     }
 
     #[inline]
@@ -1791,21 +1894,23 @@ impl<'a> Inkling2Model<'a> {
         assert_eq!(top_weights_win.len(), window_len * top_k);
         assert_eq!(moe_out_win.len(), window_len * n_embd);
 
-        if window_len == 1 {
-            self.eval_moe_experts_inner(
-                ip,
-                cur_normed_win,
-                top_ids_win,
-                top_weights_win,
-                pool,
-                io_pool,
-                serial_pool,
-                kt,
-                expert_slots,
-                mv_scratch,
-                moe_out_win,
-                float_act,
-            );
+        if window_len == 1 || self.layers[ip].has_hot_lora {
+            for tok_i in 0..window_len {
+                self.eval_moe_experts_inner(
+                    ip,
+                    &cur_normed_win[tok_i * n_embd..(tok_i + 1) * n_embd],
+                    &top_ids_win[tok_i * top_k..(tok_i + 1) * top_k],
+                    &top_weights_win[tok_i * top_k..(tok_i + 1) * top_k],
+                    pool,
+                    io_pool,
+                    serial_pool,
+                    kt,
+                    expert_slots,
+                    mv_scratch,
+                    &mut moe_out_win[tok_i * n_embd..(tok_i + 1) * n_embd],
+                    float_act,
+                );
+            }
             return;
         }
 
@@ -2484,6 +2589,17 @@ impl<'a> Inkling2Model<'a> {
                             *v *= s_e;
                         }
                     }
+                    if self.layers[ip].has_hot_lora {
+                        self.lora.apply_linear(
+                            self.layers[ip].lora_hot_gu[e_id],
+                            ser_p,
+                            kt,
+                            cur_normed,
+                            &mut ws.gate_up_buf[..2 * n_ff],
+                            1,
+                            &mut ws.lora_scratch,
+                        );
+                    }
                     apply_situ_glu(
                         &ws.gate_up_buf[..n_ff],
                         &ws.gate_up_buf[n_ff..2 * n_ff],
@@ -2508,6 +2624,17 @@ impl<'a> Inkling2Model<'a> {
                             *v *= s_e;
                         }
                     }
+                    if self.layers[ip].has_hot_lora {
+                        self.lora.apply_linear(
+                            self.layers[ip].lora_hot_dn[e_id],
+                            ser_p,
+                            kt,
+                            &ws.hidden_buf[..n_ff],
+                            &mut ws.out_buf[..n_embd],
+                            1,
+                            &mut ws.lora_scratch,
+                        );
+                    }
                 } else {
                     let gu_off = *gate_up_offset + (e_id * *gate_up_expert_bytes) as u64;
                     let gu_bytes = rdr
@@ -2529,6 +2656,17 @@ impl<'a> Inkling2Model<'a> {
                         for v in &mut ws.gate_up_buf[..2 * n_ff] {
                             *v *= s_e;
                         }
+                    }
+                    if self.layers[ip].has_hot_lora {
+                        self.lora.apply_linear(
+                            self.layers[ip].lora_hot_gu[e_id],
+                            ser_p,
+                            kt,
+                            cur_normed,
+                            &mut ws.gate_up_buf[..2 * n_ff],
+                            1,
+                            &mut ws.lora_scratch,
+                        );
                     }
                     apply_situ_glu(
                         &ws.gate_up_buf[..n_ff],
@@ -2557,6 +2695,17 @@ impl<'a> Inkling2Model<'a> {
                         for v in &mut ws.out_buf[..n_embd] {
                             *v *= s_e;
                         }
+                    }
+                    if self.layers[ip].has_hot_lora {
+                        self.lora.apply_linear(
+                            self.layers[ip].lora_hot_dn[e_id],
+                            ser_p,
+                            kt,
+                            &ws.hidden_buf[..n_ff],
+                            &mut ws.out_buf[..n_embd],
+                            1,
+                            &mut ws.lora_scratch,
+                        );
                     }
                 }
             });
@@ -2602,18 +2751,22 @@ impl<'a> Inkling2Model<'a> {
         moe_out_win: &mut [f32],
         float_act: bool,
     ) {
-        if window_len == 1 {
-            self.eval_moe_experts_ctx(
-                ip,
-                cur_normed_win,
-                top_ids_win,
-                top_weights_win,
-                pool,
-                kt,
-                hctx,
-                moe_out_win,
-                float_act,
-            );
+        if window_len == 1 || self.layers[ip].has_hot_lora {
+            let n_embd = self.cfg.n_embd;
+            let top_k = top_ids_win.len() / window_len;
+            for tok_i in 0..window_len {
+                self.eval_moe_experts_ctx(
+                    ip,
+                    &cur_normed_win[tok_i * n_embd..(tok_i + 1) * n_embd],
+                    &top_ids_win[tok_i * top_k..(tok_i + 1) * top_k],
+                    &top_weights_win[tok_i * top_k..(tok_i + 1) * top_k],
+                    pool,
+                    kt,
+                    hctx,
+                    &mut moe_out_win[tok_i * n_embd..(tok_i + 1) * n_embd],
+                    float_act,
+                );
+            }
             return;
         }
         let ExpertLayerStore::NvmeDirect {
@@ -3425,6 +3578,17 @@ impl<'a> Inkling2Model<'a> {
                                 *v *= s_e;
                             }
                         }
+                        if self.layers[ip].has_hot_lora {
+                            self.lora.apply_linear(
+                                self.layers[ip].lora_hot_gu[e_id],
+                                serial_pool,
+                                kt,
+                                cur_normed,
+                                &mut ws.gate_up_buf[..2 * n_ff],
+                                1,
+                                &mut ws.lora_scratch,
+                            );
+                        }
                         apply_situ_glu(
                             &ws.gate_up_buf[..n_ff],
                             &ws.gate_up_buf[n_ff..2 * n_ff],
@@ -3450,6 +3614,17 @@ impl<'a> Inkling2Model<'a> {
                             for v in &mut ws.out_buf[..n_embd] {
                                 *v *= s_e;
                             }
+                        }
+                        if self.layers[ip].has_hot_lora {
+                            self.lora.apply_linear(
+                                self.layers[ip].lora_hot_dn[e_id],
+                                serial_pool,
+                                kt,
+                                &ws.hidden_buf[..n_ff],
+                                &mut ws.out_buf[..n_embd],
+                                1,
+                                &mut ws.lora_scratch,
+                            );
                         }
                     });
                     for (j, &w_e) in top_weights.iter().enumerate().take(top_k) {
@@ -3482,6 +3657,17 @@ impl<'a> Inkling2Model<'a> {
                                 *v *= s_e;
                             }
                         }
+                        if self.layers[ip].has_hot_lora {
+                            self.lora.apply_linear(
+                                self.layers[ip].lora_hot_gu[e_id],
+                                pool,
+                                kt,
+                                cur_normed,
+                                &mut ws.gate_up_buf[..2 * n_ff],
+                                1,
+                                &mut ws.lora_scratch,
+                            );
+                        }
                         apply_situ_glu(
                             &ws.gate_up_buf[..n_ff],
                             &ws.gate_up_buf[n_ff..2 * n_ff],
@@ -3507,6 +3693,17 @@ impl<'a> Inkling2Model<'a> {
                             for v in &mut ws.out_buf[..n_embd] {
                                 *v *= s_e;
                             }
+                        }
+                        if self.layers[ip].has_hot_lora {
+                            self.lora.apply_linear(
+                                self.layers[ip].lora_hot_dn[e_id],
+                                pool,
+                                kt,
+                                &ws.hidden_buf[..n_ff],
+                                &mut ws.out_buf[..n_embd],
+                                1,
+                                &mut ws.lora_scratch,
+                            );
                         }
                         for (m, &o) in moe_out[..n_embd].iter_mut().zip(&ws.out_buf[..n_embd]) {
                             *m += w_e * o;
@@ -3555,6 +3752,17 @@ impl<'a> Inkling2Model<'a> {
                             *v *= s_e;
                         }
                     }
+                    if self.layers[ip].has_hot_lora {
+                        self.lora.apply_linear(
+                            self.layers[ip].lora_hot_gu[e_id],
+                            serial_pool,
+                            kt,
+                            cur_normed,
+                            &mut ws.gate_up_buf[..2 * n_ff],
+                            1,
+                            &mut ws.lora_scratch,
+                        );
+                    }
                     apply_situ_glu(
                         &ws.gate_up_buf[..n_ff],
                         &ws.gate_up_buf[n_ff..2 * n_ff],
@@ -3582,6 +3790,17 @@ impl<'a> Inkling2Model<'a> {
                         for v in &mut ws.out_buf[..n_embd] {
                             *v *= s_e;
                         }
+                    }
+                    if self.layers[ip].has_hot_lora {
+                        self.lora.apply_linear(
+                            self.layers[ip].lora_hot_dn[e_id],
+                            serial_pool,
+                            kt,
+                            &ws.hidden_buf[..n_ff],
+                            &mut ws.out_buf[..n_embd],
+                            1,
+                            &mut ws.lora_scratch,
+                        );
                     }
                 });
                 // Deterministic reduction in fixed `0..top_k` order (`AGENTS.md` §9).
@@ -3687,6 +3906,12 @@ impl<'a> Inkling2Model<'a> {
             self.token_embd.dtype,
             self.token_embd.bytes(),
             n_embd,
+            token_id as usize,
+            &mut state.inp_sa,
+        );
+        self.lora.apply_embed_row(
+            self.token_embd_lora,
+            kt,
             token_id as usize,
             &mut state.inp_sa,
         );
@@ -3814,6 +4039,15 @@ impl<'a> Inkling2Model<'a> {
                 &mut state.logits_padded[..vp],
                 vp,
                 n_embd,
+            );
+            self.lora.apply_linear(
+                self.output_lora,
+                pool,
+                kt,
+                &state.last_hidden,
+                &mut state.logits_padded[..vp],
+                1,
+                &mut state.lora_scratch,
             );
             state.logits.copy_from_slice(&state.logits_padded[..vu]);
             if let Some(cap) = self.cfg.final_logit_softcapping {
@@ -4014,6 +4248,44 @@ impl<'a> Inkling2Model<'a> {
             q_dim,
             n_embd,
         );
+        if !self.lora.chains.is_empty() {
+            self.lora.apply_linear(
+                layer.lora_wq,
+                pool,
+                kt,
+                &state.inputs[..n_embd],
+                &mut state.q_buf[..q_dim],
+                1,
+                &mut state.lora_scratch,
+            );
+            self.lora.apply_linear(
+                layer.lora_wk,
+                pool,
+                kt,
+                &state.inputs[n_embd..2 * n_embd],
+                &mut state.k_buf[..kv_dim],
+                1,
+                &mut state.lora_scratch,
+            );
+            self.lora.apply_linear(
+                layer.lora_wv,
+                pool,
+                kt,
+                &state.inputs[2 * n_embd..3 * n_embd],
+                &mut state.v_buf[..kv_dim],
+                1,
+                &mut state.lora_scratch,
+            );
+            self.lora.apply_linear(
+                layer.lora_wgate,
+                pool,
+                kt,
+                &state.inputs[..n_embd],
+                &mut state.gate_buf[..q_dim],
+                1,
+                &mut state.lora_scratch,
+            );
+        }
 
         if !swa {
             let kp = layer.attn_k_conv_proj.as_ref().expect("k_conv_proj");
@@ -4235,6 +4507,15 @@ impl<'a> Inkling2Model<'a> {
             n_embd,
             q_dim,
         );
+        self.lora.apply_linear(
+            layer.lora_wo,
+            pool,
+            kt,
+            &state.attn_vec[..q_dim],
+            &mut state.wo_out[..n_embd],
+            1,
+            &mut state.lora_scratch,
+        );
         {
             let conv_hist = shortconv_slice_mut(&mut state.layers[n_slots + il]);
             convolve_inplace(
@@ -4332,6 +4613,14 @@ impl<'a> Inkling2Model<'a> {
                 false,
             );
         }
+        self.lora.apply_parallel_expert(
+            layer.lora_parallel,
+            pool,
+            kt,
+            &state.wo_out[..n_embd],
+            &mut state.moe_out[..n_embd],
+            1,
+        );
 
         {
             let conv_hist = shortconv_slice_mut(&mut state.layers[n_slots + il]);
@@ -4731,6 +5020,17 @@ impl<'a> Inkling2Model<'a> {
                 n_embd,
                 w,
             );
+            self.apply_lora_chunked(
+                self.output_lora,
+                pool,
+                kt,
+                &hidden_win[..w * n_embd],
+                &mut state.logits_padded[..w * vp],
+                n_embd,
+                vp,
+                w,
+                &mut state.lora_scratch,
+            );
             for t in 0..w {
                 let dst = &mut logits_win[t * vu..(t + 1) * vu];
                 dst.copy_from_slice(&state.logits_padded[t * vp..t * vp + vu]);
@@ -4752,6 +5052,15 @@ impl<'a> Inkling2Model<'a> {
                 &mut state.logits_padded[..vp],
                 vp,
                 n_embd,
+            );
+            self.lora.apply_linear(
+                self.output_lora,
+                pool,
+                kt,
+                &state.last_hidden,
+                &mut state.logits_padded[..vp],
+                1,
+                &mut state.lora_scratch,
             );
             state.logits.copy_from_slice(&state.logits_padded[..vu]);
             if let Some(cap) = self.cfg.final_logit_softcapping {
@@ -4975,6 +5284,52 @@ impl<'a> Inkling2Model<'a> {
             n_embd,
             w,
         );
+        if !self.lora.chains.is_empty() {
+            self.apply_lora_chunked(
+                layer.lora_wq,
+                pool,
+                kt,
+                &state.win_q_in[..w * n_embd],
+                &mut state.win_q_buf[..w * q_dim],
+                n_embd,
+                q_dim,
+                w,
+                &mut state.lora_scratch,
+            );
+            self.apply_lora_chunked(
+                layer.lora_wk,
+                pool,
+                kt,
+                &state.win_k_in[..w * n_embd],
+                &mut state.win_k_buf[..w * kv_dim],
+                n_embd,
+                kv_dim,
+                w,
+                &mut state.lora_scratch,
+            );
+            self.apply_lora_chunked(
+                layer.lora_wv,
+                pool,
+                kt,
+                &state.win_v_in[..w * n_embd],
+                &mut state.win_v_buf[..w * kv_dim],
+                n_embd,
+                kv_dim,
+                w,
+                &mut state.lora_scratch,
+            );
+            self.apply_lora_chunked(
+                layer.lora_wgate,
+                pool,
+                kt,
+                &state.win_q_in[..w * n_embd],
+                &mut state.win_gate_buf[..w * q_dim],
+                n_embd,
+                q_dim,
+                w,
+                &mut state.lora_scratch,
+            );
+        }
         if !swa {
             let kp = layer.attn_k_conv_proj.as_ref().expect("k_conv_proj");
             let vp = layer.attn_v_conv_proj.as_ref().expect("v_conv_proj");
@@ -5201,6 +5556,17 @@ impl<'a> Inkling2Model<'a> {
             q_dim,
             w,
         );
+        self.apply_lora_chunked(
+            layer.lora_wo,
+            pool,
+            kt,
+            &state.win_attn_vec[..w * q_dim],
+            &mut state.win_wo_out[..w * n_embd],
+            q_dim,
+            n_embd,
+            w,
+            &mut state.lora_scratch,
+        );
         {
             let conv_hist = shortconv_slice_mut(&mut state.layers[n_slots + il]);
             let c0 = 2 * kv_dim * hist_len;
@@ -5316,6 +5682,14 @@ impl<'a> Inkling2Model<'a> {
                 false,
             );
         }
+        self.lora.apply_parallel_expert(
+            layer.lora_parallel,
+            pool,
+            kt,
+            &state.win_wo_out[..w * n_embd],
+            &mut state.win_moe_out[..w * n_embd],
+            w,
+        );
 
         {
             let conv_hist = shortconv_slice_mut(&mut state.layers[n_slots + il]);
@@ -5373,6 +5747,12 @@ impl<'a> Inkling2Model<'a> {
             self.token_embd.dtype,
             self.token_embd.bytes(),
             n_embd,
+            token_id as usize,
+            &mut state.inp_sa,
+        );
+        self.lora.apply_embed_row(
+            self.token_embd_lora,
+            kt,
             token_id as usize,
             &mut state.inp_sa,
         );
@@ -5693,6 +6073,44 @@ impl<'a> Inkling2Model<'a> {
             q_dim,
             n_embd,
         );
+        if !self.lora.chains.is_empty() {
+            self.lora.apply_linear(
+                layer.lora_wq,
+                pool,
+                kt,
+                &state.inputs[..n_embd],
+                &mut state.q_buf[..q_dim],
+                1,
+                &mut state.lora_scratch,
+            );
+            self.lora.apply_linear(
+                layer.lora_wk,
+                pool,
+                kt,
+                &state.inputs[n_embd..2 * n_embd],
+                &mut state.k_buf[..kv_dim],
+                1,
+                &mut state.lora_scratch,
+            );
+            self.lora.apply_linear(
+                layer.lora_wv,
+                pool,
+                kt,
+                &state.inputs[2 * n_embd..3 * n_embd],
+                &mut state.v_buf[..kv_dim],
+                1,
+                &mut state.lora_scratch,
+            );
+            self.lora.apply_linear(
+                layer.lora_wgate,
+                pool,
+                kt,
+                &state.inputs[..n_embd],
+                &mut state.gate_buf[..q_dim],
+                1,
+                &mut state.lora_scratch,
+            );
+        }
         let mut attn_b = (layer.wq.bytes().len()
             + layer.wk.bytes().len()
             + layer.wv.bytes().len()
@@ -5916,6 +6334,15 @@ impl<'a> Inkling2Model<'a> {
             n_embd,
             q_dim,
         );
+        self.lora.apply_linear(
+            layer.lora_wo,
+            pool,
+            kt,
+            &state.attn_vec[..q_dim],
+            &mut state.wo_out[..n_embd],
+            1,
+            &mut state.lora_scratch,
+        );
         {
             let conv_hist = shortconv_slice_mut(&mut state.layers[n_slots + il]);
             convolve_inplace(
@@ -6019,6 +6446,14 @@ impl<'a> Inkling2Model<'a> {
                 false,
             );
         }
+        self.lora.apply_parallel_expert(
+            layer.lora_parallel,
+            pool,
+            kt,
+            &state.wo_out[..n_embd],
+            &mut state.moe_out[..n_embd],
+            1,
+        );
         let moe_ns = t_moe.elapsed().as_nanos() as u64;
         let k_used = self.cfg.n_expert_used as u64;
         match &layer.experts {
@@ -6197,6 +6632,7 @@ impl Inkling2State {
                 } else {
                     Vec::new()
                 },
+                lora_scratch: LoraScratch::new(model.lora.max_rank.max(1)),
             });
         }
         let (seq_slot_a, seq_slot_b, nvme_caches) = if need_direct_slots {
@@ -6312,6 +6748,7 @@ impl Inkling2State {
             win_moe_out: vec![0.0; MAX_INKLING2_WINDOW * cfg.n_embd],
             win_top_ids: vec![0; MAX_INKLING2_WINDOW * cfg.n_expert_used],
             win_top_weights: vec![0.0; MAX_INKLING2_WINDOW * cfg.n_expert_used],
+            lora_scratch: LoraScratch::new(model.lora.max_rank.max(1)),
         }
     }
 
@@ -6362,6 +6799,7 @@ impl Inkling2State {
                 } else {
                     Vec::new()
                 },
+                lora_scratch: LoraScratch::new(model.lora.max_rank.max(1)),
             });
         }
         let (seq_slot_a, seq_slot_b, nvme_caches) = if need_direct_slots {
@@ -6476,6 +6914,14 @@ impl Inkling2State {
             win_moe_out: Vec::new(),
             win_top_ids: Vec::new(),
             win_top_weights: Vec::new(),
+            lora_scratch: LoraScratch::new(model.lora.max_rank.max(1)),
+        }
+    }
+
+    pub fn ensure_lora_rank(&mut self, max_rank: usize) {
+        self.lora_scratch.ensure_rank(max_rank);
+        for ws in &mut self.expert_slots {
+            ws.lora_scratch.ensure_rank(max_rank);
         }
     }
 

@@ -705,6 +705,7 @@ fn q8_ste_oracle_fp32_peft_cosine_checkpoint_merge_and_mtp() {
         vec![TrainSample {
             tokens: tokens.clone(),
             loss_mask: loss_mask.clone(),
+            doc_offs: Vec::new(),
         }],
     )
     .expect("dataset");

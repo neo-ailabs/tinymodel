@@ -1,0 +1,1340 @@
+{
+  "engine": "strata-inkling 0.1.71 (linux-x86_64-cuda-cuda13)",
+  "timestamp": "2026-11-29T17:18:32+0800",
+  "configs": {
+    "strata_q4km_pure": {
+      "label": "Strata 0.1.71 CUDA \u00b7 UD-Q4_K_M Pure",
+      "load_ms": 30192.4,
+      "info": "INFO engine=strata-inkling-0.1.71 arch=inkling2_loop backend=cuda model=Inkling-2-Mini-UD-Q4_K_M.gguf layers=24 visits=48 vocab=200058 chunk=1024 batch_slots=1 slot_read=1 shared_prefix=1 kv_dtype=fp16 drafter=dspark drafting=off images=0 image_pad=200054 parallel=64 ckpt_key=1 vision_reader=off",
+      "stderr_notes": [
+        "[InkCUDA] Loaded /home/zhangpf/tinymodel/models/inkling2/Inkling-2-Mini-UD-Q4_K_M.gguf (GGUF-NVFP4, fmt=gguf): trunk=3.93 GB (1.68s), experts=3072 GPU0 + 0 GPU-1 / 0 host (21.37s, ep2=0, p2p=0, hyb=0), sm120_tc=0",
+        "[InkCUDA] prefill chunk 1024 (auto: 3970 MiB free after the experts, 0 MiB of K/V still to grow, 1 slot(s); --chunk N sets it)",
+        "[InkCUDA] memory: 3970 MiB free after load, runner+KV took 1564 MiB (max_batch=1024), DSpark took 0 MiB, 2406 MiB free now"
+      ],
+      "telemetry": {
+        "vram_peak_mib": 19627.0,
+        "rss_peak_mib": 9371.4,
+        "proc_swap_peak_mib": 0.0,
+        "gpu_power_avg_w": 247.2
+      },
+      "sys_swap_used_mib": 850.4,
+      "workloads": {
+        "bench512": {
+          "median_pp_tps": 887.35,
+          "median_tg_tps": 58.39,
+          "median_ttft_ms": 577.0,
+          "median_ms_per_tok": 17.13,
+          "samples_pp_tps": [
+            891.52,
+            887.35,
+            878.67
+          ],
+          "samples_tg_tps": [
+            58.47,
+            58.39,
+            58.24
+          ],
+          "drafts": "0/0",
+          "greedy_hashes": [
+            "2725f1e103044c5e"
+          ],
+          "first_8_tokens": [
+            95,
+            159,
+            116,
+            225,
+            159,
+            116,
+            226,
+            159
+          ],
+          "raw_runs": [
+            {
+              "prompt_len": 512,
+              "decode_steps": 128,
+              "prompt_ms": 574.3,
+              "decode_ms": 2189.0,
+              "pp_tps": 891.52,
+              "tg_tps": 58.47,
+              "ms_per_tok": 17.1,
+              "drafts_accepted": 0,
+              "drafts_offered": 0,
+              "reused_tokens": 0,
+              "reason": "length",
+              "greedy_tokens_fnv1a64": "2725f1e103044c5e",
+              "first_8_tokens": [
+                95,
+                159,
+                116,
+                225,
+                159,
+                116,
+                226,
+                159
+              ]
+            },
+            {
+              "prompt_len": 512,
+              "decode_steps": 128,
+              "prompt_ms": 577.0,
+              "decode_ms": 2192.1,
+              "pp_tps": 887.35,
+              "tg_tps": 58.39,
+              "ms_per_tok": 17.13,
+              "drafts_accepted": 0,
+              "drafts_offered": 0,
+              "reused_tokens": 0,
+              "reason": "length",
+              "greedy_tokens_fnv1a64": "2725f1e103044c5e",
+              "first_8_tokens": [
+                95,
+                159,
+                116,
+                225,
+                159,
+                116,
+                226,
+                159
+              ]
+            },
+            {
+              "prompt_len": 512,
+              "decode_steps": 128,
+              "prompt_ms": 582.7,
+              "decode_ms": 2197.8,
+              "pp_tps": 878.67,
+              "tg_tps": 58.24,
+              "ms_per_tok": 17.17,
+              "drafts_accepted": 0,
+              "drafts_offered": 0,
+              "reused_tokens": 0,
+              "reason": "length",
+              "greedy_tokens_fnv1a64": "2725f1e103044c5e",
+              "first_8_tokens": [
+                95,
+                159,
+                116,
+                225,
+                159,
+                116,
+                226,
+                159
+              ]
+            }
+          ]
+        },
+        "p_rust38": {
+          "median_pp_tps": 384.74,
+          "median_tg_tps": 59.27,
+          "median_ttft_ms": 304.1,
+          "median_ms_per_tok": 16.87,
+          "samples_pp_tps": [
+            386.14,
+            384.74,
+            382.73
+          ],
+          "samples_tg_tps": [
+            59.42,
+            59.27,
+            59.16
+          ],
+          "drafts": "0/0",
+          "greedy_hashes": [
+            "86296a75a6d3389b"
+          ],
+          "first_8_tokens": [
+            198,
+            149860,
+            149862,
+            154911,
+            0,
+            7,
+            45,
+            13
+          ],
+          "raw_runs": [
+            {
+              "prompt_len": 117,
+              "decode_steps": 128,
+              "prompt_ms": 303.0,
+              "decode_ms": 2154.0,
+              "pp_tps": 386.14,
+              "tg_tps": 59.42,
+              "ms_per_tok": 16.83,
+              "drafts_accepted": 0,
+              "drafts_offered": 0,
+              "reused_tokens": 0,
+              "reason": "length",
+              "greedy_tokens_fnv1a64": "86296a75a6d3389b",
+              "first_8_tokens": [
+                198,
+                149860,
+                149862,
+                154911,
+                0,
+                7,
+                45,
+                13
+              ]
+            },
+            {
+              "prompt_len": 117,
+              "decode_steps": 128,
+              "prompt_ms": 304.1,
+              "decode_ms": 2159.5,
+              "pp_tps": 384.74,
+              "tg_tps": 59.27,
+              "ms_per_tok": 16.87,
+              "drafts_accepted": 0,
+              "drafts_offered": 0,
+              "reused_tokens": 0,
+              "reason": "length",
+              "greedy_tokens_fnv1a64": "86296a75a6d3389b",
+              "first_8_tokens": [
+                198,
+                149860,
+                149862,
+                154911,
+                0,
+                7,
+                45,
+                13
+              ]
+            },
+            {
+              "prompt_len": 117,
+              "decode_steps": 128,
+              "prompt_ms": 305.7,
+              "decode_ms": 2163.6,
+              "pp_tps": 382.73,
+              "tg_tps": 59.16,
+              "ms_per_tok": 16.9,
+              "drafts_accepted": 0,
+              "drafts_offered": 0,
+              "reused_tokens": 0,
+              "reason": "length",
+              "greedy_tokens_fnv1a64": "86296a75a6d3389b",
+              "first_8_tokens": [
+                198,
+                149860,
+                149862,
+                154911,
+                0,
+                7,
+                45,
+                13
+              ]
+            }
+          ]
+        },
+        "p64": {
+          "median_pp_tps": 323.48,
+          "median_tg_tps": 59.29,
+          "median_ttft_ms": 287.5,
+          "median_ms_per_tok": 16.87,
+          "samples_pp_tps": [
+            324.83,
+            323.48,
+            322.69
+          ],
+          "samples_tg_tps": [
+            59.42,
+            59.29,
+            59.22
+          ],
+          "drafts": "0/0",
+          "greedy_hashes": [
+            "61a894db7f57413f"
+          ],
+          "first_8_tokens": [
+            68014,
+            145054,
+            33925,
+            302,
+            220,
+            42539,
+            150881,
+            36
+          ],
+          "raw_runs": [
+            {
+              "prompt_len": 93,
+              "decode_steps": 128,
+              "prompt_ms": 286.3,
+              "decode_ms": 2154.2,
+              "pp_tps": 324.83,
+              "tg_tps": 59.42,
+              "ms_per_tok": 16.83,
+              "drafts_accepted": 0,
+              "drafts_offered": 0,
+              "reused_tokens": 0,
+              "reason": "length",
+              "greedy_tokens_fnv1a64": "61a894db7f57413f",
+              "first_8_tokens": [
+                68014,
+                145054,
+                33925,
+                302,
+                220,
+                42539,
+                150881,
+                36
+              ]
+            },
+            {
+              "prompt_len": 93,
+              "decode_steps": 128,
+              "prompt_ms": 287.5,
+              "decode_ms": 2158.8,
+              "pp_tps": 323.48,
+              "tg_tps": 59.29,
+              "ms_per_tok": 16.87,
+              "drafts_accepted": 0,
+              "drafts_offered": 0,
+              "reused_tokens": 0,
+              "reason": "length",
+              "greedy_tokens_fnv1a64": "61a894db7f57413f",
+              "first_8_tokens": [
+                68014,
+                145054,
+                33925,
+                302,
+                220,
+                42539,
+                150881,
+                36
+              ]
+            },
+            {
+              "prompt_len": 93,
+              "decode_steps": 128,
+              "prompt_ms": 288.2,
+              "decode_ms": 2161.3,
+              "pp_tps": 322.69,
+              "tg_tps": 59.22,
+              "ms_per_tok": 16.89,
+              "drafts_accepted": 0,
+              "drafts_offered": 0,
+              "reused_tokens": 0,
+              "reason": "length",
+              "greedy_tokens_fnv1a64": "61a894db7f57413f",
+              "first_8_tokens": [
+                68014,
+                145054,
+                33925,
+                302,
+                220,
+                42539,
+                150881,
+                36
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "strata_q4km_dspark": {
+      "label": "Strata 0.1.71 CUDA \u00b7 UD-Q4_K_M + DSpark",
+      "load_ms": 31070.6,
+      "info": "INFO engine=strata-inkling-0.1.71 arch=inkling2_loop backend=cuda model=Inkling-2-Mini-UD-Q4_K_M.gguf layers=24 visits=48 vocab=200058 chunk=1024 batch_slots=1 slot_read=1 shared_prefix=1 kv_dtype=fp16 drafter=dspark drafting=dspark images=0 image_pad=200054 parallel=64 ckpt_key=1 vision_reader=off",
+      "stderr_notes": [
+        "[InkCUDA] Loaded /home/zhangpf/tinymodel/models/inkling2/Inkling-2-Mini-UD-Q4_K_M.gguf (GGUF-NVFP4, fmt=gguf): trunk=3.93 GB (1.65s), experts=3072 GPU0 + 0 GPU-1 / 0 host (22.00s, ep2=0, p2p=0, hyb=0), sm120_tc=0",
+        "[InkCUDA] prefill chunk 1024 (auto: 3528 MiB free after the experts, 0 MiB of K/V still to grow, 1 slot(s); --chunk N sets it)",
+        "[InkCUDA] memory: 3528 MiB free after load, runner+KV took 1564 MiB (max_batch=1024), DSpark took 580 MiB, 1384 MiB free now"
+      ],
+      "telemetry": {
+        "vram_peak_mib": 20751.0,
+        "rss_peak_mib": 9370.9,
+        "proc_swap_peak_mib": 2446.6,
+        "gpu_power_avg_w": 245.7
+      },
+      "sys_swap_used_mib": 894.1,
+      "workloads": {
+        "bench512": {
+          "median_pp_tps": 873.87,
+          "median_tg_tps": 68.53,
+          "median_ttft_ms": 585.9,
+          "median_ms_per_tok": 14.59,
+          "samples_pp_tps": [
+            795.77,
+            878.52,
+            873.87
+          ],
+          "samples_tg_tps": [
+            68.31,
+            69.09,
+            68.53
+          ],
+          "drafts": "80/191",
+          "greedy_hashes": [
+            "2725f1e103044c5e"
+          ],
+          "first_8_tokens": [
+            95,
+            159,
+            116,
+            225,
+            159,
+            116,
+            226,
+            159
+          ],
+          "raw_runs": [
+            {
+              "prompt_len": 512,
+              "decode_steps": 128,
+              "prompt_ms": 643.4,
+              "decode_ms": 1873.9,
+              "pp_tps": 795.77,
+              "tg_tps": 68.31,
+              "ms_per_tok": 14.64,
+              "drafts_accepted": 80,
+              "drafts_offered": 191,
+              "reused_tokens": 0,
+              "reason": "length",
+              "greedy_tokens_fnv1a64": "2725f1e103044c5e",
+              "first_8_tokens": [
+                95,
+                159,
+                116,
+                225,
+                159,
+                116,
+                226,
+                159
+              ]
+            },
+            {
+              "prompt_len": 512,
+              "decode_steps": 128,
+              "prompt_ms": 582.8,
+              "decode_ms": 1852.7,
+              "pp_tps": 878.52,
+              "tg_tps": 69.09,
+              "ms_per_tok": 14.47,
+              "drafts_accepted": 80,
+              "drafts_offered": 191,
+              "reused_tokens": 0,
+              "reason": "length",
+              "greedy_tokens_fnv1a64": "2725f1e103044c5e",
+              "first_8_tokens": [
+                95,
+                159,
+                116,
+                225,
+                159,
+                116,
+                226,
+                159
+              ]
+            },
+            {
+              "prompt_len": 512,
+              "decode_steps": 128,
+              "prompt_ms": 585.9,
+              "decode_ms": 1867.7,
+              "pp_tps": 873.87,
+              "tg_tps": 68.53,
+              "ms_per_tok": 14.59,
+              "drafts_accepted": 80,
+              "drafts_offered": 191,
+              "reused_tokens": 0,
+              "reason": "length",
+              "greedy_tokens_fnv1a64": "2725f1e103044c5e",
+              "first_8_tokens": [
+                95,
+                159,
+                116,
+                225,
+                159,
+                116,
+                226,
+                159
+              ]
+            }
+          ]
+        },
+        "p_rust38": {
+          "median_pp_tps": 382.48,
+          "median_tg_tps": 68.53,
+          "median_ttft_ms": 305.9,
+          "median_ms_per_tok": 14.59,
+          "samples_pp_tps": [
+            384.62,
+            382.48,
+            380.98
+          ],
+          "samples_tg_tps": [
+            68.72,
+            68.53,
+            68.09
+          ],
+          "drafts": "87/214",
+          "greedy_hashes": [
+            "86296a75a6d3389b"
+          ],
+          "first_8_tokens": [
+            198,
+            149860,
+            149862,
+            154911,
+            0,
+            7,
+            45,
+            13
+          ],
+          "raw_runs": [
+            {
+              "prompt_len": 117,
+              "decode_steps": 128,
+              "prompt_ms": 304.2,
+              "decode_ms": 1862.7,
+              "pp_tps": 384.62,
+              "tg_tps": 68.72,
+              "ms_per_tok": 14.55,
+              "drafts_accepted": 87,
+              "drafts_offered": 214,
+              "reused_tokens": 0,
+              "reason": "length",
+              "greedy_tokens_fnv1a64": "86296a75a6d3389b",
+              "first_8_tokens": [
+                198,
+                149860,
+                149862,
+                154911,
+                0,
+                7,
+                45,
+                13
+              ]
+            },
+            {
+              "prompt_len": 117,
+              "decode_steps": 128,
+              "prompt_ms": 305.9,
+              "decode_ms": 1867.9,
+              "pp_tps": 382.48,
+              "tg_tps": 68.53,
+              "ms_per_tok": 14.59,
+              "drafts_accepted": 87,
+              "drafts_offered": 214,
+              "reused_tokens": 0,
+              "reason": "length",
+              "greedy_tokens_fnv1a64": "86296a75a6d3389b",
+              "first_8_tokens": [
+                198,
+                149860,
+                149862,
+                154911,
+                0,
+                7,
+                45,
+                13
+              ]
+            },
+            {
+              "prompt_len": 117,
+              "decode_steps": 128,
+              "prompt_ms": 307.1,
+              "decode_ms": 1879.9,
+              "pp_tps": 380.98,
+              "tg_tps": 68.09,
+              "ms_per_tok": 14.69,
+              "drafts_accepted": 87,
+              "drafts_offered": 214,
+              "reused_tokens": 0,
+              "reason": "length",
+              "greedy_tokens_fnv1a64": "86296a75a6d3389b",
+              "first_8_tokens": [
+                198,
+                149860,
+                149862,
+                154911,
+                0,
+                7,
+                45,
+                13
+              ]
+            }
+          ]
+        },
+        "p64": {
+          "median_pp_tps": 322.47,
+          "median_tg_tps": 61.4,
+          "median_ttft_ms": 288.4,
+          "median_ms_per_tok": 16.29,
+          "samples_pp_tps": [
+            323.37,
+            322.47,
+            320.58
+          ],
+          "samples_tg_tps": [
+            61.46,
+            61.4,
+            61.08
+          ],
+          "drafts": "70/184",
+          "greedy_hashes": [
+            "61a894db7f57413f"
+          ],
+          "first_8_tokens": [
+            68014,
+            145054,
+            33925,
+            302,
+            220,
+            42539,
+            150881,
+            36
+          ],
+          "raw_runs": [
+            {
+              "prompt_len": 93,
+              "decode_steps": 128,
+              "prompt_ms": 287.6,
+              "decode_ms": 2082.6,
+              "pp_tps": 323.37,
+              "tg_tps": 61.46,
+              "ms_per_tok": 16.27,
+              "drafts_accepted": 70,
+              "drafts_offered": 184,
+              "reused_tokens": 0,
+              "reason": "length",
+              "greedy_tokens_fnv1a64": "61a894db7f57413f",
+              "first_8_tokens": [
+                68014,
+                145054,
+                33925,
+                302,
+                220,
+                42539,
+                150881,
+                36
+              ]
+            },
+            {
+              "prompt_len": 93,
+              "decode_steps": 128,
+              "prompt_ms": 288.4,
+              "decode_ms": 2084.8,
+              "pp_tps": 322.47,
+              "tg_tps": 61.4,
+              "ms_per_tok": 16.29,
+              "drafts_accepted": 70,
+              "drafts_offered": 184,
+              "reused_tokens": 0,
+              "reason": "length",
+              "greedy_tokens_fnv1a64": "61a894db7f57413f",
+              "first_8_tokens": [
+                68014,
+                145054,
+                33925,
+                302,
+                220,
+                42539,
+                150881,
+                36
+              ]
+            },
+            {
+              "prompt_len": 93,
+              "decode_steps": 128,
+              "prompt_ms": 290.1,
+              "decode_ms": 2095.5,
+              "pp_tps": 320.58,
+              "tg_tps": 61.08,
+              "ms_per_tok": 16.37,
+              "drafts_accepted": 70,
+              "drafts_offered": 184,
+              "reused_tokens": 0,
+              "reason": "length",
+              "greedy_tokens_fnv1a64": "61a894db7f57413f",
+              "first_8_tokens": [
+                68014,
+                145054,
+                33925,
+                302,
+                220,
+                42539,
+                150881,
+                36
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "strata_q8_pure": {
+      "label": "Strata 0.1.71 CUDA \u00b7 Q8_0 Pure",
+      "load_ms": 69180.5,
+      "info": "INFO engine=strata-inkling-0.1.71 arch=inkling2_loop backend=cuda model=Inkling-2-Mini-Q8_0.gguf layers=24 visits=48 vocab=200058 chunk=512 batch_slots=1 slot_read=1 shared_prefix=1 kv_dtype=fp16 drafter=dspark drafting=off images=0 image_pad=200054 parallel=64 ckpt_key=1 vision_reader=off",
+      "stderr_notes": [
+        "[InkTier] off: the host copy of the card's experts (15.72 GiB more) does not fit the available RAM (9.95 GiB, 8.49 GiB already planned)",
+        "[InkCUDA] Note: GGUF/HF host spill 8.49 GiB exceeds soft RAM cap 7.47 GiB (allocating pageable host arena)",
+        "[InkHybrid] host expert arena 9.11 GB not pinned (larger than 45% of the available RAM; available RAM 10.7 GB): pageable memory with a pinned bounce ring",
+        "[InkHybrid] host expert arena 9.11 GB allocated as pageable RAM + pinned bounce ring (avail=10.7 GB)",
+        "[InkCUDA] Loaded /home/zhangpf/tinymodel/models/inkling2/Inkling-2-Mini-Q8_0.gguf (GGUF-Q8_0, fmt=gguf): trunk=3.93 GB (8.70s), experts=1995 GPU0 + 0 GPU-1 / 1077 host (46.83s, ep2=0, p2p=0, hyb=1), sm120_tc=0",
+        "[InkCUDA] prefill chunk 512 (auto: 1840 MiB free after the experts, 0 MiB of K/V still to grow, 1 slot(s); --chunk N sets it)",
+        "[InkCUDA] memory: 1840 MiB free after load, runner+KV took 1202 MiB (max_batch=512), DSpark took 0 MiB, 638 MiB free now",
+        "[InkHybrid] cold experts: launch probe (18 decode steps each): CPU lane 74.2 ms/token, copy into the card 134.7 ms/token -> computed on the CPU where they are (the answer can differ from an all-resident run in rounding) (STRATA_INK_EXACT=1 or 0 forces a lane)"
+      ],
+      "telemetry": {
+        "vram_peak_mib": 21389.0,
+        "rss_peak_mib": 10295.3,
+        "proc_swap_peak_mib": 5896.5,
+        "gpu_power_avg_w": 171.4
+      },
+      "sys_swap_used_mib": 938.8,
+      "workloads": {
+        "bench512": {
+          "median_pp_tps": 117.02,
+          "median_tg_tps": 25.2,
+          "median_ttft_ms": 4375.3,
+          "median_ms_per_tok": 39.68,
+          "samples_pp_tps": [
+            59.2,
+            117.5,
+            117.02
+          ],
+          "samples_tg_tps": [
+            25.17,
+            25.25,
+            25.2
+          ],
+          "drafts": "0/0",
+          "greedy_hashes": [
+            "43ca5316bac73a05"
+          ],
+          "first_8_tokens": [
+            122,
+            198,
+            197,
+            197,
+            23033,
+            198,
+            197,
+            197
+          ],
+          "raw_runs": [
+            {
+              "prompt_len": 512,
+              "decode_steps": 95,
+              "prompt_ms": 8648.1,
+              "decode_ms": 3774.1,
+              "pp_tps": 59.2,
+              "tg_tps": 25.17,
+              "ms_per_tok": 39.73,
+              "drafts_accepted": 0,
+              "drafts_offered": 0,
+              "reused_tokens": 0,
+              "reason": "stop",
+              "greedy_tokens_fnv1a64": "43ca5316bac73a05",
+              "first_8_tokens": [
+                122,
+                198,
+                197,
+                197,
+                23033,
+                198,
+                197,
+                197
+              ]
+            },
+            {
+              "prompt_len": 512,
+              "decode_steps": 95,
+              "prompt_ms": 4357.3,
+              "decode_ms": 3763.0,
+              "pp_tps": 117.5,
+              "tg_tps": 25.25,
+              "ms_per_tok": 39.61,
+              "drafts_accepted": 0,
+              "drafts_offered": 0,
+              "reused_tokens": 0,
+              "reason": "stop",
+              "greedy_tokens_fnv1a64": "43ca5316bac73a05",
+              "first_8_tokens": [
+                122,
+                198,
+                197,
+                197,
+                23033,
+                198,
+                197,
+                197
+              ]
+            },
+            {
+              "prompt_len": 512,
+              "decode_steps": 95,
+              "prompt_ms": 4375.3,
+              "decode_ms": 3769.6,
+              "pp_tps": 117.02,
+              "tg_tps": 25.2,
+              "ms_per_tok": 39.68,
+              "drafts_accepted": 0,
+              "drafts_offered": 0,
+              "reused_tokens": 0,
+              "reason": "stop",
+              "greedy_tokens_fnv1a64": "43ca5316bac73a05",
+              "first_8_tokens": [
+                122,
+                198,
+                197,
+                197,
+                23033,
+                198,
+                197,
+                197
+              ]
+            }
+          ]
+        },
+        "p_rust38": {
+          "median_pp_tps": 53.6,
+          "median_tg_tps": 25.23,
+          "median_ttft_ms": 2183.0,
+          "median_ms_per_tok": 39.64,
+          "samples_pp_tps": [
+            53.85,
+            53.6,
+            53.49
+          ],
+          "samples_tg_tps": [
+            25.24,
+            25.14,
+            25.23
+          ],
+          "drafts": "0/0",
+          "greedy_hashes": [
+            "86296a75a6d3389b"
+          ],
+          "first_8_tokens": [
+            198,
+            149860,
+            149862,
+            154911,
+            0,
+            7,
+            45,
+            13
+          ],
+          "raw_runs": [
+            {
+              "prompt_len": 117,
+              "decode_steps": 128,
+              "prompt_ms": 2172.7,
+              "decode_ms": 5070.9,
+              "pp_tps": 53.85,
+              "tg_tps": 25.24,
+              "ms_per_tok": 39.62,
+              "drafts_accepted": 0,
+              "drafts_offered": 0,
+              "reused_tokens": 0,
+              "reason": "length",
+              "greedy_tokens_fnv1a64": "86296a75a6d3389b",
+              "first_8_tokens": [
+                198,
+                149860,
+                149862,
+                154911,
+                0,
+                7,
+                45,
+                13
+              ]
+            },
+            {
+              "prompt_len": 117,
+              "decode_steps": 128,
+              "prompt_ms": 2183.0,
+              "decode_ms": 5091.8,
+              "pp_tps": 53.6,
+              "tg_tps": 25.14,
+              "ms_per_tok": 39.78,
+              "drafts_accepted": 0,
+              "drafts_offered": 0,
+              "reused_tokens": 0,
+              "reason": "length",
+              "greedy_tokens_fnv1a64": "86296a75a6d3389b",
+              "first_8_tokens": [
+                198,
+                149860,
+                149862,
+                154911,
+                0,
+                7,
+                45,
+                13
+              ]
+            },
+            {
+              "prompt_len": 117,
+              "decode_steps": 128,
+              "prompt_ms": 2187.2,
+              "decode_ms": 5073.4,
+              "pp_tps": 53.49,
+              "tg_tps": 25.23,
+              "ms_per_tok": 39.64,
+              "drafts_accepted": 0,
+              "drafts_offered": 0,
+              "reused_tokens": 0,
+              "reason": "length",
+              "greedy_tokens_fnv1a64": "86296a75a6d3389b",
+              "first_8_tokens": [
+                198,
+                149860,
+                149862,
+                154911,
+                0,
+                7,
+                45,
+                13
+              ]
+            }
+          ]
+        },
+        "p64": {
+          "median_pp_tps": 45.09,
+          "median_tg_tps": 25.17,
+          "median_ttft_ms": 2062.7,
+          "median_ms_per_tok": 39.73,
+          "samples_pp_tps": [
+            45.44,
+            45.08,
+            45.09
+          ],
+          "samples_tg_tps": [
+            25.2,
+            25.16,
+            25.17
+          ],
+          "drafts": "0/0",
+          "greedy_hashes": [
+            "7fbe2c46caad5969"
+          ],
+          "first_8_tokens": [
+            68014,
+            145054,
+            33925,
+            302,
+            220,
+            42539,
+            150881,
+            36
+          ],
+          "raw_runs": [
+            {
+              "prompt_len": 93,
+              "decode_steps": 128,
+              "prompt_ms": 2046.5,
+              "decode_ms": 5079.8,
+              "pp_tps": 45.44,
+              "tg_tps": 25.2,
+              "ms_per_tok": 39.69,
+              "drafts_accepted": 0,
+              "drafts_offered": 0,
+              "reused_tokens": 0,
+              "reason": "length",
+              "greedy_tokens_fnv1a64": "7fbe2c46caad5969",
+              "first_8_tokens": [
+                68014,
+                145054,
+                33925,
+                302,
+                220,
+                42539,
+                150881,
+                36
+              ]
+            },
+            {
+              "prompt_len": 93,
+              "decode_steps": 128,
+              "prompt_ms": 2063.2,
+              "decode_ms": 5088.2,
+              "pp_tps": 45.08,
+              "tg_tps": 25.16,
+              "ms_per_tok": 39.75,
+              "drafts_accepted": 0,
+              "drafts_offered": 0,
+              "reused_tokens": 0,
+              "reason": "length",
+              "greedy_tokens_fnv1a64": "7fbe2c46caad5969",
+              "first_8_tokens": [
+                68014,
+                145054,
+                33925,
+                302,
+                220,
+                42539,
+                150881,
+                36
+              ]
+            },
+            {
+              "prompt_len": 93,
+              "decode_steps": 128,
+              "prompt_ms": 2062.7,
+              "decode_ms": 5085.5,
+              "pp_tps": 45.09,
+              "tg_tps": 25.17,
+              "ms_per_tok": 39.73,
+              "drafts_accepted": 0,
+              "drafts_offered": 0,
+              "reused_tokens": 0,
+              "reason": "length",
+              "greedy_tokens_fnv1a64": "7fbe2c46caad5969",
+              "first_8_tokens": [
+                68014,
+                145054,
+                33925,
+                302,
+                220,
+                42539,
+                150881,
+                36
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "strata_q8_dspark": {
+      "label": "Strata 0.1.71 CUDA \u00b7 Q8_0 + DSpark",
+      "load_ms": 56423.7,
+      "info": "INFO engine=strata-inkling-0.1.71 arch=inkling2_loop backend=cuda model=Inkling-2-Mini-Q8_0.gguf layers=24 visits=48 vocab=200058 chunk=512 batch_slots=1 slot_read=1 shared_prefix=1 kv_dtype=fp16 drafter=dspark drafting=dspark images=0 image_pad=200054 parallel=64 ckpt_key=1 vision_reader=off",
+      "stderr_notes": [
+        "[InkTier] off: the host copy of the card's experts (15.50 GiB more) does not fit the available RAM (9.39 GiB, 8.71 GiB already planned)",
+        "[InkCUDA] Note: GGUF/HF host spill 8.71 GiB exceeds soft RAM cap 7.04 GiB (allocating pageable host arena)",
+        "[InkHybrid] host expert arena 9.35 GB not pinned (larger than 45% of the available RAM; available RAM 10.1 GB): pageable memory with a pinned bounce ring",
+        "[InkHybrid] host expert arena 9.35 GB allocated as pageable RAM + pinned bounce ring (avail=10.1 GB)",
+        "[InkCUDA] Loaded /home/zhangpf/tinymodel/models/inkling2/Inkling-2-Mini-Q8_0.gguf (GGUF-Q8_0, fmt=gguf): trunk=3.93 GB (1.66s), experts=1967 GPU0 + 0 GPU-1 / 1105 host (42.55s, ep2=0, p2p=0, hyb=1), sm120_tc=0",
+        "[InkCUDA] prefill chunk 512 (auto: 1624 MiB free after the experts, 0 MiB of K/V still to grow, 1 slot(s); --chunk N sets it)",
+        "[InkCUDA] memory: 1624 MiB free after load, runner+KV took 1200 MiB (max_batch=512), DSpark took 54 MiB, 370 MiB free now",
+        "[InkHybrid] cold experts: launch probe (18 decode steps each): CPU lane 53.7 ms/token, copy into the card 137.5 ms/token -> computed on the CPU where they are (the answer can differ from an all-resident run in rounding) (STRATA_INK_EXACT=1 or 0 forces a lane)"
+      ],
+      "telemetry": {
+        "vram_peak_mib": 21659.0,
+        "rss_peak_mib": 10650.2,
+        "proc_swap_peak_mib": 4350.6,
+        "gpu_power_avg_w": 128.6
+      },
+      "sys_swap_used_mib": 896.3,
+      "workloads": {
+        "bench512": {
+          "median_pp_tps": 116.15,
+          "median_tg_tps": 24.81,
+          "median_ttft_ms": 4408.0,
+          "median_ms_per_tok": 40.31,
+          "samples_pp_tps": [
+            84.72,
+            116.64,
+            116.15
+          ],
+          "samples_tg_tps": [
+            25.04,
+            24.72,
+            24.81
+          ],
+          "drafts": "77/94",
+          "greedy_hashes": [
+            "43ca5316bac73a05"
+          ],
+          "first_8_tokens": [
+            122,
+            198,
+            197,
+            197,
+            23033,
+            198,
+            197,
+            197
+          ],
+          "raw_runs": [
+            {
+              "prompt_len": 512,
+              "decode_steps": 95,
+              "prompt_ms": 6043.5,
+              "decode_ms": 3793.5,
+              "pp_tps": 84.72,
+              "tg_tps": 25.04,
+              "ms_per_tok": 39.93,
+              "drafts_accepted": 77,
+              "drafts_offered": 94,
+              "reused_tokens": 0,
+              "reason": "stop",
+              "greedy_tokens_fnv1a64": "43ca5316bac73a05",
+              "first_8_tokens": [
+                122,
+                198,
+                197,
+                197,
+                23033,
+                198,
+                197,
+                197
+              ]
+            },
+            {
+              "prompt_len": 512,
+              "decode_steps": 95,
+              "prompt_ms": 4389.5,
+              "decode_ms": 3842.8,
+              "pp_tps": 116.64,
+              "tg_tps": 24.72,
+              "ms_per_tok": 40.45,
+              "drafts_accepted": 77,
+              "drafts_offered": 94,
+              "reused_tokens": 0,
+              "reason": "stop",
+              "greedy_tokens_fnv1a64": "43ca5316bac73a05",
+              "first_8_tokens": [
+                122,
+                198,
+                197,
+                197,
+                23033,
+                198,
+                197,
+                197
+              ]
+            },
+            {
+              "prompt_len": 512,
+              "decode_steps": 95,
+              "prompt_ms": 4408.0,
+              "decode_ms": 3829.6,
+              "pp_tps": 116.15,
+              "tg_tps": 24.81,
+              "ms_per_tok": 40.31,
+              "drafts_accepted": 77,
+              "drafts_offered": 94,
+              "reused_tokens": 0,
+              "reason": "stop",
+              "greedy_tokens_fnv1a64": "43ca5316bac73a05",
+              "first_8_tokens": [
+                122,
+                198,
+                197,
+                197,
+                23033,
+                198,
+                197,
+                197
+              ]
+            }
+          ]
+        },
+        "p_rust38": {
+          "median_pp_tps": 52.67,
+          "median_tg_tps": 11.57,
+          "median_ttft_ms": 2221.3,
+          "median_ms_per_tok": 86.46,
+          "samples_pp_tps": [
+            52.67,
+            52.72,
+            52.21
+          ],
+          "samples_tg_tps": [
+            11.57,
+            11.58,
+            11.53
+          ],
+          "drafts": "88/238",
+          "greedy_hashes": [
+            "86296a75a6d3389b"
+          ],
+          "first_8_tokens": [
+            198,
+            149860,
+            149862,
+            154911,
+            0,
+            7,
+            45,
+            13
+          ],
+          "raw_runs": [
+            {
+              "prompt_len": 117,
+              "decode_steps": 128,
+              "prompt_ms": 2221.3,
+              "decode_ms": 11067.2,
+              "pp_tps": 52.67,
+              "tg_tps": 11.57,
+              "ms_per_tok": 86.46,
+              "drafts_accepted": 88,
+              "drafts_offered": 238,
+              "reused_tokens": 0,
+              "reason": "length",
+              "greedy_tokens_fnv1a64": "86296a75a6d3389b",
+              "first_8_tokens": [
+                198,
+                149860,
+                149862,
+                154911,
+                0,
+                7,
+                45,
+                13
+              ]
+            },
+            {
+              "prompt_len": 117,
+              "decode_steps": 128,
+              "prompt_ms": 2219.2,
+              "decode_ms": 11054.8,
+              "pp_tps": 52.72,
+              "tg_tps": 11.58,
+              "ms_per_tok": 86.37,
+              "drafts_accepted": 88,
+              "drafts_offered": 238,
+              "reused_tokens": 0,
+              "reason": "length",
+              "greedy_tokens_fnv1a64": "86296a75a6d3389b",
+              "first_8_tokens": [
+                198,
+                149860,
+                149862,
+                154911,
+                0,
+                7,
+                45,
+                13
+              ]
+            },
+            {
+              "prompt_len": 117,
+              "decode_steps": 128,
+              "prompt_ms": 2240.8,
+              "decode_ms": 11102.3,
+              "pp_tps": 52.21,
+              "tg_tps": 11.53,
+              "ms_per_tok": 86.74,
+              "drafts_accepted": 88,
+              "drafts_offered": 238,
+              "reused_tokens": 0,
+              "reason": "length",
+              "greedy_tokens_fnv1a64": "86296a75a6d3389b",
+              "first_8_tokens": [
+                198,
+                149860,
+                149862,
+                154911,
+                0,
+                7,
+                45,
+                13
+              ]
+            }
+          ]
+        },
+        "p64": {
+          "median_pp_tps": 44.28,
+          "median_tg_tps": 9.88,
+          "median_ttft_ms": 2100.1,
+          "median_ms_per_tok": 101.18,
+          "samples_pp_tps": [
+            44.38,
+            44.0,
+            44.28
+          ],
+          "samples_tg_tps": [
+            9.94,
+            9.72,
+            9.88
+          ],
+          "drafts": "69/203",
+          "greedy_hashes": [
+            "5a1f1b3f4a717f29"
+          ],
+          "first_8_tokens": [
+            68014,
+            145054,
+            33925,
+            302,
+            220,
+            42539,
+            150881,
+            36
+          ],
+          "raw_runs": [
+            {
+              "prompt_len": 93,
+              "decode_steps": 128,
+              "prompt_ms": 2095.5,
+              "decode_ms": 12878.8,
+              "pp_tps": 44.38,
+              "tg_tps": 9.94,
+              "ms_per_tok": 100.62,
+              "drafts_accepted": 69,
+              "drafts_offered": 203,
+              "reused_tokens": 0,
+              "reason": "length",
+              "greedy_tokens_fnv1a64": "5a1f1b3f4a717f29",
+              "first_8_tokens": [
+                68014,
+                145054,
+                33925,
+                302,
+                220,
+                42539,
+                150881,
+                36
+              ]
+            },
+            {
+              "prompt_len": 93,
+              "decode_steps": 128,
+              "prompt_ms": 2113.4,
+              "decode_ms": 13169.6,
+              "pp_tps": 44.0,
+              "tg_tps": 9.72,
+              "ms_per_tok": 102.89,
+              "drafts_accepted": 69,
+              "drafts_offered": 203,
+              "reused_tokens": 0,
+              "reason": "length",
+              "greedy_tokens_fnv1a64": "5a1f1b3f4a717f29",
+              "first_8_tokens": [
+                68014,
+                145054,
+                33925,
+                302,
+                220,
+                42539,
+                150881,
+                36
+              ]
+            },
+            {
+              "prompt_len": 93,
+              "decode_steps": 128,
+              "prompt_ms": 2100.1,
+              "decode_ms": 12950.8,
+              "pp_tps": 44.28,
+              "tg_tps": 9.88,
+              "ms_per_tok": 101.18,
+              "drafts_accepted": 69,
+              "drafts_offered": 203,
+              "reused_tokens": 0,
+              "reason": "length",
+              "greedy_tokens_fnv1a64": "5a1f1b3f4a717f29",
+              "first_8_tokens": [
+                68014,
+                145054,
+                33925,
+                302,
+                220,
+                42539,
+                150881,
+                36
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}

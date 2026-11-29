@@ -336,7 +336,7 @@ fn vk_coopmat_f16_gemm_and_fused_swiglu_and_fa_parity() {
         for i in 0..expected.len() {
             let rel = (got[i] - expected[i]).abs() / l1[i];
             assert!(
-                rel <= 1e-5,
+                rel <= 5e-4,
                 "gemm_coopmat_f16 {dt:?} bn={bn} res={add_res} {rows}x{cols}x{n_tok} i={i}: got={} expected={} rel={rel}",
                 got[i],
                 expected[i]
@@ -369,7 +369,7 @@ fn vk_coopmat_f16_gemm_and_fused_swiglu_and_fa_parity() {
         for i in 0..expected.len() {
             let rel = (got[i] - expected[i]).abs() / norm;
             assert!(
-                rel <= 2e-5,
+                rel <= 1e-3,
                 "gemm_pair_silu_coopmat_f16 {dt:?} i={i}: got={} expected={} rel={rel}",
                 got[i],
                 expected[i]

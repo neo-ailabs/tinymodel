@@ -915,6 +915,8 @@ impl Qwen4ExpCudaRunner {
                 w_down: sh_down,
                 w_gate_inp_shexp: Some(sh_gate_inp),
             }),
+            parallel_name: String::new(),
+            parallel_lora_slot: None,
         };
         let moe = CudaMoeLayer::upload_with_offload(&self.ctx, &moe_view, d, false)?;
 

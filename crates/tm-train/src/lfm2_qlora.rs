@@ -79,6 +79,7 @@ struct Lfm2TrainArena {
     tmp_head: Vec<f32>,
 
     // Chunked CE
+    doc_offs: Vec<usize>,
     ce_pos: Vec<(usize, u32)>,
     ce_x_sub: Vec<f32>,
     ce_x_norm: Vec<f32>,
@@ -163,6 +164,7 @@ impl Lfm2TrainArena {
             dv: vec![0.0; max_seq * max_kv_dim],
             tmp_embd: vec![0.0; d],
             tmp_head: vec![0.0; c.head_dim.max(1)],
+            doc_offs: Vec::with_capacity(max_seq),
             ce_pos: Vec::with_capacity(max_seq),
             ce_x_sub: vec![0.0; CE_CHUNK_TOKENS * d],
             ce_x_norm: vec![0.0; CE_CHUNK_TOKENS * d],
@@ -411,6 +413,9 @@ impl<'a> Lfm2Trainer<'a> {
 
                     for t in 0..b {
                         let pos = offset + t;
+                        if hist_len > 0 && crate::dataset::is_doc_start(&arena.doc_offs, pos) {
+                            arena.conv_hist_scratch[..d * hist_len].fill(0.0);
+                        }
                         let bcx_t = &arena.bcx_buf[pos * 3 * d..(pos + 1) * 3 * d];
                         let y_t = &mut arena.conv_y[pos * d..(pos + 1) * d];
                         let cs_t = &mut arena.conv_sum[pos * d..(pos + 1) * d];
@@ -622,6 +627,9 @@ impl<'a> Lfm2Trainer<'a> {
 
                     for t in 0..b {
                         let pos = offset + t;
+                        if hist_len > 0 && crate::dataset::is_doc_start(&arena.doc_offs, pos) {
+                            arena.conv_hist_scratch[..d * hist_len].fill(0.0);
+                        }
                         let qt = &mut arena.q_rope[pos * q_dim..(pos + 1) * q_dim];
                         let kt_vec = &mut arena.k_rope_f32[pos * kv_dim..(pos + 1) * kv_dim];
                         let vt_vec = &arena.v_full_f32[pos * kv_dim..(pos + 1) * kv_dim];
@@ -639,9 +647,10 @@ impl<'a> Lfm2Trainer<'a> {
                             kt_vec[s..e].copy_from_slice(&arena.tmp_head[..hd]);
                         }
 
+                        let local_pos = pos - crate::dataset::doc_start_for(&arena.doc_offs, pos);
                         rope_compute_cos_sin(
                             inv_freqs,
-                            pos,
+                            local_pos,
                             &mut arena.rope_cos,
                             &mut arena.rope_sin,
                         );
@@ -677,56 +686,66 @@ impl<'a> Lfm2Trainer<'a> {
                         }
                     }
 
-                    if exact_f32_kv {
-                        gqa_attn_f32_ext(
-                            &mut arena.attn_out[offset * q_dim..(offset + b) * q_dim],
-                            &arena.q_rope[offset * q_dim..(offset + b) * q_dim],
-                            &arena.k_rope_f32[..(offset + b) * kv_dim],
-                            &arena.v_full_f32[..(offset + b) * kv_dim],
-                            c.n_head,
-                            *n_head_kv,
-                            hd,
-                            offset,
-                            b,
-                            attn_scale,
-                            layer_win,
-                        );
-                    } else if single_tok_mode {
-                        gqa_attention_f16_kv_ext_parallel(
-                            pool,
-                            kt,
-                            &mut arena.attn_out[..q_dim],
-                            &arena.q_rope[..q_dim],
-                            &arena.k_f16,
-                            &arena.v_f16,
-                            c.n_head,
-                            *n_head_kv,
-                            hd,
-                            0,
-                            attn_scale,
-                            layer_win,
-                            arena.max_seq,
-                            &mut arena.attn_scores,
-                        );
-                    } else {
-                        gqa_attention_f16_kv_ext_batch_parallel(
-                            pool,
-                            kt,
-                            &mut arena.attn_out[offset * q_dim..(offset + b) * q_dim],
-                            &arena.q_rope[offset * q_dim..(offset + b) * q_dim],
-                            &arena.k_f16,
-                            &arena.v_f16,
-                            c.n_head,
-                            *n_head_kv,
-                            hd,
-                            offset,
-                            b,
-                            attn_scale,
-                            layer_win,
-                            arena.max_seq,
-                            &mut arena.attn_scores,
-                        );
-                    }
+                    let doc_offs_attn = arena.doc_offs.clone();
+                    crate::dataset::for_each_doc_subrange(
+                        &doc_offs_attn,
+                        offset,
+                        offset + b,
+                        |doc_s, sub_s, sub_e| {
+                            let sub_b = sub_e - sub_s;
+                            let rel_off = sub_s - doc_s;
+                            if exact_f32_kv {
+                                gqa_attn_f32_ext(
+                                    &mut arena.attn_out[sub_s * q_dim..sub_e * q_dim],
+                                    &arena.q_rope[sub_s * q_dim..sub_e * q_dim],
+                                    &arena.k_rope_f32[doc_s * kv_dim..sub_e * kv_dim],
+                                    &arena.v_full_f32[doc_s * kv_dim..sub_e * kv_dim],
+                                    c.n_head,
+                                    *n_head_kv,
+                                    hd,
+                                    rel_off,
+                                    sub_b,
+                                    attn_scale,
+                                    layer_win,
+                                );
+                            } else if single_tok_mode {
+                                gqa_attention_f16_kv_ext_parallel(
+                                    pool,
+                                    kt,
+                                    &mut arena.attn_out[..q_dim],
+                                    &arena.q_rope[..q_dim],
+                                    &arena.k_f16,
+                                    &arena.v_f16,
+                                    c.n_head,
+                                    *n_head_kv,
+                                    hd,
+                                    0,
+                                    attn_scale,
+                                    layer_win,
+                                    arena.max_seq,
+                                    &mut arena.attn_scores,
+                                );
+                            } else {
+                                gqa_attention_f16_kv_ext_batch_parallel(
+                                    pool,
+                                    kt,
+                                    &mut arena.attn_out[sub_s * q_dim..sub_e * q_dim],
+                                    &arena.q_rope[sub_s * q_dim..sub_e * q_dim],
+                                    &arena.k_f16[doc_s * kv_dim..],
+                                    &arena.v_f16[doc_s * kv_dim..],
+                                    c.n_head,
+                                    *n_head_kv,
+                                    hd,
+                                    rel_off,
+                                    sub_b,
+                                    attn_scale,
+                                    layer_win,
+                                    arena.max_seq - doc_s,
+                                    &mut arena.attn_scores,
+                                );
+                            }
+                        },
+                    );
 
                     if w_attn_gate.is_some() {
                         if save_recompute {
@@ -1308,6 +1327,7 @@ impl<'a> Lfm2Trainer<'a> {
                     // Causal depthwise conv backward: at time `t`, `tap` (`0..l_cache`) multiplies
                     // `bx[s, ch]` where `s = t + tap - hist_len`, i.e., `t = s + hist_len - tap`!
                     for s in 0..seq_len {
+                        let doc_e = crate::dataset::doc_end_for(&self.arena.doc_offs, s, seq_len);
                         let bcx_s = &self.arena.bcx_buf[s * 3 * d..(s + 1) * 3 * d];
                         let dbcx_s = &mut self.arena.d_bcx[s * 3 * d..(s + 1) * 3 * d];
                         for ch in 0..d {
@@ -1316,7 +1336,7 @@ impl<'a> Lfm2Trainer<'a> {
                             for (tap, &w_tap) in w_slice.iter().enumerate() {
                                 if s + hist_len >= tap {
                                     let t = s + hist_len - tap;
-                                    if t < seq_len {
+                                    if t < doc_e {
                                         dbx += (self.arena.d_conv_sum[t * d + ch] as f64)
                                             * (w_tap as f64);
                                     }
@@ -1400,46 +1420,56 @@ impl<'a> Lfm2Trainer<'a> {
                         }
                     }
 
-                    if self.exact_f32_kv_gradcheck {
-                        gqa_attn_f32_bwd_ext(
-                            kt,
-                            &mut self.arena.dq[..seq_len * q_dim],
-                            &mut self.arena.dk[..seq_len * kv_dim],
-                            &mut self.arena.dv[..seq_len * kv_dim],
-                            &self.arena.q_rope[..seq_len * q_dim],
-                            &self.arena.k_rope_f32[..seq_len * kv_dim],
-                            &self.arena.v_full_f32[..seq_len * kv_dim],
-                            &self.arena.d_attn_out[..seq_len * q_dim],
-                            c.n_head,
-                            *n_head_kv,
-                            hd,
-                            seq_len,
-                            attn_scale,
-                            layer_win,
-                        );
-                    } else {
-                        gqa_attention_f16_kv_bwd_ext_f32(
-                            kt,
-                            &mut self.arena.dq[..seq_len * q_dim],
-                            &mut self.arena.dk[..seq_len * kv_dim],
-                            &mut self.arena.dv[..seq_len * kv_dim],
-                            &self.arena.q_rope[..seq_len * q_dim],
-                            &self.arena.k_f16[..seq_len * kv_dim],
-                            &self.arena.v_f16[..seq_len * kv_dim],
-                            &self.arena.d_attn_out[..seq_len * q_dim],
-                            c.n_head,
-                            *n_head_kv,
-                            hd,
-                            seq_len,
-                            attn_scale,
-                            layer_win,
-                        );
-                    }
+                    let doc_offs_bwd = self.arena.doc_offs.clone();
+                    crate::dataset::for_each_doc_subrange(
+                        &doc_offs_bwd,
+                        0,
+                        seq_len,
+                        |_doc_s, sub_s, sub_e| {
+                            let seg_len = sub_e - sub_s;
+                            if self.exact_f32_kv_gradcheck {
+                                gqa_attn_f32_bwd_ext(
+                                    kt,
+                                    &mut self.arena.dq[sub_s * q_dim..sub_e * q_dim],
+                                    &mut self.arena.dk[sub_s * kv_dim..sub_e * kv_dim],
+                                    &mut self.arena.dv[sub_s * kv_dim..sub_e * kv_dim],
+                                    &self.arena.q_rope[sub_s * q_dim..sub_e * q_dim],
+                                    &self.arena.k_rope_f32[sub_s * kv_dim..sub_e * kv_dim],
+                                    &self.arena.v_full_f32[sub_s * kv_dim..sub_e * kv_dim],
+                                    &self.arena.d_attn_out[sub_s * q_dim..sub_e * q_dim],
+                                    c.n_head,
+                                    *n_head_kv,
+                                    hd,
+                                    seg_len,
+                                    attn_scale,
+                                    layer_win,
+                                );
+                            } else {
+                                gqa_attention_f16_kv_bwd_ext_f32(
+                                    kt,
+                                    &mut self.arena.dq[sub_s * q_dim..sub_e * q_dim],
+                                    &mut self.arena.dk[sub_s * kv_dim..sub_e * kv_dim],
+                                    &mut self.arena.dv[sub_s * kv_dim..sub_e * kv_dim],
+                                    &self.arena.q_rope[sub_s * q_dim..sub_e * q_dim],
+                                    &self.arena.k_f16[sub_s * kv_dim..sub_e * kv_dim],
+                                    &self.arena.v_f16[sub_s * kv_dim..sub_e * kv_dim],
+                                    &self.arena.d_attn_out[sub_s * q_dim..sub_e * q_dim],
+                                    c.n_head,
+                                    *n_head_kv,
+                                    hd,
+                                    seg_len,
+                                    attn_scale,
+                                    layer_win,
+                                );
+                            }
+                        },
+                    );
 
                     for t in 0..seq_len {
+                        let local_t = t - crate::dataset::doc_start_for(&self.arena.doc_offs, t);
                         rope_compute_cos_sin(
                             inv_freqs,
-                            t,
+                            local_t,
                             &mut self.arena.rope_cos,
                             &mut self.arena.rope_sin,
                         );
@@ -1662,6 +1692,92 @@ impl<'a> Lfm2Trainer<'a> {
             &mut self.arena.mv_scratch,
             &mut self.arena.lora_scratch,
         )
+    }
+
+    pub fn set_doc_offs(&mut self, offs: &[usize]) {
+        self.arena.doc_offs.clear();
+        self.arena.doc_offs.extend_from_slice(offs);
+    }
+
+    pub fn forward_loss_sum_with_accel(
+        &mut self,
+        mut accel: Option<&mut (dyn LinearAccel + '_)>,
+        pool: &ThreadPool,
+        loras: Option<&LoraSet>,
+        tokens: &[u32],
+        loss_mask: &[u8],
+    ) -> (f64, usize) {
+        assert_eq!(tokens.len(), loss_mask.len());
+        let seq_len = (tokens.len() - 1).min(self.arena.max_seq);
+        let input_toks = &tokens[..seq_len];
+        self.arena.ce_pos.clear();
+        for t in 0..seq_len {
+            if loss_mask[t + 1] != 0 {
+                self.arena.ce_pos.push((t, tokens[t + 1]));
+            }
+        }
+        let n_valid = self.arena.ce_pos.len();
+        if n_valid == 0 {
+            return (0.0, 0);
+        }
+        if let Some(ls) = loras {
+            self.bound_lora = BoundLora::from_lora_set(ls);
+            self.arena
+                .lora_scratch
+                .ensure_rank(self.bound_lora.max_rank);
+        } else {
+            self.bound_lora = BoundLora::default();
+        }
+        let kt = active_kernels();
+        let c = &self.model.cfg;
+        let d = c.n_embd;
+        let slot_emb = self.bound_lora.slot_for(self.model.token_embd.name);
+        for (t, &tok) in input_toks.iter().enumerate() {
+            let dst = &mut self.arena.x_cur[t * d..(t + 1) * d];
+            decode_embedding_row(
+                self.model.token_embd.dtype,
+                self.model.token_embd.bytes,
+                d,
+                tok as usize,
+                dst,
+            );
+            self.bound_lora
+                .apply_embed_row(slot_emb, kt, tok as usize, dst);
+        }
+        for l in 0..c.n_layers {
+            Self::run_layer_forward(
+                self.model,
+                &self.bound_lora,
+                &mut self.arena,
+                accel.as_deref_mut(),
+                pool,
+                kt,
+                l,
+                seq_len,
+                false,
+                false,
+                self.exact_f32_kv_gradcheck,
+            );
+        }
+        let mean_nll = masked_chunked_ce_loss_f64(
+            accel,
+            pool,
+            kt,
+            &self.model.output_norm,
+            c.rms_eps,
+            &self.model.output,
+            None,
+            &self.bound_lora,
+            &self.arena.x_cur[..seq_len * d],
+            &self.arena.ce_pos,
+            d,
+            c.vocab_size,
+            &mut self.arena.ce_x_norm,
+            &mut self.arena.ce_logits,
+            &mut self.arena.mv_scratch,
+            &mut self.arena.lora_scratch,
+        );
+        (mean_nll * (n_valid as f64), n_valid)
     }
 }
 

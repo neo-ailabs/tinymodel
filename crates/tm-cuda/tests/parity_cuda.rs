@@ -3107,3 +3107,704 @@ out.write_bytes(bytes(hdr))
 
     let _ = std::fs::remove_dir_all(&out_dir);
 }
+
+#[test]
+fn parity_cuda_l1_bwd_transposed_all_dtypes_and_tiny_grad_scale() {
+    let Some(ctx) = try_ctx() else { return };
+    let kernels = CudaKernels::load(&ctx).expect("load cuda_ops.ptx");
+    let pool = ThreadPool::new(1);
+    let kt = tm_cpu::select_kernels(tm_cpu::Isa::Generic);
+
+    let rows = 96usize;
+    let cols = 256usize;
+
+    let build_synth_w = |dt: DType| -> (Vec<u8>, usize) {
+        match dt {
+            DType::Q4_0 => {
+                let nb = cols / 32;
+                let rb = nb * 18;
+                let mut out = Vec::with_capacity(rows * rb);
+                for r in 0..rows {
+                    for b in 0..nb {
+                        let d = f32_to_f16(0.03125 * (((r + b) % 4) + 1) as f32);
+                        out.extend_from_slice(&d.to_le_bytes());
+                        for j in 0..16 {
+                            let lo = ((r * 13 + b * 7 + j * 3) & 15) as u8;
+                            let hi = ((r * 5 + b * 11 + j * 7 + 1) & 15) as u8;
+                            out.push(lo | (hi << 4));
+                        }
+                    }
+                }
+                (out, rb)
+            }
+            DType::Q8_0 => {
+                let nb = cols / 32;
+                let rb = nb * 34;
+                let mut out = Vec::with_capacity(rows * rb);
+                for r in 0..rows {
+                    for b in 0..nb {
+                        let d = f32_to_f16(0.015625 * (((r + b) % 3) + 1) as f32);
+                        out.extend_from_slice(&d.to_le_bytes());
+                        for j in 0..32 {
+                            out.push((((r * 17 + b * 9 + j * 5) % 127) as i8 - 63) as u8);
+                        }
+                    }
+                }
+                (out, rb)
+            }
+            DType::Q4K => {
+                let rb = 144;
+                let mut out = vec![0u8; rows * rb];
+                for r in 0..rows {
+                    let base = r * rb;
+                    out[base..base + 2].copy_from_slice(&f32_to_f16(0.03125).to_le_bytes());
+                    out[base + 2..base + 4].copy_from_slice(&f32_to_f16(0.015625).to_le_bytes());
+                    for s in 0..12 {
+                        out[base + 4 + s] =
+                            (((r + s) % 7 + 1) | (((r + s + 2) % 7 + 1) << 4)) as u8;
+                    }
+                    for j in 0..128 {
+                        out[base + 16 + j] =
+                            (((r * 7 + j * 3) & 15) | (((r * 11 + j * 5) & 15) << 4)) as u8;
+                    }
+                }
+                (out, rb)
+            }
+            DType::Q5K => {
+                let rb = 176;
+                let mut out = vec![0u8; rows * rb];
+                for r in 0..rows {
+                    let base = r * rb;
+                    out[base..base + 2].copy_from_slice(&f32_to_f16(0.015625).to_le_bytes());
+                    out[base + 2..base + 4].copy_from_slice(&f32_to_f16(0.0078125).to_le_bytes());
+                    for s in 0..12 {
+                        out[base + 4 + s] =
+                            (((r + s) % 5 + 2) | (((r + s + 1) % 5 + 2) << 4)) as u8;
+                    }
+                    for j in 0..32 {
+                        out[base + 16 + j] = ((r * 19 + j * 7) & 0xFF) as u8;
+                    }
+                    for j in 0..128 {
+                        out[base + 48 + j] =
+                            (((r * 9 + j * 5) & 15) | (((r * 3 + j * 13) & 15) << 4)) as u8;
+                    }
+                }
+                (out, rb)
+            }
+            DType::Q6K => {
+                let rb = 210;
+                let mut out = Vec::with_capacity(rows * rb);
+                for r in 0..rows {
+                    let d = f32_to_f16(0.015625 * ((r % 3) + 1) as f32);
+                    for j in 0..128 {
+                        out.push((((r * 13 + j * 7) & 15) | (((r * 5 + j * 3) & 15) << 4)) as u8);
+                    }
+                    for j in 0..64 {
+                        out.push(((r * 23 + j * 11) & 0xFF) as u8);
+                    }
+                    for j in 0..16 {
+                        out.push((((r * 7 + j * 5) % 13) as i8 - 6) as u8);
+                    }
+                    out.extend_from_slice(&d.to_le_bytes());
+                }
+                (out, rb)
+            }
+            DType::NvFp4 => {
+                let nb = cols / 64;
+                let rb = nb * 36;
+                let mut out = vec![0u8; rows * rb];
+                for r in 0..rows {
+                    for b in 0..nb {
+                        let base = (r * nb + b) * 36;
+                        out[base..base + 4].copy_from_slice(&[0x08, 0x06, 0x0A, 0x08]);
+                        for j in 0..32 {
+                            let lo = ((r * 3 + b + j) & 7) as u8;
+                            let hi = (((r * 5 + b * 2 + j) & 7) | 8) as u8;
+                            out[base + 4 + j] = lo | (hi << 4);
+                        }
+                    }
+                }
+                (out, rb)
+            }
+            DType::BF16 => {
+                let rb = cols * 2;
+                let mut out = Vec::with_capacity(rows * rb);
+                for r in 0..rows {
+                    for c in 0..cols {
+                        let v = (((r * 17 + c * 11) % 64) as f32 - 32.0) * 0.03125;
+                        let bf = (v.to_bits() >> 16) as u16;
+                        out.extend_from_slice(&bf.to_le_bytes());
+                    }
+                }
+                (out, rb)
+            }
+            DType::F16 => {
+                let rb = cols * 2;
+                let mut out = Vec::with_capacity(rows * rb);
+                for r in 0..rows {
+                    for c in 0..cols {
+                        let v = (((r * 19 + c * 7) % 64) as f32 - 32.0) * 0.03125;
+                        out.extend_from_slice(&f32_to_f16(v).to_le_bytes());
+                    }
+                }
+                (out, rb)
+            }
+            DType::F32 => {
+                let rb = cols * 4;
+                let mut out = Vec::with_capacity(rows * rb);
+                for r in 0..rows {
+                    for c in 0..cols {
+                        let v = (((r * 23 + c * 13) % 64) as f32 - 32.0) * 0.03125;
+                        out.extend_from_slice(&v.to_le_bytes());
+                    }
+                }
+                (out, rb)
+            }
+            other => panic!("unexpected test dtype {other:?}"),
+        }
+    };
+
+    for dt in [
+        DType::Q4_0,
+        DType::Q4K,
+        DType::Q5K,
+        DType::Q6K,
+        DType::Q8_0,
+        DType::NvFp4,
+        DType::BF16,
+        DType::F16,
+        DType::F32,
+    ] {
+        let (w_bytes, rb) = build_synth_w(dt);
+        let w_mat = CudaMat {
+            buf: std::sync::Arc::new(ctx.alloc_from_bytes(&w_bytes).unwrap()),
+            offset: 0,
+            dtype: dt,
+            rows,
+            cols,
+            row_bytes: rb,
+        };
+
+        // Include odd batch sizes AND `1e-12` micro-scaled gradients to prove `row_ldexp_scale_f32`
+        // completely eliminates FP16 Tensor Core underflow (`ADR-029`).
+        for &(n_tok, grad_mag, accum) in &[
+            (1usize, 1.0f32, false),
+            (7, 1e-6, true),
+            (16, 1e-12, false),
+            (35, 1.0, true),
+            (129, 1e-10, false),
+        ] {
+            let dy: Vec<f32> = (0..n_tok * rows)
+                .map(|i| (((i * 29 + 11) % 63) as f32 - 31.0) * (0.03125 * grad_mag))
+                .collect();
+            let init_dx: Vec<f32> = (0..n_tok * cols)
+                .map(|i| (((i * 13 + 3) % 31) as f32 - 15.0) * (0.0625 * grad_mag))
+                .collect();
+
+            let mut ref_dx = init_dx.clone();
+            tm_cpu::matmul_q_transposed_f32(
+                &pool,
+                kt,
+                dt,
+                &w_bytes,
+                &dy,
+                &mut ref_dx,
+                rows,
+                cols,
+                n_tok,
+                accum,
+            );
+            let ref_norm: f64 = ref_dx
+                .iter()
+                .map(|&v| (v as f64) * (v as f64))
+                .sum::<f64>()
+                .sqrt()
+                .max(1e-30);
+
+            for &force_fp32 in &[true, false] {
+                let dy_dev = ctx.alloc_from_f32(&dy).unwrap();
+                let dx_dev = ctx.alloc_from_f32(&init_dx).unwrap();
+                let sc_dev = ctx.alloc_zeroed(n_tok * 4).unwrap();
+                let isc_dev = ctx.alloc_zeroed(n_tok * 4).unwrap();
+                kernels
+                    .launch_linear_bwd_transposed(
+                        &ctx,
+                        &w_mat,
+                        dy_dev.device_ptr(),
+                        dx_dev.device_ptr(),
+                        sc_dev.device_ptr(),
+                        isc_dev.device_ptr(),
+                        n_tok,
+                        accum,
+                        force_fp32,
+                    )
+                    .unwrap();
+                let mut got = vec![0.0f32; n_tok * cols];
+                dx_dev.copy_to_f32(&mut got).unwrap();
+
+                let diff_norm: f64 = got
+                    .iter()
+                    .zip(ref_dx.iter())
+                    .map(|(&a, &b)| {
+                        let d = (a as f64) - (b as f64);
+                        d * d
+                    })
+                    .sum::<f64>()
+                    .sqrt();
+                let rel_l2 = diff_norm / ref_norm;
+                let tol = if force_fp32 || n_tok < 16 { 1e-5 } else { 2e-3 };
+                assert!(
+                    rel_l2 < tol,
+                    "bwd_transposed parity failed for {dt:?} n_tok={n_tok} mag={grad_mag:e} accum={accum} fp32={force_fp32}: rel_l2={rel_l2:.3e} >= {tol:.1e}"
+                );
+            }
+        }
+    }
+}
+
+struct TestCudaLinearAccel {
+    inner: tm_cuda::CudaGpuAccel,
+}
+
+impl tm_train::LinearAccel for TestCudaLinearAccel {
+    fn backend_name(&self) -> &str {
+        "cuda"
+    }
+
+    fn device_name(&self) -> &str {
+        self.inner.device_name()
+    }
+
+    fn matmul_fwd(
+        &mut self,
+        name: &str,
+        _dtype: DType,
+        _w_bytes: &[u8],
+        x: &[f32],
+        out: &mut [f32],
+        rows: usize,
+        cols: usize,
+        n_tok: usize,
+    ) -> Result<bool, String> {
+        Ok(self.inner.matmul_fwd(name, rows, cols, x, out, n_tok))
+    }
+
+    fn matmul_bwd_transposed(
+        &mut self,
+        name: &str,
+        _dtype: DType,
+        _w_bytes: &[u8],
+        dy: &[f32],
+        dx: &mut [f32],
+        rows: usize,
+        cols: usize,
+        n_tok: usize,
+        accum: bool,
+    ) -> Result<bool, String> {
+        Ok(self
+            .inner
+            .matmul_bwd_transposed(name, rows, cols, dy, dx, n_tok, accum))
+    }
+}
+
+fn write_synth_bf16_qwen3_gguf(path: &std::path::Path) {
+    use tm_gguf::{MetadataValue, NewGgufTensor, write_gguf_file};
+    let mut rng = tm_train::SplitMix64::new(0xC0DA_2026);
+    let d = 64usize;
+    let ff = 128usize;
+    let n_layers = 2usize;
+    let n_head = 2usize;
+    let n_head_kv = 1usize;
+    let hd = 32usize;
+    let vocab = 128usize;
+    let enc = |rng: &mut tm_train::SplitMix64, cols: usize, rows: usize| -> Vec<u8> {
+        let mut out = Vec::with_capacity(rows * cols * 2);
+        for _ in 0..(rows * cols) {
+            let v = rng.uniform_sym(0.25);
+            let bf = ((v.to_bits().wrapping_add(0x8000)) >> 16) as u16;
+            out.extend_from_slice(&bf.to_le_bytes());
+        }
+        out
+    };
+    let norm = |rng: &mut tm_train::SplitMix64, len: usize| -> Vec<u8> {
+        let mut out = Vec::with_capacity(len * 4);
+        for _ in 0..len {
+            let v = 1.0f32 + rng.uniform_sym(0.1);
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out
+    };
+    let meta = vec![
+        (
+            "general.architecture".into(),
+            MetadataValue::String("qwen3".into()),
+        ),
+        (
+            "qwen3.block_count".into(),
+            MetadataValue::U32(n_layers as u32),
+        ),
+        (
+            "qwen3.embedding_length".into(),
+            MetadataValue::U32(d as u32),
+        ),
+        (
+            "qwen3.feed_forward_length".into(),
+            MetadataValue::U32(ff as u32),
+        ),
+        (
+            "qwen3.attention.head_count".into(),
+            MetadataValue::U32(n_head as u32),
+        ),
+        (
+            "qwen3.attention.head_count_kv".into(),
+            MetadataValue::U32(n_head_kv as u32),
+        ),
+        (
+            "qwen3.attention.key_length".into(),
+            MetadataValue::U32(hd as u32),
+        ),
+        ("qwen3.vocab_size".into(), MetadataValue::U32(vocab as u32)),
+        ("qwen3.context_length".into(), MetadataValue::U32(256)),
+        (
+            "qwen3.attention.layer_norm_rms_epsilon".into(),
+            MetadataValue::F32(1e-5),
+        ),
+        ("qwen3.rope.freq_base".into(), MetadataValue::F32(10000.0)),
+    ];
+    struct T {
+        name: String,
+        dims: Vec<usize>,
+        dt: DType,
+        bytes: Vec<u8>,
+    }
+    let mut ts = vec![
+        T {
+            name: "token_embd.weight".into(),
+            dims: vec![d, vocab],
+            dt: DType::BF16,
+            bytes: enc(&mut rng, d, vocab),
+        },
+        T {
+            name: "output_norm.weight".into(),
+            dims: vec![d],
+            dt: DType::F32,
+            bytes: norm(&mut rng, d),
+        },
+        T {
+            name: "output.weight".into(),
+            dims: vec![d, vocab],
+            dt: DType::BF16,
+            bytes: enc(&mut rng, d, vocab),
+        },
+    ];
+    for l in 0..n_layers {
+        ts.push(T {
+            name: format!("blk.{l}.attn_norm.weight"),
+            dims: vec![d],
+            dt: DType::F32,
+            bytes: norm(&mut rng, d),
+        });
+        ts.push(T {
+            name: format!("blk.{l}.attn_q_norm.weight"),
+            dims: vec![hd],
+            dt: DType::F32,
+            bytes: norm(&mut rng, hd),
+        });
+        ts.push(T {
+            name: format!("blk.{l}.attn_k_norm.weight"),
+            dims: vec![hd],
+            dt: DType::F32,
+            bytes: norm(&mut rng, hd),
+        });
+        ts.push(T {
+            name: format!("blk.{l}.attn_q.weight"),
+            dims: vec![d, n_head * hd],
+            dt: DType::BF16,
+            bytes: enc(&mut rng, d, n_head * hd),
+        });
+        ts.push(T {
+            name: format!("blk.{l}.attn_k.weight"),
+            dims: vec![d, n_head_kv * hd],
+            dt: DType::BF16,
+            bytes: enc(&mut rng, d, n_head_kv * hd),
+        });
+        ts.push(T {
+            name: format!("blk.{l}.attn_v.weight"),
+            dims: vec![d, n_head_kv * hd],
+            dt: DType::BF16,
+            bytes: enc(&mut rng, d, n_head_kv * hd),
+        });
+        ts.push(T {
+            name: format!("blk.{l}.attn_output.weight"),
+            dims: vec![n_head * hd, d],
+            dt: DType::BF16,
+            bytes: enc(&mut rng, n_head * hd, d),
+        });
+        ts.push(T {
+            name: format!("blk.{l}.ffn_norm.weight"),
+            dims: vec![d],
+            dt: DType::F32,
+            bytes: norm(&mut rng, d),
+        });
+        ts.push(T {
+            name: format!("blk.{l}.ffn_gate.weight"),
+            dims: vec![d, ff],
+            dt: DType::BF16,
+            bytes: enc(&mut rng, d, ff),
+        });
+        ts.push(T {
+            name: format!("blk.{l}.ffn_up.weight"),
+            dims: vec![d, ff],
+            dt: DType::BF16,
+            bytes: enc(&mut rng, d, ff),
+        });
+        ts.push(T {
+            name: format!("blk.{l}.ffn_down.weight"),
+            dims: vec![ff, d],
+            dt: DType::BF16,
+            bytes: enc(&mut rng, ff, d),
+        });
+    }
+    let views: Vec<NewGgufTensor<'_>> = ts
+        .iter()
+        .map(|t| NewGgufTensor {
+            name: &t.name,
+            dims: &t.dims,
+            dtype: t.dt,
+            data: &t.bytes,
+        })
+        .collect();
+    write_gguf_file(path, &meta, &views, 32).unwrap();
+}
+
+/// Milestone `M-A` (`ADR-029` `D0`) Acceptance Gate:
+/// 1. 20-step QLoRA loss-curve parity (`< 1e-3` relative error) between `CudaGpuAccel` and
+///    exact-activation CPU QLoRA (`BF16` weights where CPU does not quantize activations to `Q8_0`),
+///    plus 20-step fast-tiled vs `force_fp32_bwd` CUDA QLoRA parity (`< 1e-4`) on real `Q4_0` GGUF;
+/// 2. Multi-step real `Q4_0` GGUF (`SmolLM2` / `Qwen3.5`) CUDA (`FP32` act) vs CPU (`Q8_0` act)
+///    loss parity (`< 3.5e-3`, reflecting CPU `Q8_0` integer activation quantization);
+/// 3. VRAM-overflow `HostStaging` fallback 1-step loss parity (`< 1e-6`).
+#[test]
+fn parity_cuda_l3_qlora_20_steps_loss_curve() {
+    let Some(ctx) = try_ctx() else { return };
+
+    // Part A: 20-step `< 1e-3` CUDA vs CPU loss-curve parity without CPU `Q8_0` activation noise
+    // (`BF16` Qwen3 model with QK-Norm, RoPE, GQA, SwiGLU, tied/untied LM head).
+    {
+        let bf16_path =
+            std::env::temp_dir().join(format!("tm_synth_qwen3_bf16_{}.gguf", std::process::id()));
+        write_synth_bf16_qwen3_gguf(&bf16_path);
+        let gguf_bf16 = std::sync::Arc::new(GgufFile::open(&bf16_path).unwrap());
+        let _ = std::fs::remove_file(&bf16_path);
+        let cpu_bf16 = tm_runtime::CpuModel::from_gguf(&gguf_bf16).unwrap();
+        let pool = ThreadPool::new(4);
+        let samples = vec![
+            tm_train::TrainSample {
+                tokens: (0..33).map(|i| ((i * 7 + 3) % 120) as u32).collect(),
+                loss_mask: std::iter::once(0u8)
+                    .chain(std::iter::repeat_n(1u8, 32))
+                    .collect(),
+                doc_offs: Vec::new(),
+            },
+            tm_train::TrainSample {
+                tokens: (0..33).map(|i| ((i * 11 + 5) % 120) as u32).collect(),
+                loss_mask: std::iter::once(0u8)
+                    .chain(std::iter::repeat_n(1u8, 32))
+                    .collect(),
+                doc_offs: Vec::new(),
+            },
+        ];
+        let ds = tm_train::TrainDataset::from_samples("cuda_bf16_20", samples).unwrap();
+        let mut cfg = tm_train::QloraConfig {
+            rank: 8,
+            alpha: 16.0,
+            targets: tm_train::LoraTargets::parse_csv("q,k,v,o,gate,up,down").unwrap(),
+            steps: 20,
+            seq_len: 32,
+            grad_accum: 1,
+            warmup_steps: 3,
+            seed: 42,
+            ..Default::default()
+        };
+        cfg.optim.lr = 1e-3;
+
+        let mut cpu_losses = Vec::with_capacity(20);
+        let _ = tm_train::run_cpu_qlora_training(&cpu_bf16, &pool, &ds, &cfg, None, |m| {
+            cpu_losses.push(m.loss);
+            Ok(())
+        })
+        .unwrap();
+
+        let cuda_acc =
+            tm_cuda::CudaGpuAccel::from_gguf_with_context(ctx.clone(), gguf_bf16.clone(), 32)
+                .unwrap()
+                .with_min_macs(0);
+        let mut wrapped = TestCudaLinearAccel { inner: cuda_acc };
+        let mut cuda_losses = Vec::with_capacity(20);
+        let _ = tm_train::run_cpu_qlora_training(
+            &cpu_bf16,
+            &pool,
+            &ds,
+            &cfg,
+            Some(&mut wrapped),
+            |m| {
+                cuda_losses.push(m.loss);
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        let mut max_rel = 0.0f64;
+        for (step, (&lc, &lg)) in cpu_losses.iter().zip(cuda_losses.iter()).enumerate() {
+            let rel = ((lc as f64) - (lg as f64)).abs() / (lc as f64).abs().max(1e-6);
+            max_rel = max_rel.max(rel);
+            assert!(
+                rel < 1e-3,
+                "BF16 step {}: CUDA vs CPU QLoRA loss rel_diff={rel:.3e} >= 1e-3 (cpu={lc:.6}, cuda={lg:.6})",
+                step + 1
+            );
+        }
+        eprintln!(
+            "[parity_cuda] 20-step BF16 QLoRA CUDA vs CPU OK: max_rel_diff={max_rel:.3e} ({:.4} -> {:.4})",
+            cuda_losses[0], cuda_losses[19]
+        );
+    }
+
+    // Part B: Real local `Q4_0` GGUF (`SmolLM2` / `Llama` / `Qwen3.5`) 20-step CUDA fast-tiled vs
+    // exact FP32 backward (`< 1e-3`), 2-step vs `Q8_0`-activation CPU (`< 3.5e-3`), and `HostStaging`.
+    let cand = [
+        "SmolLM2-360M-Instruct-Q4_0.gguf",
+        "Llama-3.2-1B-Instruct-Q4_0.gguf",
+        "Qwen3.5-0.8B-Q4_0.gguf",
+    ]
+    .iter()
+    .map(|f| repo_root().join("models").join(f))
+    .find(|p| p.exists());
+    let Some(model_path) = cand else {
+        eprintln!("[skip real-GGUF part: no local test GGUF in models/]");
+        return;
+    };
+
+    let gguf = std::sync::Arc::new(GgufFile::open(&model_path).unwrap());
+    let cpu_model = tm_runtime::CpuModel::from_gguf(&gguf).unwrap();
+    let pool = ThreadPool::new(8);
+
+    let samples = vec![
+        tm_train::TrainSample {
+            tokens: (0..33).map(|i| 100 + (i * 7) as u32).collect(),
+            loss_mask: std::iter::once(0u8)
+                .chain(std::iter::repeat_n(1u8, 32))
+                .collect(),
+            doc_offs: Vec::new(),
+        },
+        tm_train::TrainSample {
+            tokens: (0..33).map(|i| 250 + (i * 11) as u32).collect(),
+            loss_mask: std::iter::once(0u8)
+                .chain(std::iter::repeat_n(1u8, 32))
+                .collect(),
+            doc_offs: Vec::new(),
+        },
+    ];
+    let ds = tm_train::TrainDataset::from_samples("cuda_parity", samples).unwrap();
+    let mut cfg = tm_train::QloraConfig {
+        rank: 8,
+        alpha: 16.0,
+        targets: tm_train::LoraTargets::parse_csv("q,k,v,o,gate,up,down").unwrap(),
+        steps: 20,
+        seq_len: 32,
+        grad_accum: 1,
+        warmup_steps: 5,
+        seed: 42,
+        ..Default::default()
+    };
+    cfg.optim.lr = 5e-5;
+
+    let cuda_acc = tm_cuda::CudaGpuAccel::from_gguf_with_context(ctx.clone(), gguf.clone(), 32)
+        .unwrap()
+        .with_min_macs(0);
+    let mut wrapped = TestCudaLinearAccel { inner: cuda_acc };
+    let mut cuda_losses = Vec::with_capacity(20);
+    let _ =
+        tm_train::run_cpu_qlora_training(&cpu_model, &pool, &ds, &cfg, Some(&mut wrapped), |m| {
+            cuda_losses.push(m.loss);
+            Ok(())
+        })
+        .unwrap();
+
+    let ref_acc = tm_cuda::CudaGpuAccel::from_gguf_with_context(ctx.clone(), gguf.clone(), 32)
+        .unwrap()
+        .with_min_macs(0)
+        .with_force_fp32_bwd(true);
+    let mut wrapped_ref = TestCudaLinearAccel { inner: ref_acc };
+    let mut ref_losses = Vec::with_capacity(20);
+    let _ = tm_train::run_cpu_qlora_training(
+        &cpu_model,
+        &pool,
+        &ds,
+        &cfg,
+        Some(&mut wrapped_ref),
+        |m| {
+            ref_losses.push(m.loss);
+            Ok(())
+        },
+    )
+    .unwrap();
+
+    let mut max_rel_fp32 = 0.0f64;
+    for (step, (&lr_f, &lg)) in ref_losses.iter().zip(cuda_losses.iter()).enumerate() {
+        let rel = ((lr_f as f64) - (lg as f64)).abs() / (lr_f as f64).abs().max(1e-6);
+        max_rel_fp32 = max_rel_fp32.max(rel);
+        assert!(
+            rel < 1e-3,
+            "step {}: fast CUDA bwd vs exact FP32 bwd rel_diff={rel:.3e} >= 1e-3",
+            step + 1
+        );
+    }
+
+    let mut cfg_2 = cfg.clone();
+    cfg_2.steps = 2;
+    let mut cpu_2 = Vec::with_capacity(2);
+    let _ = tm_train::run_cpu_qlora_training(&cpu_model, &pool, &ds, &cfg_2, None, |m| {
+        cpu_2.push(m.loss);
+        Ok(())
+    })
+    .unwrap();
+    for (s, (&lc, &lg)) in cpu_2.iter().zip(cuda_losses.iter()).enumerate() {
+        let rel = ((lc as f64) - (lg as f64)).abs() / (lc as f64).abs().max(1e-6);
+        assert!(
+            rel < 3.5e-3,
+            "step {}: Q4_0 CUDA (FP32 act) vs CPU (Q8_0 act) rel_diff={rel:.3e} >= 3.5e-3",
+            s + 1
+        );
+    }
+    eprintln!(
+        "[parity_cuda] 20-step real Q4_0 QLoRA OK on {}: fast_vs_fp32_max_rel={max_rel_fp32:.3e} (step1={:.4} -> step20={:.4})",
+        model_path.file_name().unwrap().to_string_lossy(),
+        cuda_losses[0],
+        cuda_losses[19]
+    );
+
+    // Also verify VRAM-overflow `HostStaging` fallback produces identical 1-step loss!
+    let mut cfg_1 = cfg.clone();
+    cfg_1.steps = 1;
+    let staged_acc = tm_cuda::CudaGpuAccel::from_gguf_with_context(ctx, gguf.clone(), 32)
+        .unwrap()
+        .with_min_macs(0)
+        .with_vram_reserve_bytes(usize::MAX / 2);
+    let mut wrapped_staged = TestCudaLinearAccel { inner: staged_acc };
+    let mut staged_loss = 0.0f32;
+    let _ = tm_train::run_cpu_qlora_training(
+        &cpu_model,
+        &pool,
+        &ds,
+        &cfg_1,
+        Some(&mut wrapped_staged),
+        |m| {
+            staged_loss = m.loss;
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert!(wrapped_staged.inner.staged_mat_count() > 0);
+    assert!((staged_loss - cuda_losses[0]).abs() < 1e-6);
+}

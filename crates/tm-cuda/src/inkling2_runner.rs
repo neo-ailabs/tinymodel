@@ -75,12 +75,27 @@ struct CudaLoopLayer {
     ctrl_forget: [CudaMat; LOOP_CTRL_COUNT],
 }
 
+#[derive(Clone)]
+struct CudaLoraPair {
+    a: CudaMat,
+    b: CudaMat,
+    scale: f32,
+    rank: usize,
+    d_out: usize,
+}
+
 struct CudaInklingLayer {
     wq: CudaMat,
     wk: CudaMat,
     wv: CudaMat,
     wo: CudaMat,
     wqkv_gate: CudaMat,
+    lora_wq: Vec<CudaLoraPair>,
+    lora_wk: Vec<CudaLoraPair>,
+    lora_wv: Vec<CudaLoraPair>,
+    lora_wo: Vec<CudaLoraPair>,
+    lora_wgate: Vec<CudaLoraPair>,
+    lora_parallel: Vec<CudaLoraPair>,
     attn_sink_proj: CudaMat,
     attn_rel: CudaMat,
     attn_k_conv_proj: Option<CudaMat>,
@@ -198,8 +213,12 @@ pub struct Inkling2CudaRunner {
     output_res_query: CudaBuffer,
     output_norm: CudaBuffer,
     pub(crate) output: CudaMat,
+    output_lora: Vec<CudaLoraPair>,
     layers: Vec<CudaInklingLayer>,
     loop_layers: Vec<CudaLoopLayer>,
+    lora_h_buf: Option<CudaBuffer>,
+    lora_tmp_buf: Option<CudaBuffer>,
+    lora_ones_buf: Option<CudaBuffer>,
 
     // Per-logical-slot state (`n_layers = 48` on `Inkling-2-Mini`)
     k_caches: Vec<CudaBuffer>,
@@ -789,6 +808,12 @@ impl Inkling2CudaRunner {
                 wv,
                 wo,
                 wqkv_gate,
+                lora_wq: Vec::new(),
+                lora_wk: Vec::new(),
+                lora_wv: Vec::new(),
+                lora_wo: Vec::new(),
+                lora_wgate: Vec::new(),
+                lora_parallel: Vec::new(),
                 attn_sink_proj,
                 attn_rel,
                 attn_k_conv_proj,
@@ -1001,8 +1026,12 @@ impl Inkling2CudaRunner {
             output_res_query,
             output_norm,
             output,
+            output_lora: Vec::new(),
             layers,
             loop_layers,
+            lora_h_buf: None,
+            lora_tmp_buf: None,
+            lora_ones_buf: None,
             k_caches,
             v_caches,
             shortconv_hist,
@@ -1070,6 +1099,227 @@ impl Inkling2CudaRunner {
 
     pub fn set_dspark_tap_slot(&mut self, slot: usize) {
         self.dspark_tap_slot = slot;
+    }
+
+    /// Binds one or more LoRA + Parallel Domain Expert (`ADR-029` `D3`) adapters onto this CUDA runner.
+    pub fn bind_lora(
+        &mut self,
+        base_gguf: &GgufFile,
+        loras: &tm_lora::LoraSet,
+    ) -> Result<(), CudaError> {
+        loras.validate_against_gguf(base_gguf)?;
+        // Reset previous adapter allocations cleanly
+        self.output_lora.clear();
+        for lw in &mut self.layers {
+            lw.lora_wq.clear();
+            lw.lora_wk.clear();
+            lw.lora_wv.clear();
+            lw.lora_wo.clear();
+            lw.lora_wgate.clear();
+            lw.lora_parallel.clear();
+        }
+        self.decode_graphs = [None, None, None];
+        self.core_prefix_graphs = [None, None, None];
+        if loras.is_empty() {
+            return Ok(());
+        }
+
+        let upload_pair = |ctx: &CudaContext,
+                           p: &tm_lora::LoraWeightPair,
+                           alpha: f32,
+                           user_scale: f32|
+         -> Result<Option<CudaLoraPair>, CudaError> {
+            let scale = p.effective_scale(alpha, user_scale);
+            if scale == 0.0 || p.rank == 0 || p.is_token_embd {
+                return Ok(None);
+            }
+            let a_buf = Arc::new(ctx.alloc_from_f32(&p.a)?);
+            let b_buf = Arc::new(ctx.alloc_from_f32(&p.b)?);
+            let a = CudaMat {
+                buf: a_buf,
+                offset: 0,
+                dtype: DType::F32,
+                rows: p.rank,
+                cols: p.d_in,
+                row_bytes: p.d_in * 4,
+            };
+            let b = CudaMat {
+                buf: b_buf,
+                offset: 0,
+                dtype: DType::F32,
+                rows: p.d_out,
+                cols: p.rank,
+                row_bytes: p.rank * 4,
+            };
+            Ok(Some(CudaLoraPair {
+                a,
+                b,
+                scale,
+                rank: p.rank,
+                d_out: p.d_out,
+            }))
+        };
+
+        let mut max_rank = 1usize;
+        let mut max_d_out = self
+            .cfg
+            .n_embd
+            .max(self.cfg.max_n_head() * self.cfg.head_dim);
+        for (adapter, user_scale) in &loras.adapters {
+            if *user_scale == 0.0 {
+                continue;
+            }
+            for base_name in &adapter.pair_order {
+                let p = &adapter.pairs[base_name];
+                if let Some((_, _exp_id)) = tm_lora::parse_hot_expert_tensor(base_name) {
+                    if let Some(rest) = base_name.strip_prefix("blk.")
+                        && let Some((ip_s, _)) = rest.split_once('.')
+                        && let Ok(ip) = ip_s.parse::<usize>()
+                        && ip < self.layers.len()
+                        && self.layers[ip].gate_up_exps.is_some()
+                    {
+                        return Err(CudaError::UnsupportedArch(format!(
+                            "Hot-Expert LoRA tensor '{base_name}' requires host-offloaded MoE layer (set TM_CUDA_INKLING2_VRAM_MIB=0 or use --moe-adapter attn,parallel)"
+                        )));
+                    }
+                    continue;
+                }
+                let Some(cp) = upload_pair(&self.ctx, p, adapter.alpha, *user_scale)? else {
+                    continue;
+                };
+                max_rank = max_rank.max(cp.rank);
+                max_d_out = max_d_out.max(cp.d_out);
+                if base_name == "output.weight" {
+                    self.output_lora.push(cp);
+                    continue;
+                }
+                if let Some(rest) = base_name.strip_prefix("blk.")
+                    && let Some((ip_s, suf)) = rest.split_once('.')
+                    && let Ok(ip) = ip_s.parse::<usize>()
+                    && ip < self.layers.len()
+                {
+                    let lw = &mut self.layers[ip];
+                    match suf {
+                        "attn_q.weight" => lw.lora_wq.push(cp),
+                        "attn_k.weight" => lw.lora_wk.push(cp),
+                        "attn_v.weight" => lw.lora_wv.push(cp),
+                        "attn_output.weight" => lw.lora_wo.push(cp),
+                        "attn_gate.weight" => lw.lora_wgate.push(cp),
+                        "ffn_parallel.weight" => lw.lora_parallel.push(cp),
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        let max_tok = self.batch_cap.max(MAX_INKLING2_CUDA_SPEC_WINDOW).max(16);
+        self.lora_h_buf = Some(self.ctx.alloc_zeroed(max_tok * max_rank * 4)?);
+        self.lora_tmp_buf = Some(self.ctx.alloc_zeroed(max_tok * max_d_out * 4)?);
+        let ones = vec![1.0f32; max_tok * max_rank];
+        self.lora_ones_buf = Some(self.ctx.alloc_from_f32(&ones)?);
+        self.ctx.synchronize()
+    }
+
+    fn encode_lora_linear(
+        &self,
+        pairs: &[CudaLoraPair],
+        x_ptr: CUdeviceptr,
+        y_ptr: CUdeviceptr,
+        n_tok: usize,
+    ) -> Result<(), CudaError> {
+        if pairs.is_empty() || n_tok == 0 {
+            return Ok(());
+        }
+        let h_ptr = self
+            .lora_h_buf
+            .as_ref()
+            .expect("lora_h_buf allocated")
+            .device_ptr();
+        let tmp_ptr = self
+            .lora_tmp_buf
+            .as_ref()
+            .expect("lora_tmp_buf allocated")
+            .device_ptr();
+        for p in pairs {
+            self.kernels.launch_linear(
+                &self.ctx,
+                &p.a,
+                x_ptr,
+                self.xq_scratch.device_ptr(),
+                false,
+                h_ptr,
+                n_tok,
+                false,
+            )?;
+            self.kernels.launch_linear(
+                &self.ctx,
+                &p.b,
+                h_ptr,
+                self.xq_scratch.device_ptr(),
+                false,
+                tmp_ptr,
+                n_tok,
+                false,
+            )?;
+            self.kernels
+                .launch_add_scaled(&self.ctx, y_ptr, tmp_ptr, p.scale, n_tok * p.d_out)?;
+        }
+        Ok(())
+    }
+
+    fn encode_lora_parallel(
+        &self,
+        pairs: &[CudaLoraPair],
+        x_ptr: CUdeviceptr,
+        y_ptr: CUdeviceptr,
+        n_tok: usize,
+    ) -> Result<(), CudaError> {
+        if pairs.is_empty() || n_tok == 0 {
+            return Ok(());
+        }
+        let h_ptr = self
+            .lora_h_buf
+            .as_ref()
+            .expect("lora_h_buf allocated")
+            .device_ptr();
+        let tmp_ptr = self
+            .lora_tmp_buf
+            .as_ref()
+            .expect("lora_tmp_buf allocated")
+            .device_ptr();
+        let ones_ptr = self
+            .lora_ones_buf
+            .as_ref()
+            .expect("lora_ones_buf allocated")
+            .device_ptr();
+        for p in pairs {
+            self.kernels.launch_linear(
+                &self.ctx,
+                &p.a,
+                x_ptr,
+                self.xq_scratch.device_ptr(),
+                false,
+                h_ptr,
+                n_tok,
+                false,
+            )?;
+            // `swiglu_f32(h, 1.0)` computes `h = silu(h) * 1.0 = silu(A * x)` in-place!
+            self.kernels
+                .launch_swiglu(&self.ctx, h_ptr, ones_ptr, n_tok * p.rank)?;
+            self.kernels.launch_linear(
+                &self.ctx,
+                &p.b,
+                h_ptr,
+                self.xq_scratch.device_ptr(),
+                false,
+                tmp_ptr,
+                n_tok,
+                false,
+            )?;
+            self.kernels
+                .launch_add_scaled(&self.ctx, y_ptr, tmp_ptr, p.scale, n_tok * p.d_out)?;
+        }
+        Ok(())
     }
 
     #[inline]
@@ -1742,6 +1992,15 @@ impl Inkling2CudaRunner {
             n_tok,
             false,
         )?;
+        self.encode_lora_linear(&layer.lora_wq, q_in_ptr, self.q_buf.device_ptr(), n_tok)?;
+        self.encode_lora_linear(
+            &layer.lora_wgate,
+            q_in_ptr,
+            self.gate_buf.device_ptr(),
+            n_tok,
+        )?;
+        self.encode_lora_linear(&layer.lora_wk, k_in_ptr, self.k_buf.device_ptr(), n_tok)?;
+        self.encode_lora_linear(&layer.lora_wv, v_in_ptr, self.v_buf.device_ptr(), n_tok)?;
 
         if !swa {
             let kp = layer.attn_k_conv_proj.as_ref().expect("k_conv_proj");
@@ -1926,6 +2185,12 @@ impl Inkling2CudaRunner {
             self.wo_out_buf.device_ptr(),
             n_tok,
             false,
+        )?;
+        self.encode_lora_linear(
+            &layer.lora_wo,
+            self.attn_vec_buf.device_ptr(),
+            self.wo_out_buf.device_ptr(),
+            n_tok,
         )?;
         self.launch_shortconv(
             il,
@@ -2275,6 +2540,12 @@ impl Inkling2CudaRunner {
         let d = self.cfg.n_embd;
         let kv_dim = self.cfg.kv_dim(ip);
         let layer = &self.layers[ip];
+        self.encode_lora_parallel(
+            &layer.lora_parallel,
+            self.wo_out_buf.device_ptr(),
+            self.moe_out_buf.device_ptr(),
+            n_tok,
+        )?;
         self.launch_shortconv(
             il,
             self.moe_out_buf.device_ptr(),
@@ -2591,6 +2862,12 @@ impl Inkling2CudaRunner {
                 n_tok,
                 false,
             )?;
+            self.encode_lora_linear(
+                &self.output_lora,
+                self.cur_buf.device_ptr(),
+                self.logits_padded_buf.device_ptr(),
+                n_tok,
+            )?;
             let mut pl = self.logits_padded_buf.device_ptr();
             let mut pm: CUdeviceptr = 0;
             let mut pids = self.argmax_dev.device_ptr();
@@ -2631,6 +2908,12 @@ impl Inkling2CudaRunner {
                 self.logits_padded_buf.device_ptr(),
                 1,
                 false,
+            )?;
+            self.encode_lora_linear(
+                &self.output_lora,
+                last_x,
+                self.logits_padded_buf.device_ptr(),
+                1,
             )?;
             if cap > 0.0 {
                 let mut px = self.logits_padded_buf.device_ptr();
@@ -3241,6 +3524,12 @@ impl Inkling2CudaRunner {
                 n_tok,
                 false,
             )?;
+            self.encode_lora_linear(
+                &self.output_lora,
+                self.cur_buf.device_ptr(),
+                self.logits_padded_buf.device_ptr(),
+                n_tok,
+            )?;
             let mut pl = self.logits_padded_buf.device_ptr();
             let mut pm: CUdeviceptr = 0;
             let mut pids = self.argmax_dev.device_ptr();
@@ -3281,6 +3570,12 @@ impl Inkling2CudaRunner {
                 self.logits_padded_buf.device_ptr(),
                 1,
                 false,
+            )?;
+            self.encode_lora_linear(
+                &self.output_lora,
+                last_x,
+                self.logits_padded_buf.device_ptr(),
+                1,
             )?;
             if cap > 0.0 {
                 let mut px = self.logits_padded_buf.device_ptr();

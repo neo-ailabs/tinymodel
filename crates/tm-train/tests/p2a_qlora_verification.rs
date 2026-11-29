@@ -248,6 +248,7 @@ fn p2a_moe_finite_difference_jacobian_and_end_to_end_qlora_training() {
         samples: vec![TrainSample {
             tokens: tokens.to_vec(),
             loss_mask: mask.to_vec(),
+            doc_offs: Vec::new(),
         }],
         total_tokens: tokens.len(),
         supervised_tokens: mask.iter().filter(|&&m| m != 0).count(),

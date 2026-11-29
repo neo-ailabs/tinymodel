@@ -131,6 +131,11 @@ pub struct CudaKernels {
     pub elemwise_mul_add_f32: CUfunction,
     pub dfly_bias_sigmoid_slot_f32: CUfunction,
     pub argmax_f32: CUfunction,
+    pub row_ldexp_scale_f32: CUfunction,
+    pub wmma_gemm_bwd_transposed_f32: CUfunction,
+    pub gemm_bwd_transposed_f32: CUfunction,
+    pub gemm_fwd_reg64x64_f32: CUfunction,
+    pub gemm_bwd_transposed_reg32x64_f32: CUfunction,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -193,6 +198,12 @@ impl CudaKernels {
             elemwise_mul_add_f32: ctx.get_function("elemwise_mul_add_f32")?,
             dfly_bias_sigmoid_slot_f32: ctx.get_function("dfly_bias_sigmoid_slot_f32")?,
             argmax_f32: ctx.get_function("argmax_f32")?,
+            row_ldexp_scale_f32: ctx.get_function("row_ldexp_scale_f32")?,
+            wmma_gemm_bwd_transposed_f32: ctx.get_function("wmma_gemm_bwd_transposed_f32")?,
+            gemm_bwd_transposed_f32: ctx.get_function("gemm_bwd_transposed_f32")?,
+            gemm_fwd_reg64x64_f32: ctx.get_function("gemm_fwd_reg64x64_f32")?,
+            gemm_bwd_transposed_reg32x64_f32: ctx
+                .get_function("gemm_bwd_transposed_reg32x64_f32")?,
         })
     }
 
@@ -340,6 +351,19 @@ impl CudaKernels {
                 (&mut rb as *mut usize).cast(),
                 (&mut nt as *mut i32).cast(),
             ];
+            if !ctx.info().has_hardware_wmma() {
+                // SAFETY: Matches `gemm_fwd_reg64x64_f32` (native FP32 FMA for TU116/TU117).
+                return unsafe {
+                    ctx.launch(
+                        "gemm_fwd_reg64x64_f32",
+                        self.gemm_fwd_reg64x64_f32,
+                        ((w.rows as u32).div_ceil(64), (n_tok as u32).div_ceil(64), 1),
+                        (32, 4, 1),
+                        0,
+                        &mut args,
+                    )
+                };
+            }
             if n_tok >= 64 {
                 // SAFETY: Matches `wmma_gemm_mixed_64x64_f32`.
                 return unsafe {
@@ -1888,5 +1912,186 @@ impl CudaKernels {
             }
         }
         Ok(())
+    }
+
+    /// Dispatches transposed backward GEMM `dx[n_tok, w.cols] = (accum ? dx : 0) + dy[n_tok, w.rows] @ w`:
+    /// - For `n_tok >= 16`, `cc >= 7.0`, `w.cols % 32 == 0`, and `!force_fp32`: runs `row_ldexp_scale_f32`
+    ///   (`scales_ptr` / `inv_scales_ptr`, each `[n_tok]` floats) + `wmma_gemm_bwd_transposed_f32` on Tensor Cores;
+    /// - Otherwise: runs exact FP32 shared-memory tiled `gemm_bwd_transposed_f32`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn launch_linear_bwd_transposed(
+        &self,
+        ctx: &CudaContext,
+        w: &CudaMat,
+        dy_ptr: CUdeviceptr,
+        dx_ptr: CUdeviceptr,
+        scales_ptr: CUdeviceptr,
+        inv_scales_ptr: CUdeviceptr,
+        n_tok: usize,
+        accum: bool,
+        force_fp32: bool,
+    ) -> Result<(), CudaError> {
+        if n_tok == 0 || w.cols == 0 {
+            return Ok(());
+        }
+        if w.rows == 0 {
+            if !accum {
+                // Zero `dx[n_tok, w.cols]` when `rows == 0` and not accumulating.
+                let mut p_dx = dx_ptr;
+                let mut zero_scale = 0.0f32;
+                let mut n_elem = (n_tok * w.cols) as i32;
+                let mut args: [*mut c_void; 3] = [
+                    (&mut p_dx as *mut CUdeviceptr).cast(),
+                    (&mut zero_scale as *mut f32).cast(),
+                    (&mut n_elem as *mut i32).cast(),
+                ];
+                // SAFETY: Matches `scale_inplace_f32(float*, float, int)`.
+                unsafe {
+                    ctx.launch(
+                        "scale_inplace_f32",
+                        self.scale_inplace_f32,
+                        ((n_elem as u32).div_ceil(256), 1, 1),
+                        (256, 1, 1),
+                        0,
+                        &mut args,
+                    )?;
+                }
+            }
+            return Ok(());
+        }
+
+        let tag = dtype_cuda_tag(w.dtype)?;
+        let use_tiled_fast = !force_fp32 && n_tok >= 16 && w.cols.is_multiple_of(32);
+
+        if use_tiled_fast && !ctx.info().has_hardware_wmma() {
+            let mut p_w = w.ptr();
+            let mut p_dy = dy_ptr;
+            let mut p_dx = dx_ptr;
+            let mut c_tag = tag;
+            let mut c_rows = w.rows as i32;
+            let mut c_cols = w.cols as i32;
+            let mut c_rb = w.row_bytes;
+            let mut c_ntok = n_tok as i32;
+            let mut c_acc = i32::from(accum);
+            let mut args: [*mut c_void; 9] = [
+                (&mut p_w as *mut CUdeviceptr).cast(),
+                (&mut p_dy as *mut CUdeviceptr).cast(),
+                (&mut p_dx as *mut CUdeviceptr).cast(),
+                (&mut c_tag as *mut i32).cast(),
+                (&mut c_rows as *mut i32).cast(),
+                (&mut c_cols as *mut i32).cast(),
+                (&mut c_rb as *mut usize).cast(),
+                (&mut c_ntok as *mut i32).cast(),
+                (&mut c_acc as *mut i32).cast(),
+            ];
+            // SAFETY: Matches `gemm_bwd_transposed_reg32x64_f32`.
+            return unsafe {
+                ctx.launch(
+                    "gemm_bwd_transposed_reg32x64_f32",
+                    self.gemm_bwd_transposed_reg32x64_f32,
+                    ((w.cols as u32).div_ceil(32), (n_tok as u32).div_ceil(64), 1),
+                    (32, 4, 1),
+                    0,
+                    &mut args,
+                )
+            };
+        }
+
+        let use_wmma =
+            use_tiled_fast && ctx.info().has_fp16_wmma() && scales_ptr != 0 && inv_scales_ptr != 0;
+
+        if use_wmma {
+            let mut p_dy_s = dy_ptr;
+            let mut p_sc = scales_ptr;
+            let mut p_isc = inv_scales_ptr;
+            let mut c_rows_s = w.rows as i32;
+            let mut c_ntok_s = n_tok as i32;
+            let mut s_args: [*mut c_void; 5] = [
+                (&mut p_dy_s as *mut CUdeviceptr).cast(),
+                (&mut p_sc as *mut CUdeviceptr).cast(),
+                (&mut p_isc as *mut CUdeviceptr).cast(),
+                (&mut c_rows_s as *mut i32).cast(),
+                (&mut c_ntok_s as *mut i32).cast(),
+            ];
+            // SAFETY: Matches `row_ldexp_scale_f32(const float*, float*, float*, int, int)`.
+            unsafe {
+                ctx.launch(
+                    "row_ldexp_scale_f32",
+                    self.row_ldexp_scale_f32,
+                    (n_tok as u32, 1, 1),
+                    (256, 1, 1),
+                    0,
+                    &mut s_args,
+                )?;
+            }
+
+            let mut p_w = w.ptr();
+            let mut p_dy = dy_ptr;
+            let mut p_sc2 = scales_ptr;
+            let mut p_isc2 = inv_scales_ptr;
+            let mut p_dx = dx_ptr;
+            let mut c_tag = tag;
+            let mut c_rows = w.rows as i32;
+            let mut c_cols = w.cols as i32;
+            let mut c_rb = w.row_bytes;
+            let mut c_ntok = n_tok as i32;
+            let mut c_acc = i32::from(accum);
+            let mut args: [*mut c_void; 11] = [
+                (&mut p_w as *mut CUdeviceptr).cast(),
+                (&mut p_dy as *mut CUdeviceptr).cast(),
+                (&mut p_sc2 as *mut CUdeviceptr).cast(),
+                (&mut p_isc2 as *mut CUdeviceptr).cast(),
+                (&mut p_dx as *mut CUdeviceptr).cast(),
+                (&mut c_tag as *mut i32).cast(),
+                (&mut c_rows as *mut i32).cast(),
+                (&mut c_cols as *mut i32).cast(),
+                (&mut c_rb as *mut usize).cast(),
+                (&mut c_ntok as *mut i32).cast(),
+                (&mut c_acc as *mut i32).cast(),
+            ];
+            // SAFETY: Matches `wmma_gemm_bwd_transposed_f32`.
+            return unsafe {
+                ctx.launch(
+                    "wmma_gemm_bwd_transposed_f32",
+                    self.wmma_gemm_bwd_transposed_f32,
+                    ((w.cols as u32).div_ceil(32), (n_tok as u32).div_ceil(64), 1),
+                    (32, 4, 1),
+                    0,
+                    &mut args,
+                )
+            };
+        }
+
+        let mut p_w = w.ptr();
+        let mut p_dy = dy_ptr;
+        let mut p_dx = dx_ptr;
+        let mut c_tag = tag;
+        let mut c_rows = w.rows as i32;
+        let mut c_cols = w.cols as i32;
+        let mut c_rb = w.row_bytes;
+        let mut c_ntok = n_tok as i32;
+        let mut c_acc = i32::from(accum);
+        let mut args: [*mut c_void; 9] = [
+            (&mut p_w as *mut CUdeviceptr).cast(),
+            (&mut p_dy as *mut CUdeviceptr).cast(),
+            (&mut p_dx as *mut CUdeviceptr).cast(),
+            (&mut c_tag as *mut i32).cast(),
+            (&mut c_rows as *mut i32).cast(),
+            (&mut c_cols as *mut i32).cast(),
+            (&mut c_rb as *mut usize).cast(),
+            (&mut c_ntok as *mut i32).cast(),
+            (&mut c_acc as *mut i32).cast(),
+        ];
+        // SAFETY: Matches `gemm_bwd_transposed_f32`.
+        unsafe {
+            ctx.launch(
+                "gemm_bwd_transposed_f32",
+                self.gemm_bwd_transposed_f32,
+                ((w.cols as u32).div_ceil(32), (n_tok as u32).div_ceil(16), 1),
+                (32, 4, 1),
+                0,
+                &mut args,
+            )
+        }
     }
 }

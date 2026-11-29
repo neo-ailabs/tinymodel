@@ -18,4 +18,6 @@ tm-lora = { path = "../tm-lora" }
 tm-models = { path = "../tm-models" }
 
 [dev-dependencies]
+tm-runtime = { path = "../tm-runtime" }
 tm-tokenizer = { path = "../tm-tokenizer" }
+tm-train = { path = "../tm-train" }

@@ -829,7 +829,7 @@ impl Inkling2VkRunner {
         let headroom = if info.unified_memory {
             2048 * 1024 * 1024u64
         } else {
-            460 * 1024 * 1024u64
+            (460 * 1024 * 1024u64).max(info.device_local_bytes / 18)
         };
         let default_vram_budget = info.device_local_bytes.saturating_sub(headroom);
         let vram_budget = vram_budget_override
@@ -1838,7 +1838,7 @@ impl Inkling2VkRunner {
             && max_wg >= 128;
         let mut gemm_pipes: [Option<Arc<Pipeline>>; 6] = Default::default();
         let gemm_tile_mn = if use_cm_f16 {
-            for (dt_code, slot) in gemm_pipes.iter_mut().enumerate() {
+            for (dt_code, slot) in gemm_pipes.iter_mut().take(5).enumerate() {
                 let dt = dt_code as u32;
                 *slot = Some(ctx.pipeline(
                     "gemm_coopmat_f16",

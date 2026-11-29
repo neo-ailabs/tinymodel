@@ -71,6 +71,10 @@ pub enum LoraError {
     },
     #[error("LoRA dynamic binding is not yet supported on architecture '{0}'")]
     UnsupportedBaseArch(String),
+    #[error(
+        "LoRA adapter tensor '{0}' uses nonlinear Parallel Domain Expert / sliced MoE routing (ADR-029) and must be mounted dynamically via --lora rather than merged offline"
+    )]
+    NonlinearAdapterMergeUnsupported(String),
 }
 
 /// Decoded `(A, B)` factor pair for a single base weight tensor.
@@ -423,6 +427,25 @@ pub struct LoraSet {
     pub adapters: Vec<(LoraAdapter, f32)>,
 }
 
+/// Returns `true` when `base_name` is an `ADR-029` nonlinear Parallel Domain Expert
+/// (`blk.{l}.ffn_parallel.weight`, evaluated as `y += scale * B * silu(A * x)`).
+#[inline]
+pub fn is_parallel_expert_tensor(base_name: &str) -> bool {
+    base_name.starts_with("blk.") && base_name.ends_with(".ffn_parallel.weight")
+}
+
+/// Parses a single-expert MoE LoRA tensor name `blk.{l}.ffn_{kind}_exps.{e}.weight`
+/// into `("blk.{l}.ffn_{kind}_exps.weight", e)`.
+pub fn parse_hot_expert_tensor(base_name: &str) -> Option<(String, usize)> {
+    let body = base_name.strip_suffix(".weight")?;
+    let (prefix, exp_s) = body.rsplit_once('.')?;
+    if !prefix.ends_with("_exps") {
+        return None;
+    }
+    let exp_id = exp_s.parse::<usize>().ok()?;
+    Some((format!("{prefix}.weight"), exp_id))
+}
+
 impl LoraSet {
     pub fn new() -> Self {
         Self {
@@ -453,6 +476,60 @@ impl LoraSet {
             }
             for base_name in &adapter.pair_order {
                 let p = &adapter.pairs[base_name];
+                if is_parallel_expert_tensor(base_name) {
+                    let prefix = base_name
+                        .strip_suffix(".ffn_parallel.weight")
+                        .unwrap_or("blk.0");
+                    let norm_info = base_gguf
+                        .tensor_info(&format!("{prefix}.ffn_norm.weight"))
+                        .or_else(|| {
+                            base_gguf.tensor_info(&format!("{prefix}.post_attention_norm.weight"))
+                        });
+                    let Some(ni) = norm_info else {
+                        return Err(LoraError::UnknownBaseTensor {
+                            path: base_gguf.path().display().to_string(),
+                            base_tensor: base_name.clone(),
+                        });
+                    };
+                    let n_embd = ni.dims.first().copied().unwrap_or(0);
+                    if p.is_token_embd
+                        || ni.dims.len() != 1
+                        || p.d_in != n_embd
+                        || p.d_out != n_embd
+                    {
+                        return Err(LoraError::BaseShapeMismatch {
+                            path: base_gguf.path().display().to_string(),
+                            base_tensor: base_name.clone(),
+                            base_dims: vec![n_embd, n_embd],
+                            d_in: p.d_in,
+                            d_out: p.d_out,
+                        });
+                    }
+                    continue;
+                }
+                if let Some((three_d_name, exp_id)) = parse_hot_expert_tensor(base_name) {
+                    let Some(info) = base_gguf.tensor_info(&three_d_name) else {
+                        return Err(LoraError::UnknownBaseTensor {
+                            path: base_gguf.path().display().to_string(),
+                            base_tensor: base_name.clone(),
+                        });
+                    };
+                    if p.is_token_embd
+                        || info.dims.len() != 3
+                        || exp_id >= info.dims[2]
+                        || p.d_in != info.dims[0]
+                        || p.d_out != info.dims[1]
+                    {
+                        return Err(LoraError::BaseShapeMismatch {
+                            path: base_gguf.path().display().to_string(),
+                            base_tensor: base_name.clone(),
+                            base_dims: info.dims.clone(),
+                            d_in: p.d_in,
+                            d_out: p.d_out,
+                        });
+                    }
+                    continue;
+                }
                 let lookup_name = if base_name == "output.weight" && !has_separate_output {
                     "token_embd.weight"
                 } else {
@@ -513,6 +590,8 @@ pub struct BoundLoraEntry {
 pub struct BoundLora {
     pub chains: Vec<Vec<BoundLoraEntry>>,
     pub name_to_slot: HashMap<String, usize>,
+    pub parallel_chains: Vec<Vec<BoundLoraEntry>>,
+    pub parallel_name_to_slot: HashMap<String, usize>,
     pub max_rank: usize,
 }
 
@@ -545,6 +624,8 @@ impl BoundLora {
         }
         let mut chains: Vec<Vec<BoundLoraEntry>> = Vec::new();
         let mut name_to_slot: HashMap<String, usize> = HashMap::new();
+        let mut parallel_chains: Vec<Vec<BoundLoraEntry>> = Vec::new();
+        let mut parallel_name_to_slot: HashMap<String, usize> = HashMap::new();
         let mut max_rank = 0usize;
 
         for (adapter, user_scale) in &set.adapters {
@@ -567,12 +648,7 @@ impl BoundLora {
                         b_t[r * p.d_out + o] = val;
                     }
                 }
-                let slot = *name_to_slot.entry(base_name.clone()).or_insert_with(|| {
-                    let idx = chains.len();
-                    chains.push(Vec::new());
-                    idx
-                });
-                chains[slot].push(BoundLoraEntry {
+                let entry = BoundLoraEntry {
                     scale,
                     rank: p.rank,
                     d_in: p.d_in,
@@ -580,25 +656,109 @@ impl BoundLora {
                     is_token_embd: p.is_token_embd,
                     a: p.a.clone(),
                     b_t,
-                });
+                };
+                if is_parallel_expert_tensor(base_name) {
+                    let pslot = *parallel_name_to_slot
+                        .entry(base_name.clone())
+                        .or_insert_with(|| {
+                            let idx = parallel_chains.len();
+                            parallel_chains.push(Vec::new());
+                            idx
+                        });
+                    parallel_chains[pslot].push(entry);
+                } else {
+                    let slot = *name_to_slot.entry(base_name.clone()).or_insert_with(|| {
+                        let idx = chains.len();
+                        chains.push(Vec::new());
+                        idx
+                    });
+                    chains[slot].push(entry);
+                }
             }
         }
 
         Self {
             chains,
             name_to_slot,
+            parallel_chains,
+            parallel_name_to_slot,
             max_rank,
         }
     }
 
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.chains.is_empty()
+        self.chains.is_empty() && self.parallel_chains.is_empty()
     }
 
     #[inline]
     pub fn slot_for(&self, tensor_name: &str) -> Option<usize> {
         self.name_to_slot.get(tensor_name).copied()
+    }
+
+    #[inline]
+    pub fn parallel_slot_for(&self, tensor_name: &str) -> Option<usize> {
+        self.parallel_name_to_slot.get(tensor_name).copied()
+    }
+
+    /// Evaluates `ADR-029` nonlinear Parallel Domain Expert `y += scale * B * silu(A * x)`
+    /// across `n_tok` tokens with zero heap allocations and 0-ULP batch/thread invariance.
+    #[inline]
+    pub fn apply_parallel_expert(
+        &self,
+        slot: Option<usize>,
+        pool: &ThreadPool,
+        kt: &KernelTable,
+        x: &[f32],
+        y: &mut [f32],
+        n_tok: usize,
+    ) {
+        let Some(idx) = slot else {
+            return;
+        };
+        if n_tok == 0 {
+            return;
+        }
+        for e in &self.parallel_chains[idx] {
+            let d = e.d_in;
+            debug_assert_eq!(e.d_out, d);
+            debug_assert_eq!(x.len(), n_tok * d);
+            debug_assert_eq!(y.len(), n_tok * d);
+            if n_tok > 1 && pool.num_threads() > 1 {
+                pool.parallel_chunks_mut(y, d, |t, yt| {
+                    let xt = &x[t * d..(t + 1) * d];
+                    for ri in 0..e.rank {
+                        let ar = &e.a[ri * d..(ri + 1) * d];
+                        let mut h = 0.0f32;
+                        for (&ai, &xi) in ar.iter().zip(xt.iter()) {
+                            h = ai.mul_add(xi, h);
+                        }
+                        let z = h / (1.0 + (-h).exp());
+                        let wz = z * e.scale;
+                        if wz != 0.0 {
+                            (kt.axpy_f32)(yt, wz, &e.b_t[ri * d..(ri + 1) * d]);
+                        }
+                    }
+                });
+            } else {
+                for t in 0..n_tok {
+                    let xt = &x[t * d..(t + 1) * d];
+                    let yt = &mut y[t * d..(t + 1) * d];
+                    for ri in 0..e.rank {
+                        let ar = &e.a[ri * d..(ri + 1) * d];
+                        let mut h = 0.0f32;
+                        for (&ai, &xi) in ar.iter().zip(xt.iter()) {
+                            h = ai.mul_add(xi, h);
+                        }
+                        let z = h / (1.0 + (-h).exp());
+                        let wz = z * e.scale;
+                        if wz != 0.0 {
+                            (kt.axpy_f32)(yt, wz, &e.b_t[ri * d..(ri + 1) * d]);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Applies `token_embd.weight` LoRA delta (`out_embd += scale * B * A[:, tok]`) for 1 token.
@@ -658,7 +818,7 @@ impl BoundLora {
     pub fn apply_linear_slice(
         &self,
         slot: Option<usize>,
-        _pool: &ThreadPool,
+        pool: &ThreadPool,
         kt: &KernelTable,
         x: &[f32],
         y: &mut [f32],
@@ -672,12 +832,37 @@ impl BoundLora {
         };
         debug_assert!(n_tok <= MAX_CPU_BATCH);
         debug_assert_eq!(y.len(), n_tok * slice_rows);
+        if n_tok == 0 || slice_rows == 0 {
+            return;
+        }
         for e in &self.chains[idx] {
             if e.is_token_embd {
                 continue;
             }
             debug_assert_eq!(x.len(), n_tok * e.d_in);
             debug_assert!(row_offset + slice_rows <= e.d_out);
+            if n_tok > 1 && pool.num_threads() > 1 && e.rank <= 256 {
+                pool.parallel_chunks_mut(y, slice_rows, |t, yt| {
+                    let xt = &x[t * e.d_in..(t + 1) * e.d_in];
+                    let mut ht_local = [0.0f32; 256];
+                    let ht = &mut ht_local[..e.rank];
+                    for (r, hr_dst) in ht.iter_mut().enumerate() {
+                        let ar = &e.a[r * e.d_in..(r + 1) * e.d_in];
+                        let mut sum = 0.0f32;
+                        for (&ai, &xi) in ar.iter().zip(xt.iter()) {
+                            sum = ai.mul_add(xi, sum);
+                        }
+                        *hr_dst = sum * e.scale;
+                    }
+                    for (r, &hr) in ht.iter().enumerate() {
+                        if hr != 0.0 {
+                            let b_off = r * e.d_out + row_offset;
+                            (kt.axpy_f32)(yt, hr, &e.b_t[b_off..b_off + slice_rows]);
+                        }
+                    }
+                });
+                continue;
+            }
             let h_all = &mut scratch.hidden[..n_tok * e.rank];
             for t in 0..n_tok {
                 let xt = &x[t * e.d_in..(t + 1) * e.d_in];
@@ -790,6 +975,19 @@ pub fn merge_lora_gguf<P: AsRef<Path>>(
     opts: &LoraMergeOptions,
 ) -> Result<LoraMergeReport, LoraError> {
     loras.validate_against_gguf(base_gguf)?;
+    for (adapter, scale) in &loras.adapters {
+        if *scale == 0.0 {
+            continue;
+        }
+        for base_name in &adapter.pair_order {
+            if is_parallel_expert_tensor(base_name) || parse_hot_expert_tensor(base_name).is_some()
+            {
+                return Err(LoraError::NonlinearAdapterMergeUnsupported(
+                    base_name.clone(),
+                ));
+            }
+        }
+    }
     let bound = BoundLora::from_lora_set(loras);
     let kt = tm_cpu::active_kernels();
 

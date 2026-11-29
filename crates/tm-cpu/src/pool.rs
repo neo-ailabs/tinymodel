@@ -171,6 +171,44 @@ impl ThreadPool {
         });
     }
 
+    /// Splits `slice` into contiguous mutable sub-slices of `chunk_elems` elements (last sub-slice
+    /// may be shorter) and executes `f(chunk_idx, sub_slice)` in parallel across this pool.
+    /// Zero heap allocations; enables `#![forbid(unsafe_code)]` callers (`tm-lora`, `tm-train`)
+    /// to parallelize per-token / per-row LoRA forward & backward with **0-ULP** determinism.
+    pub fn parallel_chunks_mut<T, F>(&self, slice: &mut [T], chunk_elems: usize, f: F)
+    where
+        T: Send,
+        F: Fn(usize, &mut [T]) + Sync,
+    {
+        let len = slice.len();
+        let step = chunk_elems.max(1);
+        if len == 0 {
+            return;
+        }
+        let n_chunks = len.div_ceil(step);
+        if self.n_threads == 1 || n_chunks == 1 {
+            for (ci, sub) in slice.chunks_mut(step).enumerate() {
+                f(ci, sub);
+            }
+            return;
+        }
+        let base_ptr = slice.as_mut_ptr() as usize;
+        let grain = n_chunks.div_ceil(self.n_threads * 4).max(1);
+        self.parallel_for(n_chunks, grain, |c_start, c_end| {
+            for ci in c_start..c_end {
+                let off = ci * step;
+                let sub_len = (len - off).min(step);
+                // SAFETY: `[ci * step .. ci * step + sub_len)` ranges are pairwise disjoint across
+                // `ci in 0..n_chunks`, each `ci` is claimed by exactly one worker via atomic
+                // `fetch_add` in `parallel_for`, and `slice` outlives `parallel_for`.
+                let sub = unsafe {
+                    core::slice::from_raw_parts_mut((base_ptr as *mut T).add(off), sub_len)
+                };
+                f(ci, sub);
+            }
+        });
+    }
+
     /// Executes two independent closures `fa` and `fb` concurrently on this pool (`n_threads >= 2`),
     /// allowing safe callers (`#![forbid(unsafe_code)]`) to overlap NVMe `O_DIRECT` I/O with
     /// multi-threaded CPU SIMD compute over disjoint mutable borrows with zero heap allocations.

@@ -164,51 +164,75 @@ pub(crate) fn linear_bwd_with_accel(
     }
 
     let g = grads.grads.get_mut(w.name).expect("lora grad slot");
+    if n_tok == 0 || r == 0 || d_in == 0 || slice_rows == 0 {
+        return;
+    }
 
-    for t in 0..n_tok {
+    let a_slice = &pair.a[..r * d_in];
+    let b_t_ref: &[f32] = b_t;
+    pool.parallel_chunks_mut(h, r, |t, ht| {
         let xt = &x[t * d_in..(t + 1) * d_in];
-        let dyt = &dy[t * slice_rows..(t + 1) * slice_rows];
-        let ht = &mut h[t * r..(t + 1) * r];
-        let dht = &mut dh[t * r..(t + 1) * r];
-
-        for r_idx in 0..r {
-            let ar = &pair.a[r_idx * d_in..(r_idx + 1) * d_in];
+        for (r_idx, ht_dst) in ht.iter_mut().enumerate() {
+            let ar = &a_slice[r_idx * d_in..(r_idx + 1) * d_in];
             let mut sum_ax = 0.0f64;
             for (&ai, &xi) in ar.iter().zip(xt.iter()) {
                 sum_ax += (ai as f64) * (xi as f64);
             }
-            ht[r_idx] = sum_ax as f32;
-
-            let bt_r = &b_t[r_idx * slice_rows..(r_idx + 1) * slice_rows];
+            *ht_dst = sum_ax as f32;
+        }
+    });
+    pool.parallel_chunks_mut(dh, r, |t, dht| {
+        let dyt = &dy[t * slice_rows..(t + 1) * slice_rows];
+        for (r_idx, dht_dst) in dht.iter_mut().enumerate() {
+            let bt_r = &b_t_ref[r_idx * slice_rows..(r_idx + 1) * slice_rows];
             let mut sum_dyb = 0.0f64;
             for (&dyo, &bo) in dyt.iter().zip(bt_r.iter()) {
                 sum_dyb += (dyo as f64) * (bo as f64);
             }
-            dht[r_idx] = (sum_dyb * (scale as f64)) as f32;
+            *dht_dst = (sum_dyb * (scale as f64)) as f32;
         }
+    });
 
-        for (o, &dyo) in dyt.iter().enumerate() {
-            if dyo == 0.0 {
-                continue;
+    let h_ref: &[f32] = h;
+    let dh_ref: &[f32] = dh;
+
+    pool.parallel_chunks_mut(
+        &mut g.db[row_off * r..(row_off + slice_rows) * r],
+        r,
+        |o, db_row| {
+            for t in 0..n_tok {
+                let dyo = dy[t * slice_rows + o];
+                if dyo == 0.0 {
+                    continue;
+                }
+                let s_dyo = dyo * scale;
+                let ht = &h_ref[t * r..(t + 1) * r];
+                for (db_v, &h_v) in db_row.iter_mut().zip(ht.iter()) {
+                    *db_v = s_dyo.mul_add(h_v, *db_v);
+                }
             }
-            let s_dyo = dyo * scale;
-            let full_o = row_off + o;
-            let db_row = &mut g.db[full_o * r..(full_o + 1) * r];
-            for (db_v, &h_v) in db_row.iter_mut().zip(ht.iter()) {
-                *db_v = s_dyo.mul_add(h_v, *db_v);
+        },
+    );
+
+    pool.parallel_chunks_mut(&mut g.da[..r * d_in], d_in, |r_idx, da_row| {
+        for t in 0..n_tok {
+            let dhr = dh_ref[t * r + r_idx];
+            if dhr != 0.0 {
+                let xt = &x[t * d_in..(t + 1) * d_in];
+                (kt.axpy_f32)(da_row, dhr, xt);
             }
         }
+    });
 
-        let dxt = &mut out_dx[t * d_in..(t + 1) * d_in];
+    pool.parallel_chunks_mut(&mut out_dx[..n_tok * d_in], d_in, |t, dxt| {
+        let dht = &dh_ref[t * r..(t + 1) * r];
         for (r_idx, &dhr) in dht.iter().enumerate() {
-            if dhr == 0.0 {
-                continue;
+            if dhr != 0.0 {
+                let ar = &a_slice[r_idx * d_in..(r_idx + 1) * d_in];
+                (kt.axpy_f32)(dxt, dhr, ar);
             }
-            let ar = &pair.a[r_idx * d_in..(r_idx + 1) * d_in];
-            (kt.axpy_f32)(&mut g.da[r_idx * d_in..(r_idx + 1) * d_in], dhr, xt);
-            (kt.axpy_f32)(dxt, dhr, ar);
         }
-    }
+    });
 }
 
 /// Optional `token_embd.weight` LoRA backward (`A: [vocab, r]`, `B: [d, r]`), supporting

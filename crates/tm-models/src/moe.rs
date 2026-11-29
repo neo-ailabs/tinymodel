@@ -208,11 +208,14 @@ pub struct SparseMoeFfn<'a> {
     pub exp_probs_b: Option<Vec<f32>>,
     pub experts: PackedExperts<'a>,
     pub shared_expert: Option<SharedExpertWeights<'a>>,
+    pub parallel_name: String,
+    pub parallel_lora_slot: Option<usize>,
 }
 
 impl<'a> SparseMoeFfn<'a> {
     pub fn bind_lora(&mut self, bound: &BoundLora) {
         self.gate_inp.lora_slot = bound.slot_for(self.gate_inp.name);
+        self.parallel_lora_slot = bound.parallel_slot_for(&self.parallel_name);
         if let Some(ref mut sh) = self.shared_expert {
             sh.w_gate.lora_slot = bound.slot_for(sh.w_gate.name);
             sh.w_up.lora_slot = bound.slot_for(sh.w_up.name);
@@ -604,6 +607,8 @@ pub fn load_layer_moe_ffn<'a>(
         exp_probs_b,
         experts,
         shared_expert,
+        parallel_name: format!("{ltag}.ffn_parallel.weight"),
+        parallel_lora_slot: None,
     }))
 }
 
@@ -1015,4 +1020,14 @@ pub fn eval_sparse_moe_ffn(
             );
         }
     }
+
+    // 4. Optional `ADR-029` nonlinear Parallel Domain Expert (`blk.{l}.ffn_parallel.weight`)
+    lora.apply_parallel_expert(
+        moe.parallel_lora_slot,
+        pool,
+        kt,
+        &x_norm[..n_tok * n_embd],
+        &mut out[..n_tok * n_embd],
+        n_tok,
+    );
 }

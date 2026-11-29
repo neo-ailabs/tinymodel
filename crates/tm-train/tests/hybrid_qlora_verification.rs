@@ -1228,10 +1228,12 @@ fn t3_polymorphic_qlora_convergence_across_all_hybrid_archs() {
             TrainSample {
                 tokens: vec![1, 4, 9, 12, 5, 18, 21, 7, 14, 3],
                 loss_mask: vec![0, 0, 1, 1, 1, 1, 1, 1, 1, 1],
+                doc_offs: Vec::new(),
             },
             TrainSample {
                 tokens: vec![2, 6, 11, 15, 8, 19, 23, 10, 16, 4],
                 loss_mask: vec![0, 0, 1, 1, 1, 1, 1, 1, 1, 1],
+                doc_offs: Vec::new(),
             },
         ],
         total_tokens: 20,

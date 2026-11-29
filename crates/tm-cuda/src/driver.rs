@@ -332,6 +332,27 @@ impl CudaDeviceInfo {
     pub fn has_fp16_wmma(&self) -> bool {
         self.cc_major >= 7
     }
+
+    /// Returns `true` when the GPU has physical Tensor Core units rather than software-emulated
+    /// `wmma` on Turing TU116/TU117 (`GTX 16xx`, `T400/T500/T600/T1000/T1200`).
+    #[inline]
+    pub fn has_hardware_wmma(&self) -> bool {
+        if self.cc_major >= 8 {
+            return true;
+        }
+        if self.cc_major == 7 {
+            if self.cc_minor == 0 {
+                return true;
+            }
+            let up = self.name.to_ascii_uppercase();
+            return up.contains("RTX")
+                || up.contains("TESLA T4")
+                || up.ends_with(" T4")
+                || up == "T4"
+                || up.contains("TITAN");
+        }
+        false
+    }
 }
 
 struct CudaInner {

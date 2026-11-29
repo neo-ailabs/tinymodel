@@ -3470,7 +3470,7 @@ pub fn matmul_q_transposed_f32(
                     rows * cols_blocks,
                 )
             };
-            let chunk = dynamic_row_chunk(cols_blocks, pool.num_threads());
+            let chunk = cols_blocks.div_ceil(pool.num_threads() * 4).max(1);
             pool.parallel_for(cols_blocks, chunk, |cb0, cb1| {
                 const TILE_TOK: usize = 8;
                 let mut tile = [0.0f32; TILE_TOK * QK4_0];
@@ -3529,7 +3529,7 @@ pub fn matmul_q_transposed_f32(
                     rows * cols_blocks,
                 )
             };
-            let chunk = dynamic_row_chunk(cols_blocks, pool.num_threads());
+            let chunk = cols_blocks.div_ceil(pool.num_threads() * 4).max(1);
             pool.parallel_for(cols_blocks, chunk, |cb0, cb1| {
                 for cb in cb0..cb1 {
                     let c_off = cb * QK8_0;
@@ -3555,7 +3555,7 @@ pub fn matmul_q_transposed_f32(
             let cols_blocks = cols / QK4_0;
             let group_bytes = cols_blocks * 72;
             assert_eq!(w_bytes.len(), (rows / 4) * group_bytes);
-            let chunk = dynamic_row_chunk(cols_blocks, pool.num_threads());
+            let chunk = cols_blocks.div_ceil(pool.num_threads() * 4).max(1);
             pool.parallel_for(cols_blocks, chunk, |cb0, cb1| {
                 let mut w4 = [[0.0f32; QK4_0]; 4];
                 for cb in cb0..cb1 {
@@ -3588,7 +3588,7 @@ pub fn matmul_q_transposed_f32(
             assert_eq!(w_bytes.len(), rows * cols * 4);
             const COL_TILE: usize = 64;
             let n_tiles = cols.div_ceil(COL_TILE);
-            let chunk = dynamic_row_chunk(n_tiles, pool.num_threads());
+            let chunk = n_tiles.div_ceil(pool.num_threads() * 4).max(1);
             pool.parallel_for(n_tiles, chunk, |ct0, ct1| {
                 let mut w_buf = [0.0f32; COL_TILE];
                 for ct in ct0..ct1 {
@@ -3623,43 +3623,52 @@ pub fn matmul_q_transposed_f32(
         }
         other => {
             // General block-parallel path covering `F16`, `BF16`, `Q4_1`, `Q5_K`, `Q6_K`,
-            // `Q2_0`, `TQ2_0`, `Iq2Xxs`, `Iq3Xxs`, `Iq4Nl` (`block_elements <= 256`).
+            // `NvFp4`, `Q2_0`, `TQ2_0`, `Iq2Xxs`, `Iq3Xxs`, `Iq4Nl` (`block_elements <= 256`).
+            // Coalesce small blocks (e.g. `NvFp4` 16-elem / 9-byte blocks -> 16 blocks = 256 elems)
+            // up to `QK_K` so each tile streams full cache lines and amortizes `axpy_f32`.
             let blk_elems = if matches!(other, DType::F16 | DType::BF16) {
-                cols.min(64)
+                cols.min(QK_K)
             } else {
-                other.block_elements()
-            };
-            let blk_bytes = if matches!(other, DType::F16 | DType::BF16) {
-                blk_elems * 2
-            } else {
-                other.block_bytes()
+                let be = other.block_elements();
+                let mult = (QK_K / be).max(1).min((cols / be).max(1));
+                be * mult
             };
             let row_bytes = other.row_bytes(cols);
             assert_eq!(w_bytes.len(), rows * row_bytes);
             let n_tiles = cols.div_ceil(blk_elems);
-            let chunk = dynamic_row_chunk(n_tiles, pool.num_threads());
+            let chunk = n_tiles.div_ceil(pool.num_threads() * 4).max(1);
             pool.parallel_for(n_tiles, chunk, |ct0, ct1| {
                 let mut w_buf = [0.0f32; QK_K];
                 for ct in ct0..ct1 {
                     let c0 = ct * blk_elems;
                     let c_len = (cols - c0).min(blk_elems);
-                    let byte_c0 = if matches!(other, DType::F16 | DType::BF16) {
-                        c0 * 2
+                    let (byte_c0, byte_len) = if matches!(other, DType::F16 | DType::BF16) {
+                        (c0 * 2, c_len * 2)
                     } else {
-                        ct * blk_bytes
-                    };
-                    let byte_len = if matches!(other, DType::F16 | DType::BF16) {
-                        c_len * 2
-                    } else {
-                        blk_bytes
+                        let be = other.block_elements();
+                        let bb = other.block_bytes();
+                        ((c0 / be) * bb, (c_len / be) * bb)
                     };
                     for r in 0..rows {
+                        let mut any_nz = false;
+                        for t in 0..n_tok {
+                            if dy[t * rows + r] != 0.0 {
+                                any_nz = true;
+                                break;
+                            }
+                        }
+                        if !any_nz {
+                            continue;
+                        }
                         let src_b =
                             &w_bytes[r * row_bytes + byte_c0..r * row_bytes + byte_c0 + byte_len];
                         dequantize_row_bytes(other, src_b, &mut w_buf[..c_len]);
                         let w_slice = &w_buf[..c_len];
                         for t in 0..n_tok {
                             let scale = dy[t * rows + r];
+                            if scale == 0.0 {
+                                continue;
+                            }
                             // SAFETY: Disjoint `[c0 .. c0 + c_len)` per worker `ct`.
                             let dst = unsafe {
                                 core::slice::from_raw_parts_mut(

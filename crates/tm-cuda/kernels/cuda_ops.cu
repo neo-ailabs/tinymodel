@@ -55,6 +55,32 @@ __device__ __forceinline__ float decode_ue4m3_f32(uint8_t ue) {
     return (ue & 0x80u) ? -raw : raw;
 }
 
+// Register-only `PRMT` (`__byte_perm`) 8-nibble NVFP4 (E2M1) unpacker:
+// Decodes 4 packed FP4 bytes (`qs4`) into two signed `int8x4` `dp4a` words (`w_lo` = low nibbles,
+// `w_hi` = high nibbles) in registers with ZERO `__constant__` cache lookups or warp serialization!
+__device__ __forceinline__ void unpack_nvfp4_8_s8x4(uint32_t qs4, uint32_t& w_lo, uint32_t& w_hi) {
+    const uint32_t m_lo = qs4 & 0x07070707u;
+    const uint32_t sel_lo = (m_lo & 0x07u)
+                          | ((m_lo >> 4) & 0x0070u)
+                          | ((m_lo >> 8) & 0x0700u)
+                          | ((m_lo >> 12) & 0x7000u);
+    const uint32_t mag_lo = __byte_perm(0x03020100u, 0x0C080604u, sel_lo);
+    const uint32_t nz_lo = (mag_lo | (mag_lo >> 1) | (mag_lo >> 2) | (mag_lo >> 3)) & 0x01010101u;
+    const uint32_t s_lo = ((qs4 & 0x08080808u) >> 3) & nz_lo;
+    w_lo = (mag_lo ^ (s_lo * 0xFFu)) + s_lo;
+
+    const uint32_t hi4 = qs4 >> 4;
+    const uint32_t m_hi = hi4 & 0x07070707u;
+    const uint32_t sel_hi = (m_hi & 0x07u)
+                          | ((m_hi >> 4) & 0x0070u)
+                          | ((m_hi >> 8) & 0x0700u)
+                          | ((m_hi >> 12) & 0x7000u);
+    const uint32_t mag_hi = __byte_perm(0x03020100u, 0x0C080604u, sel_hi);
+    const uint32_t nz_hi = (mag_hi | (mag_hi >> 1) | (mag_hi >> 2) | (mag_hi >> 3)) & 0x01010101u;
+    const uint32_t s_hi = ((hi4 & 0x08080808u) >> 3) & nz_hi;
+    w_hi = (mag_hi ^ (s_hi * 0xFFu)) + s_hi;
+}
+
 struct BlockQ5_0 {
     half d;
     uint8_t qh[4];
@@ -1646,13 +1672,20 @@ static __device__ __forceinline__ void dequant_tile_64x32_to_smem_f16(
         const BlockNvFp4& blk = reinterpret_cast<const BlockNvFp4*>(w_row)[k0 >> 6];
         const int sub = ((k0 & 32) >> 4) + half_id;
         const float d = decode_ue4m3_f32(blk.d[sub]);
-        const uint8_t* qs = blk.qs + sub * 8;
+        const uint8_t* qp = blk.qs + sub * 8;
+        const bool aligned4 = (reinterpret_cast<uintptr_t>(w_row) & 3u) == 0u;
+        const uint32_t qs0 = aligned4 ? reinterpret_cast<const uint32_t*>(qp)[0] : uint32_t(load_i32_2b(qp));
+        const uint32_t qs1 = aligned4 ? reinterpret_cast<const uint32_t*>(qp)[1] : uint32_t(load_i32_2b(qp + 4));
+        uint32_t w_lo0, w_hi0, w_lo1, w_hi1;
+        unpack_nvfp4_8_s8x4(qs0, w_lo0, w_hi0);
+        unpack_nvfp4_8_s8x4(qs1, w_lo1, w_hi1);
         half* dst = dst_row + half_id * 16;
 #pragma unroll
-        for (int j = 0; j < 8; ++j) {
-            const uint8_t qb = qs[j];
-            dst[j] = __float2half(d * float(c_kvalues_fp4[qb & 0x0Fu]));
-            dst[8 + j] = __float2half(d * float(c_kvalues_fp4[qb >> 4]));
+        for (int k = 0; k < 4; ++k) {
+            dst[k]      = __float2half(d * float(int8_t((w_lo0 >> (8 * k)) & 0xFFu)));
+            dst[4 + k]  = __float2half(d * float(int8_t((w_lo1 >> (8 * k)) & 0xFFu)));
+            dst[8 + k]  = __float2half(d * float(int8_t((w_hi0 >> (8 * k)) & 0xFFu)));
+            dst[12 + k] = __float2half(d * float(int8_t((w_hi1 >> (8 * k)) & 0xFFu)));
         }
     } else if (dtype == DTYPE_Q6_K) {
         const BlockQ6K& blk = reinterpret_cast<const BlockQ6K*>(w_row)[k0 >> 8];
@@ -3307,6 +3340,7 @@ __device__ __forceinline__ float dot_moe_row_q8_1(
         }
     } else if (dtype == DTYPE_NVFP4 && xr != nullptr && (cols & 63) == 0) {
         const BlockNvFp4* wr = reinterpret_cast<const BlockNvFp4*>(w_row);
+        const bool aligned4 = (reinterpret_cast<uintptr_t>(w_row) & 3u) == 0u;
         const int n_b64 = cols >> 6;
         const int sub = lane & 3;
         const int q8_half = sub >> 1;
@@ -3314,18 +3348,12 @@ __device__ __forceinline__ float dot_moe_row_q8_1(
         for (int b64 = lane >> 2; b64 < n_b64; b64 += 8) {
             const BlockNvFp4& wb = wr[b64];
             const float d_w = decode_ue4m3_f32(wb.d[sub]);
-            const uint32_t qs0 = uint32_t(load_i32_2b(wb.qs + sub * 8));
-            const uint32_t qs1 = uint32_t(load_i32_2b(wb.qs + sub * 8 + 4));
-            uint32_t w_lo0 = 0u, w_lo1 = 0u, w_hi0 = 0u, w_hi1 = 0u;
-#pragma unroll
-            for (int k = 0; k < 4; ++k) {
-                const uint32_t b0 = (qs0 >> (8 * k)) & 0xFFu;
-                const uint32_t b1 = (qs1 >> (8 * k)) & 0xFFu;
-                w_lo0 |= uint32_t(uint8_t(c_kvalues_fp4[b0 & 0x0Fu])) << (8 * k);
-                w_lo1 |= uint32_t(uint8_t(c_kvalues_fp4[b1 & 0x0Fu])) << (8 * k);
-                w_hi0 |= uint32_t(uint8_t(c_kvalues_fp4[b0 >> 4])) << (8 * k);
-                w_hi1 |= uint32_t(uint8_t(c_kvalues_fp4[b1 >> 4])) << (8 * k);
-            }
+            const uint8_t* qp = wb.qs + sub * 8;
+            const uint32_t qs0 = aligned4 ? reinterpret_cast<const uint32_t*>(qp)[0] : uint32_t(load_i32_2b(qp));
+            const uint32_t qs1 = aligned4 ? reinterpret_cast<const uint32_t*>(qp)[1] : uint32_t(load_i32_2b(qp + 4));
+            uint32_t w_lo0, w_hi0, w_lo1, w_hi1;
+            unpack_nvfp4_8_s8x4(qs0, w_lo0, w_hi0);
+            unpack_nvfp4_8_s8x4(qs1, w_lo1, w_hi1);
             const BlockQ8_1& xb = xr[2 * b64 + q8_half];
             const int* xqs = reinterpret_cast<const int*>(xb.qs) + q8_quad;
             int sumi = dp4a_i8(int(w_lo0), xqs[0], 0);
@@ -3540,6 +3568,47 @@ __global__ void __launch_bounds__(128, 4) moe_indexed_dual_gu_act_f32(
             su = dp4a_i8(unpack_q2_0_byte_s8x4(uint8_t((ru >> 16) & 0xFFu)), x2, su);
             su = dp4a_i8(unpack_q2_0_byte_s8x4(uint8_t((ru >> 24) & 0xFFu)), x3, su);
             acc_u += __half2float(wub.d) * x_d * float(su);
+        }
+    } else if (gate_dtype == DTYPE_NVFP4 && up_dtype == DTYPE_NVFP4 && xr != nullptr && (cols & 63) == 0) {
+        const BlockNvFp4* wgr = reinterpret_cast<const BlockNvFp4*>(wg_row);
+        const BlockNvFp4* wur = reinterpret_cast<const BlockNvFp4*>(wu_row);
+        const bool aligned_g = (reinterpret_cast<uintptr_t>(wg_row) & 3u) == 0u;
+        const bool aligned_u = (reinterpret_cast<uintptr_t>(wu_row) & 3u) == 0u;
+        const int n_b64 = cols >> 6;
+        const int sub = lane & 3;
+        const int q8_half = sub >> 1;
+        const int q8_quad = (sub & 1) * 4;
+        for (int b64 = lane >> 2; b64 < n_b64; b64 += 8) {
+            const BlockQ8_1& xb = xr[2 * b64 + q8_half];
+            const float x_d = __low2float(xb.ds);
+            const int* xqs = reinterpret_cast<const int*>(xb.qs) + q8_quad;
+            const int x0 = xqs[0], x1 = xqs[1], x2 = xqs[2], x3 = xqs[3];
+
+            const BlockNvFp4& wgb = wgr[b64];
+            const uint8_t* qpg = wgb.qs + sub * 8;
+            const uint32_t qg0 = aligned_g ? reinterpret_cast<const uint32_t*>(qpg)[0] : uint32_t(load_i32_2b(qpg));
+            const uint32_t qg1 = aligned_g ? reinterpret_cast<const uint32_t*>(qpg)[1] : uint32_t(load_i32_2b(qpg + 4));
+            uint32_t g_lo0, g_hi0, g_lo1, g_hi1;
+            unpack_nvfp4_8_s8x4(qg0, g_lo0, g_hi0);
+            unpack_nvfp4_8_s8x4(qg1, g_lo1, g_hi1);
+            int sg = dp4a_i8(int(g_lo0), x0, 0);
+            sg = dp4a_i8(int(g_lo1), x1, sg);
+            sg = dp4a_i8(int(g_hi0), x2, sg);
+            sg = dp4a_i8(int(g_hi1), x3, sg);
+            acc_g += decode_ue4m3_f32(wgb.d[sub]) * x_d * float(sg);
+
+            const BlockNvFp4& wub = wur[b64];
+            const uint8_t* qpu = wub.qs + sub * 8;
+            const uint32_t qu0 = aligned_u ? reinterpret_cast<const uint32_t*>(qpu)[0] : uint32_t(load_i32_2b(qpu));
+            const uint32_t qu1 = aligned_u ? reinterpret_cast<const uint32_t*>(qpu)[1] : uint32_t(load_i32_2b(qpu + 4));
+            uint32_t u_lo0, u_hi0, u_lo1, u_hi1;
+            unpack_nvfp4_8_s8x4(qu0, u_lo0, u_hi0);
+            unpack_nvfp4_8_s8x4(qu1, u_lo1, u_hi1);
+            int su = dp4a_i8(int(u_lo0), x0, 0);
+            su = dp4a_i8(int(u_lo1), x1, su);
+            su = dp4a_i8(int(u_hi0), x2, su);
+            su = dp4a_i8(int(u_hi1), x3, su);
+            acc_u += decode_ue4m3_f32(wub.d[sub]) * x_d * float(su);
         }
     } else {
         acc_g = dot_moe_row_q8_1(wg_row, xr, xt, gate_dtype, cols, lane);
@@ -7052,6 +7121,361 @@ __global__ void __launch_bounds__(128, 4) hy4_mla_vup_gate(
                 const size_t out_idx = th_idx * v_head + j0 + r;
                 const float g_val = gate[out_idx];
                 attn_out[out_idx] = sum * (1.0f / (1.0f + expf(-g_val)));
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 9. QLoRA Training Transposed Backward GEMM (`dX = (accum ? dX : 0) + dY * W`)
+// ============================================================================
+
+// Computes an exact power-of-two scale per token row (`scale_t = 2^shift`, `inv_scale_t = 2^-shift`)
+// so `max_r |dy[t, r] * inv_scale_t|` lies in `[64, 128)`, preventing FP16 underflow/overflow on
+// tiny `1e-5..1e-35` backward gradients with zero mantissa rounding from scaling (`ADR-029`).
+// Grid: (n_tok, 1, 1), Block: (256, 1, 1)
+__global__ void __launch_bounds__(256) row_ldexp_scale_f32(
+    const float* __restrict__ dy,
+    float* __restrict__ scales,
+    float* __restrict__ inv_scales,
+    int rows,
+    int n_tok
+) {
+    const int t = int(blockIdx.x);
+    const int tid = int(threadIdx.x);
+    if (t >= n_tok) return;
+
+    const float* row = dy + size_t(t) * rows;
+    float amax = 0.0f;
+    for (int r = tid; r < rows; r += 256) {
+        amax = fmaxf(amax, fabsf(row[r]));
+    }
+    amax = warp_reduce_max(amax);
+
+    __shared__ float s_wmax[8];
+    if ((tid & 31) == 0) s_wmax[tid >> 5] = amax;
+    __syncthreads();
+
+    if (tid < 32) {
+        const float v = (tid < 8) ? s_wmax[tid] : 0.0f;
+        const float tot = warp_reduce_max(v);
+        if (tid == 0) {
+            if (!(tot > 0.0f) || !isfinite(tot)) {
+                scales[t] = 0.0f;
+                inv_scales[t] = 0.0f;
+            } else {
+                int exp_val = 0;
+                frexpf(tot, &exp_val);
+                const int shift = max(-120, min(120, exp_val - 7));
+                scales[t] = ldexpf(1.0f, shift);
+                inv_scales[t] = ldexpf(1.0f, -shift);
+            }
+        }
+    }
+}
+
+// Tensor Core `16x16x16` WMMA transposed quantized GEMM (`dX[n_tok, cols] = (accum ? dX : 0) + dY[n_tok, rows] * W[rows, cols]`).
+// Reuses `dequant_tile_64x32_to_smem_f16` across all 15 quantized/float dtypes and loads `smem_w` in `wmma::col_major`
+// for zero-transpose, bank-conflict-free `W^T` fragments (`ADR-029`). Requires `cols % 32 == 0`.
+// Grid: (ceil(cols / 32), ceil(n_tok / 64), 1), Block: (32, 4, 1)
+__global__ void __launch_bounds__(128) wmma_gemm_bwd_transposed_f32(
+    const uint8_t* __restrict__ w_bytes,
+    const float* __restrict__ dy,
+    const float* __restrict__ scales,
+    const float* __restrict__ inv_scales,
+    float* __restrict__ dx,
+    int dtype,
+    int rows,
+    int cols,
+    size_t row_bytes,
+    int n_tok,
+    int accum
+) {
+    constexpr int DY_STRIDE = 72;
+    const int warp_id = int(threadIdx.y);
+    const int lane = int(threadIdx.x);
+    const int tid = warp_id * 32 + lane;
+    const int col_base = int(blockIdx.x) * 32;
+    const int tok_base = int(blockIdx.y) * 64;
+
+    __shared__ __align__(16) half smem_w[64 * WMMA_SMEM_STRIDE];
+    __shared__ __align__(16) half smem_dy[64 * DY_STRIDE];
+    __shared__ __align__(16) float smem_c[4 * 16 * 16];
+    __shared__ float s_scales[64];
+    __shared__ float s_inv_scales[64];
+
+    if (tid < 64) {
+        const int t = tok_base + tid;
+        s_scales[tid] = (t < n_tok) ? scales[t] : 0.0f;
+        s_inv_scales[tid] = (t < n_tok) ? inv_scales[t] : 0.0f;
+    }
+    __syncthreads();
+
+    wmma::fragment<wmma::accumulator, 16, 16, 16, float> acc0, acc1;
+    wmma::fill_fragment(acc0, 0.0f);
+    wmma::fill_fragment(acc1, 0.0f);
+
+    for (int r0 = 0; r0 < rows; r0 += 64) {
+        dequant_tile_64x32_to_smem_f16(smem_w, WMMA_SMEM_STRIDE, w_bytes, dtype, r0, rows, col_base, row_bytes, tid);
+
+#pragma unroll
+        for (int idx = tid; idx < 64 * 64; idx += 128) {
+            const int t_local = idx >> 6;
+            const int r_local = idx & 63;
+            const int t = tok_base + t_local;
+            const int r = r0 + r_local;
+            const float v = (t < n_tok && r < rows) ? (dy[size_t(t) * rows + r] * s_inv_scales[t_local]) : 0.0f;
+            smem_dy[t_local * DY_STRIDE + r_local] = __float2half(v);
+        }
+        __syncthreads();
+
+#pragma unroll
+        for (int rk = 0; rk < 64; rk += 16) {
+            if (r0 + rk < rows) {
+                wmma::fragment<wmma::matrix_a, 16, 16, 16, half, wmma::col_major> a0, a1;
+                wmma::fragment<wmma::matrix_b, 16, 16, 16, half, wmma::col_major> b;
+                wmma::load_matrix_sync(a0, smem_w + rk * WMMA_SMEM_STRIDE + 0, WMMA_SMEM_STRIDE);
+                wmma::load_matrix_sync(a1, smem_w + rk * WMMA_SMEM_STRIDE + 16, WMMA_SMEM_STRIDE);
+                wmma::load_matrix_sync(b, smem_dy + (warp_id * 16) * DY_STRIDE + rk, DY_STRIDE);
+                wmma::mma_sync(acc0, a0, b, acc0);
+                wmma::mma_sync(acc1, a1, b, acc1);
+            }
+        }
+        __syncthreads();
+    }
+
+    float* warp_smem = smem_c + warp_id * 256;
+    const wmma::fragment<wmma::accumulator, 16, 16, 16, float>* accs[2] = {&acc0, &acc1};
+#pragma unroll
+    for (int c_sub = 0; c_sub < 2; ++c_sub) {
+        wmma::store_matrix_sync(warp_smem, *accs[c_sub], 16, wmma::mem_col_major);
+        __syncwarp();
+        for (int idx = lane; idx < 256; idx += 32) {
+            const int n = idx >> 4;
+            const int m = idx & 15;
+            const int t_local = warp_id * 16 + n;
+            const int t = tok_base + t_local;
+            const int c = col_base + c_sub * 16 + m;
+            if (t < n_tok && c < cols) {
+                const float val = warp_smem[idx] * s_scales[t_local];
+                const size_t dst_idx = size_t(t) * cols + c;
+                dx[dst_idx] = (accum != 0) ? (dx[dst_idx] + val) : val;
+            }
+        }
+        __syncwarp();
+    }
+}
+
+// Exact FP32 shared-memory tiled transposed quantized GEMM (`dX[n_tok, cols] = (accum ? dX : 0) + dY[n_tok, rows] * W[rows, cols]`)
+// for small token batches (`n_tok < 16`), arbitrary `cols`, or non-WMMA GPUs (`ADR-029`).
+// Grid: (ceil(cols / 32), ceil(n_tok / 16), 1), Block: (32, 4, 1)
+__global__ void __launch_bounds__(128) gemm_bwd_transposed_f32(
+    const uint8_t* __restrict__ w_bytes,
+    const float* __restrict__ dy,
+    float* __restrict__ dx,
+    int dtype,
+    int rows,
+    int cols,
+    size_t row_bytes,
+    int n_tok,
+    int accum
+) {
+    const int lane = int(threadIdx.x);
+    const int warp_id = int(threadIdx.y);
+    const int col_base = int(blockIdx.x) * 32;
+    const int tok_base = int(blockIdx.y) * 16;
+
+    __shared__ float smem_w[32][33];
+    __shared__ float smem_dy[16][33];
+
+    float acc0 = 0.0f, acc1 = 0.0f, acc2 = 0.0f, acc3 = 0.0f;
+
+    for (int r0 = 0; r0 < rows; r0 += 32) {
+#pragma unroll
+        for (int rr = warp_id; rr < 32; rr += 4) {
+            const int r = r0 + rr;
+            const int c = col_base + lane;
+            float wv = 0.0f;
+            if (r < rows && c < cols) {
+                wv = dequant_elem(dtype, w_bytes + size_t(r) * row_bytes, c);
+            }
+            smem_w[rr][lane] = wv;
+        }
+#pragma unroll
+        for (int tt = warp_id; tt < 16; tt += 4) {
+            const int t = tok_base + tt;
+            const int r = r0 + lane;
+            smem_dy[tt][lane] = (t < n_tok && r < rows) ? dy[size_t(t) * rows + r] : 0.0f;
+        }
+        __syncthreads();
+
+        const int t0 = warp_id * 4;
+#pragma unroll
+        for (int rr = 0; rr < 32; ++rr) {
+            const float wv = smem_w[rr][lane];
+            acc0 = fmaf(smem_dy[t0 + 0][rr], wv, acc0);
+            acc1 = fmaf(smem_dy[t0 + 1][rr], wv, acc1);
+            acc2 = fmaf(smem_dy[t0 + 2][rr], wv, acc2);
+            acc3 = fmaf(smem_dy[t0 + 3][rr], wv, acc3);
+        }
+        __syncthreads();
+    }
+
+    const int c = col_base + lane;
+    if (c < cols) {
+        const float accs[4] = {acc0, acc1, acc2, acc3};
+#pragma unroll
+        for (int u = 0; u < 4; ++u) {
+            const int t = tok_base + warp_id * 4 + u;
+            if (t < n_tok) {
+                const size_t dst_idx = size_t(t) * cols + c;
+                dx[dst_idx] = (accum != 0) ? (dx[dst_idx] + accs[u]) : accs[u];
+            }
+        }
+    }
+}
+
+// Register-tiled FP32 FMA forward GEMM (`out[n_tok, rows] = x[n_tok, cols] * W[rows, cols]^T`)
+// for Turing TU116/TU117 GPUs (`T1000`, `GTX 16xx`) that lack physical Tensor Cores (`3x-4x` faster than emulated `wmma`).
+// Reuses `dequant_tile_64x32_to_smem_f16`; requires `cols % 32 == 0`.
+// Grid: (ceil(rows / 64), ceil(n_tok / 64), 1), Block: (32, 4, 1)
+__global__ void __launch_bounds__(128) gemm_fwd_reg64x64_f32(
+    const uint8_t* __restrict__ w_bytes,
+    const float* __restrict__ x,
+    float* __restrict__ out,
+    int dtype,
+    int rows,
+    int cols,
+    size_t row_bytes,
+    int n_tok
+) {
+    const int warp_id = int(threadIdx.y);
+    const int lane = int(threadIdx.x);
+    const int tid = warp_id * 32 + lane;
+    const int ty = tid >> 4;   // 0..7 (`8` rows per thread -> 64 rows)
+    const int tx = tid & 15;   // 0..15 (`4` tokens per thread -> 64 tokens)
+    const int row_base = int(blockIdx.x) * 64;
+    const int tok_base = int(blockIdx.y) * 64;
+
+    __shared__ __align__(16) half smem_w[64 * WMMA_SMEM_STRIDE];
+    __shared__ float smem_x[32][65];
+
+    float acc[8][4];
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+#pragma unroll
+        for (int u = 0; u < 4; ++u) acc[i][u] = 0.0f;
+    }
+
+    for (int k0 = 0; k0 < cols; k0 += 32) {
+        dequant_tile_64x32_to_smem_f16(smem_w, WMMA_SMEM_STRIDE, w_bytes, dtype, row_base, rows, k0, row_bytes, tid);
+
+#pragma unroll
+        for (int idx = tid; idx < 64 * 32; idx += 128) {
+            const int t_local = idx >> 5;
+            const int c_local = idx & 31;
+            const int t = tok_base + t_local;
+            smem_x[c_local][t_local] = (t < n_tok) ? x[size_t(t) * cols + k0 + c_local] : 0.0f;
+        }
+        __syncthreads();
+
+#pragma unroll
+        for (int kk = 0; kk < 32; ++kk) {
+            float wr[8];
+#pragma unroll
+            for (int i = 0; i < 8; ++i) {
+                wr[i] = __half2float(smem_w[(ty * 8 + i) * WMMA_SMEM_STRIDE + kk]);
+            }
+            const float x0 = smem_x[kk][tx + 0];
+            const float x1 = smem_x[kk][tx + 16];
+            const float x2 = smem_x[kk][tx + 32];
+            const float x3 = smem_x[kk][tx + 48];
+#pragma unroll
+            for (int i = 0; i < 8; ++i) {
+                acc[i][0] = fmaf(wr[i], x0, acc[i][0]);
+                acc[i][1] = fmaf(wr[i], x1, acc[i][1]);
+                acc[i][2] = fmaf(wr[i], x2, acc[i][2]);
+                acc[i][3] = fmaf(wr[i], x3, acc[i][3]);
+            }
+        }
+        __syncthreads();
+    }
+
+#pragma unroll
+    for (int u = 0; u < 4; ++u) {
+        const int t = tok_base + tx + u * 16;
+        if (t < n_tok) {
+#pragma unroll
+            for (int i = 0; i < 8; ++i) {
+                const int r = row_base + ty * 8 + i;
+                if (r < rows) {
+                    out[size_t(t) * rows + r] = acc[i][u];
+                }
+            }
+        }
+    }
+}
+
+// Register-tiled FP32 FMA transposed backward GEMM (`dX[n_tok, cols] = (accum ? dX : 0) + dY[n_tok, rows] * W[rows, cols]`)
+// for Turing TU116/TU117 GPUs (`T1000`, `GTX 16xx`) without physical Tensor Cores.
+// Reuses `dequant_tile_64x32_to_smem_f16`; requires `cols % 32 == 0`.
+// Grid: (ceil(cols / 32), ceil(n_tok / 64), 1), Block: (32, 4, 1)
+__global__ void __launch_bounds__(128) gemm_bwd_transposed_reg32x64_f32(
+    const uint8_t* __restrict__ w_bytes,
+    const float* __restrict__ dy,
+    float* __restrict__ dx,
+    int dtype,
+    int rows,
+    int cols,
+    size_t row_bytes,
+    int n_tok,
+    int accum
+) {
+    const int warp_id = int(threadIdx.y);
+    const int lane = int(threadIdx.x);
+    const int tid = warp_id * 32 + lane;
+    const int col_base = int(blockIdx.x) * 32;
+    const int tok_base = int(blockIdx.y) * 64;
+
+    __shared__ __align__(16) half smem_w[64 * WMMA_SMEM_STRIDE];
+    __shared__ float smem_dy[64][65];
+
+    float acc[16];
+#pragma unroll
+    for (int u = 0; u < 16; ++u) acc[u] = 0.0f;
+
+    for (int r0 = 0; r0 < rows; r0 += 64) {
+        dequant_tile_64x32_to_smem_f16(smem_w, WMMA_SMEM_STRIDE, w_bytes, dtype, r0, rows, col_base, row_bytes, tid);
+
+#pragma unroll
+        for (int idx = tid; idx < 64 * 64; idx += 128) {
+            const int t_local = idx >> 6;
+            const int r_local = idx & 63;
+            const int t = tok_base + t_local;
+            const int r = r0 + r_local;
+            smem_dy[t_local][r_local] = (t < n_tok && r < rows) ? dy[size_t(t) * rows + r] : 0.0f;
+        }
+        __syncthreads();
+
+        const int rk_lim = min(64, rows - r0);
+        for (int rk = 0; rk < rk_lim; ++rk) {
+            const float wv = __half2float(smem_w[rk * WMMA_SMEM_STRIDE + lane]);
+#pragma unroll
+            for (int u = 0; u < 16; ++u) {
+                acc[u] = fmaf(smem_dy[warp_id * 16 + u][rk], wv, acc[u]);
+            }
+        }
+        __syncthreads();
+    }
+
+    const int c = col_base + lane;
+    if (c < cols) {
+#pragma unroll
+        for (int u = 0; u < 16; ++u) {
+            const int t = tok_base + warp_id * 16 + u;
+            if (t < n_tok) {
+                const size_t dst_idx = size_t(t) * cols + c;
+                dx[dst_idx] = (accum != 0) ? (dx[dst_idx] + acc[u]) : acc[u];
             }
         }
     }

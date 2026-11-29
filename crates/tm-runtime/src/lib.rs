@@ -291,14 +291,8 @@ impl<'a> CpuModel<'a> {
     /// Validates `loras` against `base_gguf` BEFORE mutating model state (`AGENTS.md` Rule #6),
     /// then binds all matching LoRA slots across the model.
     pub fn bind_lora(&mut self, base_gguf: &GgufFile, loras: &LoraSet) -> Result<(), LoraError> {
-        match self {
-            CpuModel::Inkling2(m) => {
-                return Err(LoraError::UnsupportedBaseArch(m.cfg.arch.clone()));
-            }
-            CpuModel::Qwen4Exp(m) => {
-                return Err(LoraError::UnsupportedBaseArch(m.cfg.arch.clone()));
-            }
-            _ => {}
+        if let CpuModel::Qwen4Exp(m) = self {
+            return Err(LoraError::UnsupportedBaseArch(m.cfg.arch.clone()));
         }
         loras.validate_against_gguf(base_gguf)?;
         match self {
@@ -307,7 +301,8 @@ impl<'a> CpuModel<'a> {
             CpuModel::Gemma4(m) => m.bind_lora(loras),
             CpuModel::Lfm2(m) => m.bind_lora(loras),
             CpuModel::Mamba2(m) => m.bind_lora(loras),
-            CpuModel::Inkling2(_) | CpuModel::Qwen4Exp(_) => unreachable!(),
+            CpuModel::Inkling2(m) => m.bind_lora(loras),
+            CpuModel::Qwen4Exp(_) => unreachable!(),
         }
         Ok(())
     }
@@ -319,7 +314,8 @@ impl<'a> CpuModel<'a> {
             CpuModel::Gemma4(m) => m.lora.max_rank,
             CpuModel::Lfm2(m) => m.lora.max_rank,
             CpuModel::Mamba2(m) => m.lora.max_rank,
-            CpuModel::Inkling2(_) | CpuModel::Qwen4Exp(_) => 0,
+            CpuModel::Inkling2(m) => m.lora.max_rank,
+            CpuModel::Qwen4Exp(_) => 0,
         }
     }
 
@@ -653,7 +649,8 @@ impl CpuState {
             CpuState::Gemma4(s) => s.lora_scratch.ensure_rank(max_rank),
             CpuState::Lfm2(s) => s.lora_scratch.ensure_rank(max_rank),
             CpuState::Mamba2(s) => s.lora_scratch.ensure_rank(max_rank),
-            CpuState::Inkling2(_) | CpuState::Qwen4Exp(_) => {}
+            CpuState::Inkling2(s) => s.lora_scratch.ensure_rank(max_rank),
+            CpuState::Qwen4Exp(_) => {}
         }
     }
 
