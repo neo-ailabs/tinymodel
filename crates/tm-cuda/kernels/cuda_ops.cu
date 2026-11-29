@@ -23,6 +23,7 @@ using namespace nvcuda;
 #define DTYPE_Q4_0   2
 #define DTYPE_Q4_1   3
 #define DTYPE_Q5_0   6
+#define DTYPE_Q5_1   7
 #define DTYPE_Q8_0   8
 #define DTYPE_Q3_K   11
 #define DTYPE_Q4_K   12
@@ -86,6 +87,12 @@ struct BlockQ5_0 {
     uint8_t qh[4];
     uint8_t qs[16];
 }; // 22 bytes (32 weights, 2-byte aligned)
+
+struct BlockQ5_1 {
+    half2 dm;
+    uint8_t qh[4];
+    uint8_t qs[16];
+}; // 24 bytes (32 weights, 4-byte aligned)
 
 struct BlockIQ4NL {
     half d;
@@ -211,6 +218,39 @@ __device__ __forceinline__ void decode_q4k_scale_min(int j, const uint8_t* q, ui
     }
 }
 
+// Coalesces `BlockQ4K` / `BlockQ5K` `half2 dm` + `uint8_t scales[12]` (16 bytes total) into a single
+// 16-byte `uint4` load when 16B-aligned (`144 % 16 == 0`, `176 % 16 == 0`), avoiding 6-7 tiny byte/word
+// PCIe transactions per super-block on zero-copy `DEVICEMAP` MoE misses while staying 0-ULP bit-exact!
+__device__ __forceinline__ void load_q4k_dm_scales(
+    const void* blk_ptr,
+    float2& dm_out,
+    int chunk64,
+    uint8_t& sc0,
+    uint8_t& m0,
+    uint8_t& sc1,
+    uint8_t& m1
+) {
+    uint32_t w0, w1, w2, w3;
+    if ((reinterpret_cast<uintptr_t>(blk_ptr) & 15u) == 0u) {
+        const uint4 hdr = *reinterpret_cast<const uint4*>(blk_ptr);
+        w0 = hdr.x;
+        w1 = hdr.y;
+        w2 = hdr.z;
+        w3 = hdr.w;
+    } else {
+        const uint32_t* p32 = reinterpret_cast<const uint32_t*>(blk_ptr);
+        w0 = p32[0];
+        w1 = p32[1];
+        w2 = p32[2];
+        w3 = p32[3];
+    }
+    dm_out = __half22float2(*reinterpret_cast<const half2*>(&w0));
+    uint32_t sc_words[3] = {w1, w2, w3};
+    const uint8_t* s_bytes = reinterpret_cast<const uint8_t*>(sc_words);
+    decode_q4k_scale_min(2 * chunk64 + 0, s_bytes, sc0, m0);
+    decode_q4k_scale_min(2 * chunk64 + 1, s_bytes, sc1, m1);
+}
+
 // Unpack one byte of `BlockQ2_0` (4 x 2-bit codes in 0..3) into signed int8x4 `(c - 1)` in {-1, 0, +1, +2} with zero borrow.
 __device__ __forceinline__ int unpack_q2_0_byte_s8x4(uint8_t byte) {
     const uint32_t u = uint32_t(byte);
@@ -261,6 +301,17 @@ __device__ __forceinline__ float dequant_elem(
             const int nib = (i < 16) ? (blk.qs[j] & 0x0F) : (blk.qs[j] >> 4);
             const int hi = ((qh >> i) & 1u) << 4;
             return __half2float(blk.d) * float((nib | hi) - 16);
+        }
+        case DTYPE_Q5_1: {
+            const int b = col >> 5;
+            const int i = col & 31;
+            const BlockQ5_1& blk = reinterpret_cast<const BlockQ5_1*>(w_row)[b];
+            const float2 dm = __half22float2(blk.dm);
+            const uint32_t qh = *reinterpret_cast<const uint32_t*>(blk.qh);
+            const int j = i & 15;
+            const int nib = (i < 16) ? (blk.qs[j] & 0x0F) : (blk.qs[j] >> 4);
+            const int hi = ((qh >> i) & 1u) << 4;
+            return dm.x * float(nib | hi) + dm.y;
         }
         case DTYPE_IQ4_NL: {
             const int b = col >> 5;
@@ -434,7 +485,10 @@ __global__ void quantize_q8_1_f32(
     BlockQ8_1& dst = out[size_t(tok) * n_blocks + blk_idx];
     dst.qs[lane] = qs;
     if (lane == 0) {
-        dst.ds = __floats2half2_rn(d, sum_x);
+        dst.ds = __floats2half2_rn(
+            fminf(d, 65504.0f),
+            fminf(fmaxf(sum_x, -65504.0f), 65504.0f)
+        );
     }
 }
 
@@ -467,7 +521,10 @@ __global__ void swiglu_quantize_q8_1_f32(
     BlockQ8_1& dst = out[size_t(tok) * n_blocks + blk_idx];
     dst.qs[lane] = qs;
     if (lane == 0) {
-        dst.ds = __floats2half2_rn(d, sum_x);
+        dst.ds = __floats2half2_rn(
+            fminf(d, 65504.0f),
+            fminf(fmaxf(sum_x, -65504.0f), 65504.0f)
+        );
     }
 }
 
@@ -499,7 +556,10 @@ __global__ void swiglu_fused_quantize_q8_1_f32(
     BlockQ8_1& dst = out[size_t(row) * n_blocks + blk_idx];
     dst.qs[lane] = qs;
     if (lane == 0) {
-        dst.ds = __floats2half2_rn(d, sum_x);
+        dst.ds = __floats2half2_rn(
+            fminf(d, 65504.0f),
+            fminf(fmaxf(sum_x, -65504.0f), 65504.0f)
+        );
     }
 }
 
@@ -857,6 +917,103 @@ __global__ void __launch_bounds__(128, 1) mmvq_q5_0_q8_1(
             acc[t] += d_w * __low2float(xb.ds) * float(sumi);
         }
     }
+    for (int t = 0; t < n_tok; ++t) {
+        const float sum = warp_reduce_sum(acc[t]);
+        if (lane == 0) out[size_t(t) * rows + row] = sum;
+    }
+}
+
+__device__ __forceinline__ void unpack_q5_1_pair(int vl, int vh, int& vi0, int& vi1) {
+    vi0  = (vl >>  0) & 0x0F0F0F0F;
+    vi0 |= (vh <<  4) & 0x00000010;
+    vi0 |= (vh << 11) & 0x00001000;
+    vi0 |= (vh << 18) & 0x00100000;
+    vi0 |= (vh << 25) & 0x10000000;
+
+    vi1  = (vl >>  4) & 0x0F0F0F0F;
+    vi1 |= (vh >> 12) & 0x00000010;
+    vi1 |= (vh >>  5) & 0x00001000;
+    vi1 |= (vh <<  2) & 0x00100000;
+    vi1 |= (vh <<  9) & 0x10000000;
+}
+
+// Dual-mode `Q5_1 x Q8_1` MMVQ (`24B` 4-byte aligned `BlockQ5_1`, used by `output.weight`, `attn_output`, and `ffn_down_exps` in `UD-Q4_K_XL`!):
+__global__ void __launch_bounds__(128, 1) mmvq_q5_1_q8_1(
+    const BlockQ5_1* __restrict__ w,
+    const BlockQ8_1* __restrict__ xq,
+    float* __restrict__ out,
+    int rows,
+    int cols,
+    int n_tok
+) {
+    const int n_blocks = cols >> 5;
+    const int lane = int(threadIdx.x);
+    const int warp_id = int(threadIdx.y);
+
+    if (n_tok == 1 && cols >= 1024) {
+        const int row = int(blockIdx.x);
+        if (row >= rows) return;
+        const BlockQ5_1* w_row = w + size_t(row) * n_blocks;
+        const int tid = warp_id * 32 + lane;
+        const int iqs = 2 * (tid & 1);
+        float acc = 0.0f;
+        for (int kbx = tid >> 1; kbx < n_blocks; kbx += 64) {
+            const BlockQ5_1& wb = w_row[kbx];
+            const BlockQ8_1& xb = xq[kbx];
+            const int* wqs = reinterpret_cast<const int*>(wb.qs);
+            const int qh32 = *reinterpret_cast<const int*>(wb.qh);
+            const int* xqs = reinterpret_cast<const int*>(xb.qs);
+            int sumi = 0;
+#pragma unroll
+            for (int i = 0; i < 2; ++i) {
+                int vi0, vi1;
+                unpack_q5_1_pair(wqs[iqs + i], qh32 >> (4 * (iqs + i)), vi0, vi1);
+                sumi = dp4a_i8(vi0, xqs[iqs + i], sumi);
+                sumi = dp4a_i8(vi1, xqs[iqs + i + 4], sumi);
+            }
+            const float2 dm = __half22float2(wb.dm);
+            const float2 ds = __half22float2(xb.ds);
+            acc += dm.x * ds.x * float(sumi) + 0.5f * dm.y * ds.y;
+        }
+        __shared__ float partial[3][32];
+        if (warp_id > 0) partial[warp_id - 1][lane] = acc;
+        __syncthreads();
+        if (warp_id == 0) {
+            acc += partial[0][lane] + partial[1][lane] + partial[2][lane];
+            acc = warp_reduce_sum(acc);
+            if (lane == 0) out[row] = acc;
+        }
+        return;
+    }
+
+    const int row = int(blockIdx.x) * 4 + warp_id;
+    if (row >= rows) return;
+    const BlockQ5_1* w_row = w + size_t(row) * n_blocks;
+    const int iqs = 2 * (lane & 1);
+    float acc[MMVQ_MAX_TOK] = {0.0f};
+
+    for (int kbx = lane >> 1; kbx < n_blocks; kbx += 16) {
+        const BlockQ5_1& wb = w_row[kbx];
+        const float2 dm = __half22float2(wb.dm);
+        const int* wqs = reinterpret_cast<const int*>(wb.qs);
+        const int qh32 = *reinterpret_cast<const int*>(wb.qh);
+        int vi0_0, vi1_0, vi0_1, vi1_1;
+        unpack_q5_1_pair(wqs[iqs], qh32 >> (4 * iqs), vi0_0, vi1_0);
+        unpack_q5_1_pair(wqs[iqs + 1], qh32 >> (4 * (iqs + 1)), vi0_1, vi1_1);
+
+        for (int t = 0; t < n_tok; ++t) {
+            const BlockQ8_1& xb = xq[size_t(t) * n_blocks + kbx];
+            const float2 ds = __half22float2(xb.ds);
+            const int* xqs = reinterpret_cast<const int*>(xb.qs);
+            int sumi = 0;
+            sumi = dp4a_i8(vi0_0, xqs[iqs], sumi);
+            sumi = dp4a_i8(vi1_0, xqs[iqs + 4], sumi);
+            sumi = dp4a_i8(vi0_1, xqs[iqs + 1], sumi);
+            sumi = dp4a_i8(vi1_1, xqs[iqs + 5], sumi);
+            acc[t] += dm.x * ds.x * float(sumi) + 0.5f * dm.y * ds.y;
+        }
+    }
+
     for (int t = 0; t < n_tok; ++t) {
         const float sum = warp_reduce_sum(acc[t]);
         if (lane == 0) out[size_t(t) * rows + row] = sum;
@@ -1559,6 +1716,21 @@ static __device__ __forceinline__ void dequant_tile_64x32_to_smem_f16(
             const uint8_t byte = qs[j];
             dst_row[half_id * 8 + j] = __float2half(dm.x * float(byte & 0x0Fu) + dm.y);
             dst_row[16 + half_id * 8 + j] = __float2half(dm.x * float(byte >> 4) + dm.y);
+        }
+    } else if (dtype == DTYPE_Q5_1) {
+        const BlockQ5_1& blk = reinterpret_cast<const BlockQ5_1*>(w_row)[k0 >> 5];
+        const float2 dm = __half22float2(blk.dm);
+        const uint32_t qh = *reinterpret_cast<const uint32_t*>(blk.qh);
+        const uint8_t* qs = blk.qs + half_id * 8;
+        const int j_base = half_id * 8;
+#pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            const uint8_t byte = qs[j];
+            const int jb = j_base + j;
+            const int q0 = int(byte & 0x0Fu) | int(((qh >> jb) & 1u) << 4);
+            const int q1 = int(byte >> 4) | int(((qh >> (16 + jb)) & 1u) << 4);
+            dst_row[jb] = __float2half(dm.x * float(q0) + dm.y);
+            dst_row[16 + jb] = __float2half(dm.x * float(q1) + dm.y);
         }
     } else if (dtype == DTYPE_Q2_0) {
         const BlockQ2_0& blk = reinterpret_cast<const BlockQ2_0*>(w_row)[k0 >> 6];
@@ -3189,12 +3361,12 @@ __device__ __forceinline__ float dot_moe_row_q8_1(
         const int n_sb = cols >> 8;
         const int chunk64 = lane >> 3;
         const int q_idx = lane & 7;
+#pragma unroll 2
         for (int sb = 0; sb < n_sb; ++sb) {
             const BlockQ4K& blk = wr[sb];
-            const float2 dm = __half22float2(blk.dm);
+            float2 dm;
             uint8_t sc0, m0, sc1, m1;
-            decode_q4k_scale_min(2 * chunk64 + 0, blk.scales, sc0, m0);
-            decode_q4k_scale_min(2 * chunk64 + 1, blk.scales, sc1, m1);
+            load_q4k_dm_scales(&blk, dm, chunk64, sc0, m0, sc1, m1);
             const int packed = reinterpret_cast<const int*>(blk.qs)[chunk64 * 8 + q_idx];
             const BlockQ8_1& xb0 = xr[sb * 8 + 2 * chunk64 + 0];
             const BlockQ8_1& xb1 = xr[sb * 8 + 2 * chunk64 + 1];
@@ -3211,12 +3383,12 @@ __device__ __forceinline__ float dot_moe_row_q8_1(
         const int n_sb = cols >> 8;
         const int chunk64 = lane >> 3;
         const int q_idx = lane & 7;
+#pragma unroll 2
         for (int sb = 0; sb < n_sb; ++sb) {
             const BlockQ5K& blk = wr[sb];
-            const float2 dm = __half22float2(blk.dm);
+            float2 dm;
             uint8_t sc0, m0, sc1, m1;
-            decode_q4k_scale_min(2 * chunk64 + 0, blk.scales, sc0, m0);
-            decode_q4k_scale_min(2 * chunk64 + 1, blk.scales, sc1, m1);
+            load_q4k_dm_scales(&blk, dm, chunk64, sc0, m0, sc1, m1);
             const int packed = reinterpret_cast<const int*>(blk.qs)[chunk64 * 8 + q_idx];
             const int qh4 = reinterpret_cast<const int*>(blk.qh)[q_idx];
             const int q0 = (packed & 0x0F0F0F0F) | (((qh4 >> (2 * chunk64)) & 0x01010101) << 4);
@@ -3277,6 +3449,27 @@ __device__ __forceinline__ float dot_moe_row_q8_1(
             int sumi = dp4a_i8(int(w_lo), xqs[sub], 0);
             sumi = dp4a_i8(int(w_hi), xqs[4 + sub], sumi);
             acc += __half2float(wb.d) * __low2float(xb.ds) * float(sumi);
+        }
+    } else if (dtype == DTYPE_Q5_1 && xr != nullptr && (cols & 31) == 0) {
+        const BlockQ5_1* wr = reinterpret_cast<const BlockQ5_1*>(w_row);
+        const int iqs = 2 * (lane & 1);
+        for (int kbx = lane >> 1; kbx < n_q8; kbx += 16) {
+            const BlockQ5_1& wb = wr[kbx];
+            const BlockQ8_1& xb = xr[kbx];
+            const float2 dm = __half22float2(wb.dm);
+            const float2 ds = __half22float2(xb.ds);
+            const int* wqs = reinterpret_cast<const int*>(wb.qs);
+            const int qh32 = *reinterpret_cast<const int*>(wb.qh);
+            const int* xqs = reinterpret_cast<const int*>(xb.qs);
+            int vi0_0, vi1_0, vi0_1, vi1_1;
+            unpack_q5_1_pair(wqs[iqs], qh32 >> (4 * iqs), vi0_0, vi1_0);
+            unpack_q5_1_pair(wqs[iqs + 1], qh32 >> (4 * (iqs + 1)), vi0_1, vi1_1);
+            int sumi = 0;
+            sumi = dp4a_i8(vi0_0, xqs[iqs], sumi);
+            sumi = dp4a_i8(vi1_0, xqs[iqs + 4], sumi);
+            sumi = dp4a_i8(vi0_1, xqs[iqs + 1], sumi);
+            sumi = dp4a_i8(vi1_1, xqs[iqs + 5], sumi);
+            acc += dm.x * ds.x * float(sumi) + 0.5f * dm.y * ds.y;
         }
     } else if (dtype == DTYPE_IQ4_NL && xr != nullptr && (cols & 31) == 0) {
         const BlockIQ4NL* wr = reinterpret_cast<const BlockIQ4NL*>(w_row);
@@ -3421,10 +3614,10 @@ __global__ void __launch_bounds__(128, 4) moe_indexed_gemv_q8_1(
 
     const size_t ts_idx = size_t(tok) * slot_count + slot;
     const uint32_t exp_id = top_ids[ts_idx];
-    const int c_slot = (opt_slot_of_exp != nullptr) ? opt_slot_of_exp[exp_id] : -1;
+    const int c_slot = (opt_slot_of_exp != nullptr) ? opt_slot_of_exp[exp_id] : (-1 - int(exp_id));
     const uint8_t* exp_base = (c_slot >= 0 && opt_vram_cache != nullptr)
         ? (opt_vram_cache + size_t(c_slot) * expert_stride_bytes)
-        : (w_exps + size_t(exp_id) * expert_stride_bytes);
+        : (w_exps + size_t(-1 - c_slot) * expert_stride_bytes);
     const uint8_t* w_row = exp_base + size_t(row) * row_bytes;
     const size_t x_row_idx = (x_mode == 0) ? size_t(tok) : ts_idx;
     const int n_q8 = cols >> 5;
@@ -3481,13 +3674,13 @@ __global__ void __launch_bounds__(128, 4) moe_indexed_dual_gu_act_f32(
 
     const size_t ts_idx = size_t(tok) * slot_count + slot;
     const uint32_t exp_id = top_ids[ts_idx];
-    const int c_slot = (opt_slot_of_exp != nullptr) ? opt_slot_of_exp[exp_id] : -1;
+    const int c_slot = (opt_slot_of_exp != nullptr) ? opt_slot_of_exp[exp_id] : (-1 - int(exp_id));
     const uint8_t* wg_base = (c_slot >= 0 && opt_vram_gate_cache != nullptr)
         ? (opt_vram_gate_cache + size_t(c_slot) * gate_exp_stride)
-        : (w_gate_exps + size_t(exp_id) * gate_exp_stride);
+        : (w_gate_exps + size_t(-1 - c_slot) * gate_exp_stride);
     const uint8_t* wu_base = (c_slot >= 0 && opt_vram_up_cache != nullptr)
         ? (opt_vram_up_cache + size_t(c_slot) * up_exp_stride + up_sub_offset_bytes)
-        : (w_up_exps + size_t(exp_id) * up_exp_stride + up_sub_offset_bytes);
+        : (w_up_exps + size_t(-1 - c_slot) * up_exp_stride + up_sub_offset_bytes);
     const uint8_t* wg_row = wg_base + size_t(row) * gate_row_bytes;
     const uint8_t* wu_row = wu_base + size_t(row) * up_row_bytes;
     const int n_q8 = cols >> 5;
@@ -3609,6 +3802,86 @@ __global__ void __launch_bounds__(128, 4) moe_indexed_dual_gu_act_f32(
             su = dp4a_i8(int(u_hi0), x2, su);
             su = dp4a_i8(int(u_hi1), x3, su);
             acc_u += decode_ue4m3_f32(wub.d[sub]) * x_d * float(su);
+        }
+    } else if (gate_dtype == DTYPE_Q4_K && up_dtype == DTYPE_Q4_K && xr != nullptr && (cols & 255) == 0) {
+        const BlockQ4K* wgr = reinterpret_cast<const BlockQ4K*>(wg_row);
+        const BlockQ4K* wur = reinterpret_cast<const BlockQ4K*>(wu_row);
+        const int n_sb = cols >> 8;
+        const int chunk64 = lane >> 3;
+        const int q_idx = lane & 7;
+#pragma unroll 2
+        for (int sb = 0; sb < n_sb; ++sb) {
+            const BlockQ8_1& xb0 = xr[sb * 8 + 2 * chunk64 + 0];
+            const BlockQ8_1& xb1 = xr[sb * 8 + 2 * chunk64 + 1];
+            const int x0 = reinterpret_cast<const int*>(xb0.qs)[q_idx];
+            const int x1 = reinterpret_cast<const int*>(xb1.qs)[q_idx];
+            const float2 ds0 = __half22float2(xb0.ds);
+            const float2 ds1 = __half22float2(xb1.ds);
+
+            const BlockQ4K& gb = wgr[sb];
+            float2 dmg;
+            uint8_t gsc0, gm0, gsc1, gm1;
+            load_q4k_dm_scales(&gb, dmg, chunk64, gsc0, gm0, gsc1, gm1);
+            const int gp = reinterpret_cast<const int*>(gb.qs)[chunk64 * 8 + q_idx];
+            const int gd0 = dp4a_i8(gp & 0x0F0F0F0F, x0, 0);
+            const int gd1 = dp4a_i8((gp >> 4) & 0x0F0F0F0F, x1, 0);
+            float tg = dmg.x * (float(gsc0) * ds0.x * float(gd0) + float(gsc1) * ds1.x * float(gd1));
+            if (q_idx == 0) tg -= dmg.y * (float(gm0) * ds0.y + float(gm1) * ds1.y);
+            acc_g += tg;
+
+            const BlockQ4K& ub = wur[sb];
+            float2 dmu;
+            uint8_t usc0, um0, usc1, um1;
+            load_q4k_dm_scales(&ub, dmu, chunk64, usc0, um0, usc1, um1);
+            const int upk = reinterpret_cast<const int*>(ub.qs)[chunk64 * 8 + q_idx];
+            const int ud0 = dp4a_i8(upk & 0x0F0F0F0F, x0, 0);
+            const int ud1 = dp4a_i8((upk >> 4) & 0x0F0F0F0F, x1, 0);
+            float tu = dmu.x * (float(usc0) * ds0.x * float(ud0) + float(usc1) * ds1.x * float(ud1));
+            if (q_idx == 0) tu -= dmu.y * (float(um0) * ds0.y + float(um1) * ds1.y);
+            acc_u += tu;
+        }
+    } else if (gate_dtype == DTYPE_Q5_K && up_dtype == DTYPE_Q5_K && xr != nullptr && (cols & 255) == 0) {
+        const BlockQ5K* wgr = reinterpret_cast<const BlockQ5K*>(wg_row);
+        const BlockQ5K* wur = reinterpret_cast<const BlockQ5K*>(wu_row);
+        const int n_sb = cols >> 8;
+        const int chunk64 = lane >> 3;
+        const int q_idx = lane & 7;
+#pragma unroll 2
+        for (int sb = 0; sb < n_sb; ++sb) {
+            const BlockQ8_1& xb0 = xr[sb * 8 + 2 * chunk64 + 0];
+            const BlockQ8_1& xb1 = xr[sb * 8 + 2 * chunk64 + 1];
+            const int x0 = reinterpret_cast<const int*>(xb0.qs)[q_idx];
+            const int x1 = reinterpret_cast<const int*>(xb1.qs)[q_idx];
+            const float2 ds0 = __half22float2(xb0.ds);
+            const float2 ds1 = __half22float2(xb1.ds);
+
+            const BlockQ5K& gb = wgr[sb];
+            float2 dmg;
+            uint8_t gsc0, gm0, gsc1, gm1;
+            load_q4k_dm_scales(&gb, dmg, chunk64, gsc0, gm0, gsc1, gm1);
+            const int gp = reinterpret_cast<const int*>(gb.qs)[chunk64 * 8 + q_idx];
+            const int gqh = reinterpret_cast<const int*>(gb.qh)[q_idx];
+            const int gq0 = (gp & 0x0F0F0F0F) | (((gqh >> (2 * chunk64)) & 0x01010101) << 4);
+            const int gq1 = ((gp >> 4) & 0x0F0F0F0F) | (((gqh >> (2 * chunk64 + 1)) & 0x01010101) << 4);
+            const int gd0 = dp4a_i8(gq0, x0, 0);
+            const int gd1 = dp4a_i8(gq1, x1, 0);
+            float tg = dmg.x * (float(gsc0) * ds0.x * float(gd0) + float(gsc1) * ds1.x * float(gd1));
+            if (q_idx == 0) tg -= dmg.y * (float(gm0) * ds0.y + float(gm1) * ds1.y);
+            acc_g += tg;
+
+            const BlockQ5K& ub = wur[sb];
+            float2 dmu;
+            uint8_t usc0, um0, usc1, um1;
+            load_q4k_dm_scales(&ub, dmu, chunk64, usc0, um0, usc1, um1);
+            const int upk = reinterpret_cast<const int*>(ub.qs)[chunk64 * 8 + q_idx];
+            const int uqh = reinterpret_cast<const int*>(ub.qh)[q_idx];
+            const int uq0 = (upk & 0x0F0F0F0F) | (((uqh >> (2 * chunk64)) & 0x01010101) << 4);
+            const int uq1 = ((upk >> 4) & 0x0F0F0F0F) | (((uqh >> (2 * chunk64 + 1)) & 0x01010101) << 4);
+            const int ud0 = dp4a_i8(uq0, x0, 0);
+            const int ud1 = dp4a_i8(uq1, x1, 0);
+            float tu = dmu.x * (float(usc0) * ds0.x * float(ud0) + float(usc1) * ds1.x * float(ud1));
+            if (q_idx == 0) tu -= dmu.y * (float(um0) * ds0.y + float(um1) * ds1.y);
+            acc_u += tu;
         }
     } else {
         acc_g = dot_moe_row_q8_1(wg_row, xr, xt, gate_dtype, cols, lane);
@@ -3744,6 +4017,171 @@ __global__ void moe_cache_tick_promote(
     copy_blob(host_d, vram_d, d_exp_bytes);
 }
 
+// `ADR-032` (`P0`): Capture-safe two-stage compact complementary VRAM <-> Host Pinned Pool swap!
+// Stage 1 (`Grid=(1,1,1), Block=(256,1,1)`): updates frequency-aged hit counts and decides at most one
+// high-hysteresis swap (`best_miss_cnt >= cold_cnt + 24u`), updating the lossless bijection
+// `slot_of_exp[e]` (`>= 0` => VRAM slot `0..cache_slots-1`, `< 0` => compact host slot `-1 - s_h`).
+__global__ void moe_cache_tick_decide(
+    const uint32_t* __restrict__ top_ids,
+    uint32_t* __restrict__ hit_counts,        // [n_expert + 1] (`hit_counts[n_expert]` = step counter)
+    int32_t* __restrict__ slot_of_exp,        // [n_expert]
+    uint32_t* __restrict__ exp_of_vram_slot,  // [cache_slots]
+    uint32_t* __restrict__ exp_of_host_slot,  // [host_slots]
+    int32_t* __restrict__ swap_cmd,           // [2]: `{host_slot, vram_slot}` or `{-1, -1}`
+    int n_ent,
+    int n_expert,
+    int cache_slots,
+    int host_slots
+) {
+    const int tid = int(threadIdx.x);
+    __shared__ uint32_t s_step;
+
+    if (tid == 0) {
+        const uint32_t st = hit_counts[n_expert] + 1u;
+        hit_counts[n_expert] = st;
+        s_step = st;
+        swap_cmd[0] = -1;
+        swap_cmd[1] = -1;
+    }
+    __syncthreads();
+
+    if ((s_step & 127u) == 0u) {
+        for (int e = tid; e < n_expert; e += 256) {
+            hit_counts[e] >>= 1;
+        }
+        __syncthreads();
+    }
+
+    const int scan_ent = min(n_ent, 64);
+    for (int i = tid; i < scan_ent; i += 256) {
+        const uint32_t e = top_ids[i];
+        if (e < uint32_t(n_expert)) {
+            atomicAdd(&hit_counts[e], 4u);
+        }
+    }
+    __syncthreads();
+
+    if (tid == 0 && cache_slots > 0 && host_slots > 0 && (s_step & 3u) == 0u) {
+        int best_miss = -1;
+        uint32_t best_miss_cnt = 0u;
+        const int check_ent = min(n_ent, 32);
+        for (int i = 0; i < check_ent; ++i) {
+            const uint32_t e = top_ids[i];
+            if (e < uint32_t(n_expert) && slot_of_exp[e] < 0) {
+                const uint32_t c = hit_counts[e];
+                if (c > best_miss_cnt) {
+                    best_miss_cnt = c;
+                    best_miss = int(e);
+                }
+            }
+        }
+        if (best_miss >= 0) {
+            int cold_slot = 0;
+            uint32_t cold_cnt = 0xFFFFFFFFu;
+            for (int s = 0; s < cache_slots; ++s) {
+                const uint32_t ce = exp_of_vram_slot[s];
+                const uint32_t c = (ce < uint32_t(n_expert)) ? hit_counts[ce] : 0u;
+                if (c < cold_cnt) {
+                    cold_cnt = c;
+                    cold_slot = s;
+                }
+            }
+            if (best_miss_cnt >= cold_cnt + 24u) {
+                const int s_h = -1 - slot_of_exp[best_miss];
+                const uint32_t old_e = exp_of_vram_slot[cold_slot];
+                if (s_h >= 0 && s_h < host_slots && old_e < uint32_t(n_expert)) {
+                    slot_of_exp[best_miss] = cold_slot;
+                    slot_of_exp[old_e] = -1 - s_h;
+                    exp_of_vram_slot[cold_slot] = uint32_t(best_miss);
+                    exp_of_host_slot[s_h] = old_e;
+                    swap_cmd[0] = s_h;
+                    swap_cmd[1] = cold_slot;
+                }
+            }
+        }
+    }
+}
+
+__device__ __forceinline__ void swap_expert_blob_full_duplex(
+    uint8_t* h_base,
+    uint8_t* v_base,
+    int s_h,
+    int s_v,
+    size_t nbytes,
+    size_t gtid,
+    size_t stride
+) {
+    if (h_base == nullptr || v_base == nullptr || nbytes == 0) return;
+    uint8_t* h = h_base + size_t(s_h) * nbytes;
+    uint8_t* v = v_base + size_t(s_v) * nbytes;
+    const uintptr_t align_mask = reinterpret_cast<uintptr_t>(h) | reinterpret_cast<uintptr_t>(v);
+    if ((align_mask & 15u) == 0u) {
+        const size_t n_u128 = nbytes >> 4;
+        uint4* h16 = reinterpret_cast<uint4*>(h);
+        uint4* v16 = reinterpret_cast<uint4*>(v);
+        for (size_t i = gtid; i < n_u128; i += stride) {
+            const uint4 hv = h16[i];
+            const uint4 vv = v16[i];
+            v16[i] = hv;
+            h16[i] = vv;
+        }
+        for (size_t b = (n_u128 << 4) + gtid; b < nbytes; b += stride) {
+            const uint8_t hb = h[b];
+            const uint8_t vb = v[b];
+            v[b] = hb;
+            h[b] = vb;
+        }
+    } else if ((align_mask & 3u) == 0u) {
+        const size_t n_u32 = nbytes >> 2;
+        uint32_t* h32 = reinterpret_cast<uint32_t*>(h);
+        uint32_t* v32 = reinterpret_cast<uint32_t*>(v);
+        for (size_t i = gtid; i < n_u32; i += stride) {
+            const uint32_t hv = h32[i];
+            const uint32_t vv = v32[i];
+            v32[i] = hv;
+            h32[i] = vv;
+        }
+        for (size_t b = (n_u32 << 2) + gtid; b < nbytes; b += stride) {
+            const uint8_t hb = h[b];
+            const uint8_t vb = v[b];
+            v[b] = hb;
+            h[b] = vb;
+        }
+    } else {
+        for (size_t b = gtid; b < nbytes; b += stride) {
+            const uint8_t hb = h[b];
+            const uint8_t vb = v[b];
+            v[b] = hb;
+            h[b] = vb;
+        }
+    }
+}
+
+// Stage 2 (`Grid=(32,1,1), Block=(256,1,1)` = 8,192 threads across 32 SMs):
+// Fast-exits in ~0.5 us when `swap_cmd[0] < 0`; otherwise swaps `host[s_h] <-> vram[s_v]`
+// across full-duplex PCIe (`uint4` 16B H2D + D2H simultaneously, ~55 us for 3.15 MiB on PCIe Gen5 x16!).
+__global__ void moe_cache_exec_swap(
+    const int32_t* __restrict__ swap_cmd,
+    uint8_t* __restrict__ host_g,
+    uint8_t* __restrict__ vram_g,
+    size_t g_exp_bytes,
+    uint8_t* __restrict__ host_u,
+    uint8_t* __restrict__ vram_u,
+    size_t u_exp_bytes,
+    uint8_t* __restrict__ host_d,
+    uint8_t* __restrict__ vram_d,
+    size_t d_exp_bytes
+) {
+    const int s_h = swap_cmd[0];
+    const int s_v = swap_cmd[1];
+    if (s_h < 0 || s_v < 0) return;
+    const size_t gtid = size_t(blockIdx.x) * 256u + size_t(threadIdx.x);
+    const size_t stride = 32u * 256u;
+    swap_expert_blob_full_duplex(host_g, vram_g, s_h, s_v, g_exp_bytes, gtid, stride);
+    swap_expert_blob_full_duplex(host_u, vram_u, s_h, s_v, u_exp_bytes, gtid, stride);
+    swap_expert_blob_full_duplex(host_d, vram_d, s_h, s_v, d_exp_bytes, gtid, stride);
+}
+
 // `P0-2`: Deterministic on-GPU expert bucket builder (`n_expert <= 512`):
 // Produces `exp_offs[0..=n_expert]`, `tile_offs[0..=n_expert]` (16-token tiles), and `sorted_ts[0..n_ent]`!
 // Grid: (1, 1, 1), Block: (256, 1, 1)
@@ -3795,10 +4233,95 @@ __global__ void moe_build_expert_buckets_u32(
     }
 }
 
-// `P0-2` + `P0-A` + `P2`: Grouped MoE `wmma` 16x16x16 Tensor Core GEMM (`BM = 64 rows, BN = 16 token-slots, BK = 32 cols`)!
-// Uses `dequant_tile_64x32_to_smem_f16` (`WMMA_SMEM_STRIDE = 40` bank-conflict-free) + optional VRAM hot-expert cache!
+// `ADR-032` (`P2`): Collects active cold experts (`exp_offs[e+1] > exp_offs[e]` and `slot_of_exp[e] < 0`)
+// into `miss_exp_ids[0..*out_n_miss]` and records `stage_slot_of_exp[e] = rank` (`-1` otherwise)
+// for 64-expert L2/VRAM wave-staged prefill (`0` host syncs, `0-ULP` bit-exact!).
+// Grid: (1, 1, 1), Block: (256, 1, 1)
+__global__ void moe_build_active_miss_list(
+    const uint32_t* __restrict__ exp_offs,
+    const int32_t* __restrict__ opt_slot_of_exp,
+    uint32_t* __restrict__ miss_exp_ids,
+    int32_t* __restrict__ stage_slot_of_exp,
+    uint32_t* __restrict__ out_n_miss,
+    int n_expert
+) {
+    if (threadIdx.x == 0) {
+        uint32_t n_miss = 0u;
+        for (int e = 0; e < n_expert; ++e) {
+            const bool active = exp_offs[e + 1] > exp_offs[e];
+            const int c_slot = (opt_slot_of_exp != nullptr) ? opt_slot_of_exp[e] : (-1 - e);
+            if (active && c_slot < 0) {
+                stage_slot_of_exp[e] = int32_t(n_miss);
+                miss_exp_ids[n_miss] = uint32_t(e);
+                ++n_miss;
+            } else {
+                stage_slot_of_exp[e] = -1;
+            }
+        }
+        *out_n_miss = n_miss;
+    }
+}
+
+// `ADR-032` (`P2`): Coalesced 16B `uint4` H2D wave staging of up to 64 active cold experts into GDDR7/L2
+// (`1.0x` PCIe bytes instead of `6x-8x` strided `wmma` TLP amplification!).
+// Grid: (64, 4, 1), Block: (256, 1, 1)
+__global__ void moe_stage_miss_wave(
+    const uint8_t* __restrict__ host_exps,
+    const int32_t* __restrict__ opt_slot_of_exp,
+    const uint32_t* __restrict__ miss_exp_ids,
+    const uint32_t* __restrict__ d_n_miss,
+    uint8_t* __restrict__ stage_buf,
+    size_t exp_bytes,
+    int wave_id
+) {
+    if (host_exps == nullptr || stage_buf == nullptr || exp_bytes == 0) return;
+    const uint32_t slot_in_wave = blockIdx.x;
+    const uint32_t rank = uint32_t(wave_id) * 64u + slot_in_wave;
+    if (rank >= *d_n_miss) return;
+
+    const uint32_t e = miss_exp_ids[rank];
+    const int c_slot = (opt_slot_of_exp != nullptr) ? opt_slot_of_exp[e] : (-1 - int(e));
+    if (c_slot >= 0) return;
+
+    const uint8_t* src = host_exps + size_t(-1 - c_slot) * exp_bytes;
+    uint8_t* dst = stage_buf + size_t(slot_in_wave) * exp_bytes;
+    const size_t tid = size_t(blockIdx.y) * 256u + size_t(threadIdx.x);
+    const size_t stride = 4u * 256u;
+    const uintptr_t align_mask = reinterpret_cast<uintptr_t>(src) | reinterpret_cast<uintptr_t>(dst);
+    if ((align_mask & 15u) == 0u) {
+        const size_t n_u128 = exp_bytes >> 4;
+        const uint4* s16 = reinterpret_cast<const uint4*>(src);
+        uint4* d16 = reinterpret_cast<uint4*>(dst);
+        for (size_t i = tid; i < n_u128; i += stride) {
+            d16[i] = s16[i];
+        }
+        for (size_t b = (n_u128 << 4) + tid; b < exp_bytes; b += stride) {
+            dst[b] = src[b];
+        }
+    } else if ((align_mask & 3u) == 0u) {
+        const size_t n_u32 = exp_bytes >> 2;
+        const uint32_t* s32 = reinterpret_cast<const uint32_t*>(src);
+        uint32_t* d32 = reinterpret_cast<uint32_t*>(dst);
+        for (size_t i = tid; i < n_u32; i += stride) {
+            d32[i] = s32[i];
+        }
+        for (size_t b = (n_u32 << 2) + tid; b < exp_bytes; b += stride) {
+            dst[b] = src[b];
+        }
+    } else {
+        for (size_t b = tid; b < exp_bytes; b += stride) {
+            dst[b] = src[b];
+        }
+    }
+}
+
+// `P0-2` + `P0-A` + `P2` + `ADR-032`: Grouped MoE `wmma` 16x16x16 Tensor Core GEMM (`BM = 64 rows, BN = 16 token-slots, BK = 32 cols`)!
+// `filter_mode`:
+//   `0` = all active tiles (reads `opt_vram_cache[c_slot]` when `c_slot >= 0`, else `w_exps[-1 - c_slot]`);
+//   `1` = VRAM hot-cache hits only (`c_slot >= 0`);
+//   `2` = staged cold wave `wave_id` (`(opt_slot_of_exp[exp_id] >> 6) == wave_id`, reading `opt_vram_cache[rank & 63]`).
 // Grid: (ceil(rows / 64), max_tiles, 1), Block: (32, 4, 1)
-__global__ void __launch_bounds__(128) wmma_moe_grouped_f32(
+__device__ __forceinline__ void wmma_moe_grouped_impl(
     const uint8_t* __restrict__ w_exps,
     const uint8_t* __restrict__ opt_vram_cache,
     const int32_t* __restrict__ opt_slot_of_exp,
@@ -3818,8 +4341,12 @@ __global__ void __launch_bounds__(128) wmma_moe_grouped_f32(
     int n_expert,
     int slot_count,
     int x_mode,
-    int out_mode
+    int out_mode,
+    const uint32_t* __restrict__ opt_n_miss,
+    int filter_mode,
+    int wave_id
 ) {
+    if (filter_mode == 2 && opt_n_miss != nullptr && uint32_t(wave_id) * 64u >= *opt_n_miss) return;
     const int tile_id = int(blockIdx.y);
     if (uint32_t(tile_id) >= tile_offs[n_expert]) return;
 
@@ -3859,10 +4386,21 @@ __global__ void __launch_bounds__(128) wmma_moe_grouped_f32(
 
     const int exp_id = s_exp_id;
     const int valid_n = s_valid_n;
-    const int c_slot = (opt_slot_of_exp != nullptr) ? opt_slot_of_exp[exp_id] : -1;
-    const uint8_t* exp_base = (c_slot >= 0 && opt_vram_cache != nullptr)
-        ? (opt_vram_cache + size_t(c_slot) * expert_stride_bytes)
-        : (w_exps + size_t(exp_id) * expert_stride_bytes);
+    const uint8_t* exp_base = nullptr;
+    if (filter_mode == 1) {
+        const int c_slot = (opt_slot_of_exp != nullptr) ? opt_slot_of_exp[exp_id] : -1;
+        if (c_slot < 0 || opt_vram_cache == nullptr) return;
+        exp_base = opt_vram_cache + size_t(c_slot) * expert_stride_bytes;
+    } else if (filter_mode == 2) {
+        const int rank = (opt_slot_of_exp != nullptr) ? opt_slot_of_exp[exp_id] : -1;
+        if (rank < 0 || (rank >> 6) != wave_id || opt_vram_cache == nullptr) return;
+        exp_base = opt_vram_cache + size_t(rank & 63) * expert_stride_bytes;
+    } else {
+        const int c_slot = (opt_slot_of_exp != nullptr) ? opt_slot_of_exp[exp_id] : (-1 - exp_id);
+        exp_base = (c_slot >= 0 && opt_vram_cache != nullptr)
+            ? (opt_vram_cache + size_t(c_slot) * expert_stride_bytes)
+            : (w_exps + size_t(-1 - c_slot) * expert_stride_bytes);
+    }
     const uint8_t* w_bytes = exp_base + sub_offset_bytes;
 
     wmma::fragment<wmma::accumulator, 16, 16, 16, float> acc;
@@ -3904,6 +4442,69 @@ __global__ void __launch_bounds__(128) wmma_moe_grouped_f32(
             out[size_t(ts_idx) * rows + r] = warp_smem[idx] * e_sc * w_slot;
         }
     }
+}
+
+__global__ void __launch_bounds__(128) wmma_moe_grouped_f32(
+    const uint8_t* __restrict__ w_exps,
+    const uint8_t* __restrict__ opt_vram_cache,
+    const int32_t* __restrict__ opt_slot_of_exp,
+    const float* __restrict__ x_f32,
+    const uint32_t* __restrict__ exp_offs,
+    const uint32_t* __restrict__ tile_offs,
+    const uint32_t* __restrict__ sorted_ts,
+    const float* __restrict__ top_weights,
+    const float* __restrict__ exp_scales,
+    float* __restrict__ out,
+    int dtype,
+    int rows,
+    int cols,
+    size_t row_bytes,
+    size_t expert_stride_bytes,
+    size_t sub_offset_bytes,
+    int n_expert,
+    int slot_count,
+    int x_mode,
+    int out_mode
+) {
+    wmma_moe_grouped_impl(
+        w_exps, opt_vram_cache, opt_slot_of_exp, x_f32,
+        exp_offs, tile_offs, sorted_ts, top_weights, exp_scales, out,
+        dtype, rows, cols, row_bytes, expert_stride_bytes, sub_offset_bytes,
+        n_expert, slot_count, x_mode, out_mode, nullptr, 0, 0
+    );
+}
+
+__global__ void __launch_bounds__(128) wmma_moe_grouped_filtered_f32(
+    const uint8_t* __restrict__ w_exps,
+    const uint8_t* __restrict__ opt_vram_cache,
+    const int32_t* __restrict__ opt_slot_of_exp,
+    const float* __restrict__ x_f32,
+    const uint32_t* __restrict__ exp_offs,
+    const uint32_t* __restrict__ tile_offs,
+    const uint32_t* __restrict__ sorted_ts,
+    const float* __restrict__ top_weights,
+    const float* __restrict__ exp_scales,
+    float* __restrict__ out,
+    int dtype,
+    int rows,
+    int cols,
+    size_t row_bytes,
+    size_t expert_stride_bytes,
+    size_t sub_offset_bytes,
+    int n_expert,
+    int slot_count,
+    int x_mode,
+    int out_mode,
+    const uint32_t* __restrict__ opt_n_miss,
+    int filter_mode,
+    int wave_id
+) {
+    wmma_moe_grouped_impl(
+        w_exps, opt_vram_cache, opt_slot_of_exp, x_f32,
+        exp_offs, tile_offs, sorted_ts, top_weights, exp_scales, out,
+        dtype, rows, cols, row_bytes, expert_stride_bytes, sub_offset_bytes,
+        n_expert, slot_count, x_mode, out_mode, opt_n_miss, filter_mode, wave_id
+    );
 }
 
 // Deterministic ordered reduction of `[n_tok, slot_count, rows]` -> `[n_tok, rows]` (`0..slot_count` in order, zero atomicAdd!).

@@ -345,9 +345,49 @@ fn bench_q5_k_gemv() {
     );
 }
 
+fn bench_q5_1_gemv() {
+    let rows = 1024usize;
+    let cols_blocks = 32usize;
+    let iters = 500usize;
+    let w = vec![
+        tm_core::BlockQ5_1 {
+            d: f32_to_f16(0.125),
+            m: f32_to_f16(0.0625),
+            qh: [0xA5; 4],
+            qs: [0x5A; 16],
+        };
+        rows * cols_blocks
+    ];
+    let x = vec![
+        tm_core::BlockQ8_1 {
+            d: f32_to_f16(0.25),
+            s: f32_to_f16(1.0),
+            qs: [3; 32],
+        };
+        cols_blocks
+    ];
+    let mut out = vec![0.0f32; rows];
+    let kt = active_kernels();
+    for _ in 0..32 {
+        (kt.gemv_q5_1_q8_1)(black_box(&w), black_box(&x), &mut out, rows, cols_blocks);
+    }
+    let t0 = Instant::now();
+    for _ in 0..iters {
+        (kt.gemv_q5_1_q8_1)(black_box(&w), black_box(&x), &mut out, rows, cols_blocks);
+    }
+    let secs = t0.elapsed().as_secs_f64();
+    let gbps = ((iters * rows * cols_blocks * 24) as f64) / secs / 1e9;
+    println!(
+        "gemv_q5_1_q8_1 (isa={}): {gbps:.1} GB/s (sink={:.2})",
+        kt.isa.name(),
+        out[0]
+    );
+}
+
 fn main() {
     bench_mamba2_scan();
     bench_q4_0_gemv();
+    bench_q5_1_gemv();
     bench_q2_0_gemv();
     bench_nvfp4_gemv();
     bench_q5_k_gemv();

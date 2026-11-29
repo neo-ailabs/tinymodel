@@ -268,6 +268,7 @@ impl HugePageBytes {
             };
         }
         let alloc_len = len.next_multiple_of(HP_ALIGN) + HP_ALIGN;
+        #[allow(unused_mut)]
         let mut buf = vec![0u8; alloc_len];
         let addr = buf.as_ptr() as usize;
         let pad = (HP_ALIGN - (addr & (HP_ALIGN - 1))) & (HP_ALIGN - 1);

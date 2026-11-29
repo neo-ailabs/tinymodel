@@ -753,6 +753,85 @@ impl CudaContext {
         })
     }
 
+    /// Allocates compact zero-copy `CU_MEMHOSTALLOC_DEVICEMAP` host memory for only `indices`
+    /// (`indices.len() * exp_bytes` bytes) and copies selected expert slices directly from `src`
+    /// in parallel without any intermediate heap `Vec<u8>` allocation (`ADR-032` `P0`).
+    pub fn alloc_host_mapped_selected_experts(
+        &self,
+        src: &[u8],
+        exp_bytes: usize,
+        indices: &[usize],
+    ) -> Result<CudaBuffer, CudaError> {
+        let total_bytes = indices.len().saturating_mul(exp_bytes);
+        let alloc_bytes = total_bytes.max(16);
+        self.bind_current()?;
+        let (Some(alloc_fn), Some(free_fn), Some(dev_ptr_fn)) = (
+            self.inner.drv.cu_mem_host_alloc,
+            self.inner.drv.cu_mem_free_host,
+            self.inner.drv.cu_mem_host_get_device_pointer,
+        ) else {
+            return Err(CudaError::DriverLoad(
+                "cuMemHostAlloc/cuMemHostGetDevicePointer unavailable".to_string(),
+            ));
+        };
+        let mut host_ptr: *mut c_void = ptr::null_mut();
+        let mut ptr_dev: CUdeviceptr = 0;
+        // SAFETY: Allocates `alloc_bytes` of pinned host memory and queries its GPU device pointer.
+        unsafe {
+            self.inner.drv.check(
+                "cuMemHostAlloc(DEVICEMAP)",
+                alloc_fn(&mut host_ptr, alloc_bytes, CU_MEMHOSTALLOC_DEVICEMAP),
+            )?;
+            if total_bytes == 0 {
+                ptr::write_bytes(host_ptr.cast::<u8>(), 0, alloc_bytes);
+            } else {
+                let dst_slice = core::slice::from_raw_parts_mut(host_ptr.cast::<u8>(), total_bytes);
+                if total_bytes >= (8 << 20) && indices.len() >= 8 && exp_bytes > 0 {
+                    let n_workers = indices.len().div_ceil(16).min(8);
+                    let exps_per_worker = indices.len().div_ceil(n_workers);
+                    std::thread::scope(|s| {
+                        for (w_idx, dst_chunk) in dst_slice
+                            .chunks_mut(exps_per_worker * exp_bytes)
+                            .enumerate()
+                        {
+                            let i_start = w_idx * exps_per_worker;
+                            let i_end = (i_start + exps_per_worker).min(indices.len());
+                            let sub_idx = &indices[i_start..i_end];
+                            s.spawn(move || {
+                                for (k, &e) in sub_idx.iter().enumerate() {
+                                    let s_off = e * exp_bytes;
+                                    let d_off = k * exp_bytes;
+                                    dst_chunk[d_off..d_off + exp_bytes]
+                                        .copy_from_slice(&src[s_off..s_off + exp_bytes]);
+                                }
+                            });
+                        }
+                    });
+                } else {
+                    for (k, &e) in indices.iter().enumerate() {
+                        let s_off = e * exp_bytes;
+                        let d_off = k * exp_bytes;
+                        dst_slice[d_off..d_off + exp_bytes]
+                            .copy_from_slice(&src[s_off..s_off + exp_bytes]);
+                    }
+                }
+            }
+            if let Err(e) = self.inner.drv.check(
+                "cuMemHostGetDevicePointer_v2",
+                dev_ptr_fn(&mut ptr_dev, host_ptr, 0),
+            ) {
+                let _ = free_fn(host_ptr);
+                return Err(e);
+            }
+        }
+        Ok(CudaBuffer {
+            ctx: self.clone(),
+            ptr: ptr_dev,
+            host_mapped: host_ptr,
+            bytes: alloc_bytes,
+        })
+    }
+
     /// Registers an existing page-aligned host memory region (`HugePageBytes`) with
     /// `CU_MEMHOSTREGISTER_DEVICEMAP` (`P1-2`), returning a zero-copy GPU `CUdeviceptr`
     /// that shares the exact same physical DDR pages with CPU `AVX2` workers (`0` duplicate RAM!).

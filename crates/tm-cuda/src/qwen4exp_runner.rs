@@ -23,7 +23,8 @@ use crate::driver::{
 use crate::kernels::{BLOCK_Q8_1_BYTES, CudaKernels, CudaMat, is_q8_1_mmvq_dtype};
 use crate::llama_runner::{
     CudaMoeLayer, CudaMoeScratch, CudaProfileReport, CudaStageStat, MAX_CUDA_BATCH,
-    moe_expert_only_bytes, moe_weight_bytes, plan_moe_host_offload_count, upload_mat,
+    moe_expert_only_bytes, moe_weight_bytes, plan_moe_layer_placement, try_load_expert_profile,
+    upload_mat,
 };
 
 struct Qwen4ExpCudaKernels {
@@ -340,18 +341,41 @@ impl Qwen4ExpCudaRunner {
         }
 
         let (free_vram, _) = ctx.mem_info()?;
-        let needed_bytes = model_weight_bytes + total_state_bytes + 128 * 1024 * 1024;
-        let offload_moe_count =
-            plan_moe_host_offload_count(free_vram, needed_bytes, &moe_exp_sizes);
-        let offloaded_bytes: usize = moe_exp_sizes.iter().rev().take(offload_moe_count).sum();
-        if needed_bytes.saturating_sub(offloaded_bytes) > free_vram {
+        let mut sibling_mtp_reserve = 0usize;
+        if let Some(parent) = gguf.path().parent() {
+            for cand in [
+                "mtp-q2_0.gguf",
+                "mtp-q4_0.gguf",
+                "mtp-q8_0.gguf",
+                "mtp.gguf",
+            ] {
+                let p = parent.join(cand);
+                if let Ok(meta) = std::fs::metadata(&p)
+                    && meta.is_file()
+                {
+                    sibling_mtp_reserve = (meta.len() as usize).saturating_add(96 * 1024 * 1024);
+                    break;
+                }
+            }
+        }
+        let scratch_and_graph_reserve =
+            (1600 * 1024 * 1024usize).saturating_add(sibling_mtp_reserve);
+        let needed_bytes = model_weight_bytes + total_state_bytes + scratch_and_graph_reserve;
+        let expert_profile = try_load_expert_profile(gguf.path(), cfg.n_layers, cfg.n_expert);
+        let Some(moe_placement) = plan_moe_layer_placement(
+            free_vram,
+            needed_bytes,
+            &moe_exp_sizes,
+            cfg.n_expert,
+            expert_profile.as_deref(),
+        ) else {
             return Err(CudaError::OutOfDeviceMemory {
                 needed_mib: needed_bytes as f64 / (1024.0 * 1024.0),
                 free_mib: free_vram as f64 / (1024.0 * 1024.0),
                 max_ctx,
                 device: ctx.info().name.clone(),
             });
-        }
+        };
 
         let token_embd = upload_mat(&ctx, &cpu_m.token_embd)?;
         let output = if tied_out {
@@ -359,44 +383,19 @@ impl Qwen4ExpCudaRunner {
         } else {
             upload_mat(&ctx, &cpu_m.output)?
         };
+        if gguf.shard_count() > 1 {
+            gguf.drop_tensor_page_cache("token_embd.weight");
+            if !tied_out {
+                gguf.drop_tensor_page_cache("output.weight");
+            }
+        }
         let hc_head = CudaHc::upload(&ctx, &cpu_m.hc_head)?;
         let inv_f32: Vec<f32> = cpu_m.rope_inv_freqs.iter().map(|&v| v as f32).collect();
         let rope_inv_freqs = ctx.alloc_from_f32(&inv_f32)?;
 
-        let ple_gguf = match cpu_m.per_layer_token_embd {
-            Some(RawMatView { dtype, cols, .. }) => {
-                let pf = GgufFile::open(gguf.path())?;
-                if let Ok((_, ple_b)) = pf.tensor_bytes("per_layer_token_embd.weight", "global")
-                    && let Ok(mem) = tm_core::probe_system_memory()
-                    && mem.available_bytes > (ple_b.len() as u64).saturating_add(8u64 << 30)
-                    && ple_b.len() >= (64 << 20)
-                {
-                    // Sequentially fault large PLE mmap (`26.8 GiB`) into host page cache using 16 parallel readers
-                    // so random 64-way N-gram lookups hit DDR RAM (~5 us/tok) instead of NVMe page faults (~26 ms/tok)!
-                    let n_workers = 16usize;
-                    let chunk = ple_b.len().div_ceil(n_workers);
-                    std::thread::scope(|s| {
-                        for w_i in 0..n_workers {
-                            let start = (w_i * chunk).min(ple_b.len());
-                            let end = ((w_i + 1) * chunk).min(ple_b.len());
-                            let sub = &ple_b[start..end];
-                            s.spawn(move || {
-                                let mut acc = 0u8;
-                                for b in sub.iter().step_by(4096) {
-                                    acc ^= *b;
-                                }
-                                std::hint::black_box(acc);
-                            });
-                        }
-                    });
-                }
-                Some((pf, dtype, cols))
-            }
-            None => None,
-        };
-
         let spec_rows = MAX_SPEC_WINDOW + 1;
-        let total_moe_layers = moe_exp_sizes.len();
+        let mut offload_moe_count = 0usize;
+        let mut max_offloaded_sub_exp_bytes = 0usize;
         let mut layers = Vec::with_capacity(cfg.n_layers);
         for (il, lw) in cpu_m.layers.iter().enumerate() {
             let hc_attn = CudaHc::upload(&ctx, &lw.hc_attn)?;
@@ -470,8 +469,28 @@ impl Qwen4ExpCudaRunner {
                     }
                 }
             };
-            let host_map_moe = il + offload_moe_count >= total_moe_layers;
-            let moe = CudaMoeLayer::upload_with_offload(&ctx, &lw.moe, d, host_map_moe)?;
+            let (host_map_moe, slot_ovr) = moe_placement.get(il).copied().unwrap_or((false, None));
+            let prof_row = expert_profile
+                .as_deref()
+                .and_then(|p| p.get(il * cfg.n_expert..(il + 1) * cfg.n_expert));
+            let moe = CudaMoeLayer::upload_with_offload_and_cache(
+                &ctx,
+                &lw.moe,
+                d,
+                host_map_moe,
+                slot_ovr,
+                prof_row,
+            )?;
+            if moe.host_mapped {
+                offload_moe_count += 1;
+                max_offloaded_sub_exp_bytes =
+                    max_offloaded_sub_exp_bytes.max(moe.max_single_sub_exp_bytes());
+            }
+            if gguf.shard_count() > 1 {
+                gguf.drop_tensor_page_cache(&format!("blk.{il}.ffn_gate_exps.weight"));
+                gguf.drop_tensor_page_cache(&format!("blk.{il}.ffn_up_exps.weight"));
+                gguf.drop_tensor_page_cache(&format!("blk.{il}.ffn_down_exps.weight"));
+            }
             layers.push(CudaQwen4Layer {
                 hc_attn,
                 hc_ffn,
@@ -480,6 +499,39 @@ impl Qwen4ExpCudaRunner {
                 moe,
             });
         }
+
+        // Fault `per_layer_token_embd.weight` (`~28.8 GiB`) into OS page cache *after* all 48
+        // MoE layers have been copied into VRAM/pinned RAM and dropped from page cache so Linux
+        // cgroup LRU never evicts PLE pages during layer upload!
+        let ple_gguf = match cpu_m.per_layer_token_embd {
+            Some(RawMatView { dtype, cols, .. }) => {
+                let pf = GgufFile::open(gguf.path())?;
+                if let Ok((_, ple_b)) = pf.tensor_bytes("per_layer_token_embd.weight", "global")
+                    && let Ok(mem) = tm_core::probe_system_memory()
+                    && mem.available_bytes > (ple_b.len() as u64).saturating_add(4u64 << 30)
+                    && ple_b.len() >= (64 << 20)
+                {
+                    let n_workers = 16usize;
+                    let chunk = ple_b.len().div_ceil(n_workers);
+                    std::thread::scope(|s| {
+                        for w_i in 0..n_workers {
+                            let start = (w_i * chunk).min(ple_b.len());
+                            let end = ((w_i + 1) * chunk).min(ple_b.len());
+                            let sub = &ple_b[start..end];
+                            s.spawn(move || {
+                                let mut acc = 0u8;
+                                for b in sub.iter().step_by(4096) {
+                                    acc ^= *b;
+                                }
+                                std::hint::black_box(acc);
+                            });
+                        }
+                    });
+                }
+                Some((pf, dtype, cols))
+            }
+            None => None,
+        };
 
         let max_cols = [
             d,
@@ -539,8 +591,14 @@ impl Qwen4ExpCudaRunner {
         let hb_buf = ctx.alloc_zeroed(MAX_CUDA_BATCH * max_shexp * 4)?;
         let hb2_buf = ctx.alloc_zeroed(MAX_CUDA_BATCH * max_shexp * 4)?;
         let xq_scratch = ctx.alloc_zeroed(MAX_CUDA_BATCH * (max_cols / 32) * BLOCK_Q8_1_BYTES)?;
-        let moe_scratch =
-            CudaMoeScratch::alloc(&ctx, d, cfg.n_expert, cfg.n_expert_used, cfg.max_n_ff_exp)?;
+        let moe_scratch = CudaMoeScratch::alloc_with_stage(
+            &ctx,
+            d,
+            cfg.n_expert,
+            cfg.n_expert_used,
+            cfg.max_n_ff_exp,
+            max_offloaded_sub_exp_bytes,
+        )?;
         let logits_dev = ctx.alloc_zeroed(spec_rows * cfg.vocab_size * 4)?;
         let argmax_dev = ctx.alloc_zeroed(spec_rows * 4)?;
         ctx.synchronize()?;
@@ -918,7 +976,9 @@ impl Qwen4ExpCudaRunner {
             parallel_name: String::new(),
             parallel_lora_slot: None,
         };
-        let moe = CudaMoeLayer::upload_with_offload(&self.ctx, &moe_view, d, false)?;
+        let (free_for_mtp, _) = self.ctx.mem_info()?;
+        let mtp_moe_host = free_for_mtp < moe_weight_bytes(&moe_view) + 256 * 1024 * 1024;
+        let moe = CudaMoeLayer::upload_with_offload(&self.ctx, &moe_view, d, mtp_moe_host)?;
 
         let mtp = CudaQwen4Mtp {
             norm_emb,
@@ -993,6 +1053,104 @@ impl Qwen4ExpCudaRunner {
         self.ctx.synchronize()
     }
 
+    #[inline]
+    fn prefetch_ple_row(ptr: *const u8, rb: usize) {
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: `_mm_prefetch` is a non-faulting CPU cache hint instruction.
+        unsafe {
+            core::arch::x86_64::_mm_prefetch(
+                ptr.cast::<core::ffi::c_char>(),
+                core::arch::x86_64::_MM_HINT_T0,
+            );
+            if rb > 64 {
+                core::arch::x86_64::_mm_prefetch(
+                    ptr.add(64).cast::<core::ffi::c_char>(),
+                    core::arch::x86_64::_MM_HINT_T0,
+                );
+            }
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = (ptr, rb);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    fn stage_ple_token_row(
+        seq_tokens: &[u32],
+        cfg: &tm_models::Qwen4ExpConfig,
+        ple_bytes: &[u8],
+        dtype: tm_core::DType,
+        hd: usize,
+        rb: usize,
+        pos: usize,
+        tok: u32,
+        dst: &mut [f32],
+    ) {
+        let ng = cfg.ple_ngram_size;
+        let per_g = cfg.ple_heads_per_ngram;
+        let eos = cfg.ple_eos_token_id;
+        let mut ctx_toks = [0u64; 8];
+        ctx_toks[0] = tok as u64;
+        let mut cut = false;
+        for (s, ct) in ctx_toks.iter_mut().enumerate().take(ng).skip(1) {
+            let prev = if cut || pos < s {
+                None
+            } else {
+                Some(seq_tokens[pos - s])
+            };
+            match prev {
+                None => {
+                    cut = true;
+                    *ct = eos as u64;
+                }
+                Some(pt) => {
+                    if pt == eos {
+                        cut = true;
+                    }
+                    *ct = if cut { eos as u64 } else { pt as u64 };
+                }
+            }
+        }
+
+        // Phase 1: precompute all 16 N-gram row offsets on stack (`0` heap allocs!) and issue
+        // parallel DDR5 cache-line prefetches (`MLP = 16-32` instead of serial `MLP = 1`!).
+        let mut pairs = [(0usize, 0usize); 32];
+        let mut n_pairs = 0usize;
+        for n in 2..=ng {
+            let mut mixed = ctx_toks[0].wrapping_mul(cfg.ple_layer_multipliers[0]);
+            for (j, &cj) in ctx_toks.iter().enumerate().take(n).skip(1) {
+                mixed ^= cj.wrapping_mul(cfg.ple_layer_multipliers[j]);
+            }
+            let base = (n - 2) * per_g;
+            for g in 0..per_g {
+                let h_i = base + g;
+                let row =
+                    (mixed % cfg.ple_head_vocab_sizes[h_i] + cfg.ple_head_offsets[h_i]) as usize;
+                let byte_off = row * rb;
+                Self::prefetch_ple_row(ple_bytes[byte_off..].as_ptr(), rb);
+                if n_pairs < pairs.len() {
+                    pairs[n_pairs] = (byte_off, h_i);
+                    n_pairs += 1;
+                } else {
+                    tm_core::dequantize_row_bytes(
+                        dtype,
+                        &ple_bytes[byte_off..byte_off + rb],
+                        &mut dst[h_i * hd..(h_i + 1) * hd],
+                    );
+                }
+            }
+        }
+
+        // Phase 2: dequantize prefetched rows into pinned host memory (`0-ULP` bit-exact).
+        for &(byte_off, h_i) in &pairs[..n_pairs] {
+            tm_core::dequantize_row_bytes(
+                dtype,
+                &ple_bytes[byte_off..byte_off + rb],
+                &mut dst[h_i * hd..(h_i + 1) * hd],
+            );
+        }
+    }
+
     fn stage_ple_to_gpu(&mut self, token_ids: &[u32], start_pos: usize) -> Result<(), CudaError> {
         for (i, &tid) in token_ids.iter().enumerate() {
             self.seq_tokens[start_pos + i] = tid;
@@ -1002,54 +1160,50 @@ impl Qwen4ExpCudaRunner {
         };
         let (_, ple_bytes) = ple_f.tensor_bytes("per_layer_token_embd.weight", "global")?;
         let n_tok = token_ids.len();
-        let ng = self.cfg.ple_ngram_size;
-        let per_g = self.cfg.ple_heads_per_ngram;
-        let eos = self.cfg.ple_eos_token_id;
         let rb = dtype.row_bytes(hd);
         let d = self.cfg.n_embd;
-        let mut ctx_toks = [0u64; 8];
+        let seq_ref: &[u32] = &self.seq_tokens;
+        let cfg_ref = &self.cfg;
+        let dst_all = self.pinned_ple.as_f32_slice_mut(n_tok * d);
 
-        for (i, &tok) in token_ids.iter().enumerate().take(n_tok) {
-            let pos = start_pos + i;
-            ctx_toks[0] = tok as u64;
-            let mut cut = false;
-            for (s, ct) in ctx_toks.iter_mut().enumerate().take(ng).skip(1) {
-                let prev = if cut || pos < s {
-                    None
-                } else {
-                    Some(self.seq_tokens[pos - s])
-                };
-                match prev {
-                    None => {
-                        cut = true;
-                        *ct = eos as u64;
-                    }
-                    Some(pt) => {
-                        if pt == eos {
-                            cut = true;
+        if n_tok >= 32 && d > 0 {
+            let n_workers = n_tok.div_ceil(32).min(8);
+            let chunk_toks = n_tok.div_ceil(n_workers);
+            std::thread::scope(|s| {
+                for (w_i, dst_chunk) in dst_all.chunks_mut(chunk_toks * d).enumerate() {
+                    let t_start = w_i * chunk_toks;
+                    let t_end = (t_start + chunk_toks).min(n_tok);
+                    let sub_toks = &token_ids[t_start..t_end];
+                    s.spawn(move || {
+                        for (k, &tok) in sub_toks.iter().enumerate() {
+                            Self::stage_ple_token_row(
+                                seq_ref,
+                                cfg_ref,
+                                ple_bytes,
+                                dtype,
+                                hd,
+                                rb,
+                                start_pos + t_start + k,
+                                tok,
+                                &mut dst_chunk[k * d..(k + 1) * d],
+                            );
                         }
-                        *ct = if cut { eos as u64 } else { pt as u64 };
-                    }
+                    });
                 }
-            }
-            let dst_all = self.pinned_ple.as_f32_slice_mut(n_tok * d);
-            let dst = &mut dst_all[i * d..(i + 1) * d];
-            for n in 2..=ng {
-                let mut mixed = ctx_toks[0].wrapping_mul(self.cfg.ple_layer_multipliers[0]);
-                for (j, &cj) in ctx_toks.iter().enumerate().take(n).skip(1) {
-                    mixed ^= cj.wrapping_mul(self.cfg.ple_layer_multipliers[j]);
-                }
-                let base = (n - 2) * per_g;
-                for g in 0..per_g {
-                    let h_i = base + g;
-                    let row = (mixed % self.cfg.ple_head_vocab_sizes[h_i]
-                        + self.cfg.ple_head_offsets[h_i]) as usize;
-                    tm_core::dequantize_row_bytes(
-                        dtype,
-                        &ple_bytes[row * rb..(row + 1) * rb],
-                        &mut dst[h_i * hd..(h_i + 1) * hd],
-                    );
-                }
+            });
+        } else {
+            for (i, &tok) in token_ids.iter().enumerate().take(n_tok) {
+                Self::stage_ple_token_row(
+                    seq_ref,
+                    cfg_ref,
+                    ple_bytes,
+                    dtype,
+                    hd,
+                    rb,
+                    start_pos + i,
+                    tok,
+                    &mut dst_all[i * d..(i + 1) * d],
+                );
             }
         }
         self.ple_emb_buf

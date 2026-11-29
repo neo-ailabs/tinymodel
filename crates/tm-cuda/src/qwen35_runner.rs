@@ -16,7 +16,8 @@ use crate::driver::{
 use crate::kernels::{BLOCK_Q8_1_BYTES, CudaKernels, CudaMat};
 use crate::llama_runner::{
     CudaMoeLayer, CudaMoeScratch, CudaProfileReport, CudaStageStat, MAX_CUDA_BATCH,
-    moe_expert_only_bytes, moe_weight_bytes, plan_moe_host_offload_count, upload_mat,
+    moe_expert_only_bytes, moe_weight_bytes, plan_moe_layer_placement, try_load_expert_profile,
+    upload_mat,
 };
 
 #[allow(clippy::large_enum_variant)]
@@ -227,18 +228,31 @@ impl Qwen35CudaRunner {
         }
 
         let (free_vram, _) = ctx.mem_info()?;
-        let needed_bytes = weight_bytes + state_bytes + 64 * 1024 * 1024;
-        let offload_moe_count =
-            plan_moe_host_offload_count(free_vram, needed_bytes, &moe_exp_sizes);
-        let offloaded_bytes: usize = moe_exp_sizes.iter().rev().take(offload_moe_count).sum();
-        if needed_bytes.saturating_sub(offloaded_bytes) > free_vram {
+        let reserve = if moe_exp_sizes.is_empty() {
+            64 * 1024 * 1024
+        } else {
+            512 * 1024 * 1024
+        };
+        let needed_bytes = weight_bytes + state_bytes + reserve;
+        let expert_profile = if moe_exp_sizes.is_empty() {
+            None
+        } else {
+            try_load_expert_profile(gguf.path(), moe_exp_sizes.len(), cfg.n_expert)
+        };
+        let Some(moe_placement) = plan_moe_layer_placement(
+            free_vram,
+            needed_bytes,
+            &moe_exp_sizes,
+            cfg.n_expert,
+            expert_profile.as_deref(),
+        ) else {
             return Err(CudaError::OutOfDeviceMemory {
                 needed_mib: needed_bytes as f64 / (1024.0 * 1024.0),
                 free_mib: free_vram as f64 / (1024.0 * 1024.0),
                 max_ctx,
                 device: ctx.info().name.clone(),
             });
-        }
+        };
 
         let token_embd = upload_mat(&ctx, &cpu_m.token_embd)?;
         let output_norm = ctx.alloc_from_f32(&cpu_m.output_norm)?;
@@ -252,7 +266,9 @@ impl Qwen35CudaRunner {
 
         let spec_rows = MAX_SPEC_WINDOW + 1;
         let upload_one_layer = |l: &Qwen35LayerWeights<'_>,
-                                host_map_moe: bool|
+                                host_map_moe: bool,
+                                slot_ovr: Option<usize>,
+                                prof_row: Option<&[u64]>|
          -> Result<CudaQwen35Layer, CudaError> {
             let attn = match &l.attn {
                 Qwen35AttnWeights::FullAttn {
@@ -311,9 +327,16 @@ impl Qwen35CudaRunner {
                     w_up: upload_mat(&ctx, w_up)?,
                     w_down: upload_mat(&ctx, w_down)?,
                 },
-                Qwen35FfnWeights::Moe(moe) => CudaQwen35Ffn::Moe(Box::new(
-                    CudaMoeLayer::upload_with_offload(&ctx, moe, cfg.n_embd, host_map_moe)?,
-                )),
+                Qwen35FfnWeights::Moe(moe) => {
+                    CudaQwen35Ffn::Moe(Box::new(CudaMoeLayer::upload_with_offload_and_cache(
+                        &ctx,
+                        moe,
+                        cfg.n_embd,
+                        host_map_moe,
+                        slot_ovr,
+                        prof_row,
+                    )?))
+                }
             };
             Ok(CudaQwen35Layer {
                 attn_norm: ctx.alloc_from_f32(&l.attn_norm)?,
@@ -323,18 +346,38 @@ impl Qwen35CudaRunner {
             })
         };
 
-        let total_moe_layers = moe_exp_sizes.len();
         let mut moe_seen = 0usize;
+        let mut offload_moe_count = 0usize;
+        let mut max_offloaded_sub_exp_bytes = 0usize;
         let mut layers = Vec::with_capacity(cfg.n_layers);
-        for l in &cpu_m.layers {
-            let host_map = if matches!(l.ffn, Qwen35FfnWeights::Moe(_)) {
-                let hm = moe_seen + offload_moe_count >= total_moe_layers;
+        for (il, l) in cpu_m.layers.iter().enumerate() {
+            let (host_map, slot_ovr, prof_row) = if matches!(l.ffn, Qwen35FfnWeights::Moe(_)) {
+                let (hm, so) = moe_placement
+                    .get(moe_seen)
+                    .copied()
+                    .unwrap_or((false, None));
+                let pr = expert_profile
+                    .as_deref()
+                    .and_then(|p| p.get(moe_seen * cfg.n_expert..(moe_seen + 1) * cfg.n_expert));
                 moe_seen += 1;
-                hm
+                (hm, so, pr)
             } else {
-                false
+                (false, None, None)
             };
-            layers.push(upload_one_layer(l, host_map)?);
+            let uploaded = upload_one_layer(l, host_map, slot_ovr, prof_row)?;
+            if let CudaQwen35Ffn::Moe(ref m) = uploaded.ffn
+                && m.host_mapped
+            {
+                offload_moe_count += 1;
+                max_offloaded_sub_exp_bytes =
+                    max_offloaded_sub_exp_bytes.max(m.max_single_sub_exp_bytes());
+            }
+            if gguf.shard_count() > 1 && matches!(l.ffn, Qwen35FfnWeights::Moe(_)) {
+                gguf.drop_tensor_page_cache(&format!("blk.{il}.ffn_gate_exps.weight"));
+                gguf.drop_tensor_page_cache(&format!("blk.{il}.ffn_up_exps.weight"));
+                gguf.drop_tensor_page_cache(&format!("blk.{il}.ffn_down_exps.weight"));
+            }
+            layers.push(uploaded);
         }
 
         let mtp = if let Some(ref mtp_w) = cpu_m.mtp {
@@ -346,7 +389,7 @@ impl Qwen35CudaRunner {
                 hnorm: ctx.alloc_from_f32(&mtp_w.hnorm)?,
                 eh_proj,
                 shared_head_norm: ctx.alloc_from_f32(&mtp_w.shared_head_norm)?,
-                layer: upload_one_layer(&mtp_w.layer, false)?,
+                layer: upload_one_layer(&mtp_w.layer, false, None, None)?,
                 hlast: ctx.alloc_zeroed(cfg.n_embd * 4)?,
                 last_hmtp: ctx.alloc_zeroed(cfg.n_embd * 4)?,
                 fix_seeds: ctx.alloc_zeroed(MAX_SPEC_WINDOW * cfg.n_embd * 4)?,
@@ -392,12 +435,13 @@ impl Qwen35CudaRunner {
         let hb2 = ctx.alloc_zeroed(MAX_CUDA_BATCH * ff_max.max(1) * 4)?;
         let xq_scratch = ctx.alloc_zeroed(MAX_CUDA_BATCH * (max_cols / 32) * BLOCK_Q8_1_BYTES)?;
         let moe_scratch = if cfg.n_expert > 0 {
-            Some(CudaMoeScratch::alloc(
+            Some(CudaMoeScratch::alloc_with_stage(
                 &ctx,
                 cfg.n_embd,
                 cfg.n_expert,
                 cfg.n_expert_used,
                 cfg.max_n_ff_exp,
+                max_offloaded_sub_exp_bytes,
             )?)
         } else {
             None

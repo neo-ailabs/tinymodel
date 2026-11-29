@@ -6,8 +6,9 @@
 
 use tm_core::{
     BlockIQ2XXS, BlockIQ3XXS, BlockIQ4NL, BlockNvFp4, BlockQ2_0, BlockQ4_0, BlockQ4_0x4, BlockQ4_1,
-    BlockQ5K, BlockQ6K, BlockQ8_0, BlockQ8_1, BlockQ8K, BlockTQ2_0, DType, QK_K, QK_NVFP4, QK2_0,
-    QK4_0, QK4_1, QK4_NL, QK8_0, dequantize_q4_0x4_single_row, dequantize_row_bytes, f16_to_f32,
+    BlockQ5_1, BlockQ5K, BlockQ6K, BlockQ8_0, BlockQ8_1, BlockQ8K, BlockTQ2_0, DType, QK_K,
+    QK_NVFP4, QK2_0, QK4_0, QK4_1, QK4_NL, QK5_1, QK8_0, dequantize_q4_0x4_single_row,
+    dequantize_row_bytes, f16_to_f32,
 };
 
 use crate::{KernelTable, ThreadPool, generic};
@@ -348,6 +349,36 @@ pub fn matvec_f32(
                 let o =
                     unsafe { core::slice::from_raw_parts_mut((out_ptr as *mut f32).add(r0), len) };
                 (kt.gemv_q4_1_q8_1)(
+                    &w[r0 * cols_blocks..r1 * cols_blocks],
+                    xq_ref,
+                    o,
+                    len,
+                    cols_blocks,
+                );
+            });
+        }
+        DType::Q5_1 => {
+            let cols_blocks = cols / QK5_1;
+            let xq = &mut scratch.q8_1[..cols_blocks];
+            (kt.quantize_q8_1)(x, xq);
+            let xq_ref: &[BlockQ8_1] = xq;
+            assert!(
+                (w_bytes.as_ptr() as usize).is_multiple_of(core::mem::align_of::<BlockQ5_1>()),
+                "Q5_1 tensor pointer misaligned"
+            );
+            // SAFETY: Length and alignment of `w_bytes` are verified above; `BlockQ5_1` is `#[repr(C)]` POD.
+            let w: &[BlockQ5_1] = unsafe {
+                core::slice::from_raw_parts(
+                    w_bytes.as_ptr() as *const BlockQ5_1,
+                    rows * cols_blocks,
+                )
+            };
+            pool.parallel_for(rows, chunk, |r0, r1| {
+                let len = r1 - r0;
+                // SAFETY: Disjoint `[r0..r1)` output ranges per parallel chunk.
+                let o =
+                    unsafe { core::slice::from_raw_parts_mut((out_ptr as *mut f32).add(r0), len) };
+                (kt.gemv_q5_1_q8_1)(
                     &w[r0 * cols_blocks..r1 * cols_blocks],
                     xq_ref,
                     o,

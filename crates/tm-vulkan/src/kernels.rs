@@ -136,6 +136,11 @@ pub(crate) fn normalize_vk_mat_bytes<'a>(
         DType::F16
         | DType::BF16
         | DType::Q2_0
+        | DType::Q5_0
+        | DType::Q5_1
+        | DType::Q3K
+        | DType::Q4K
+        | DType::Iq4Xs
         | DType::TQ2_0
         | DType::Iq2Xxs
         | DType::Iq3Xxs

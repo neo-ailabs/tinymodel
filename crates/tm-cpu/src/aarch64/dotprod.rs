@@ -8,8 +8,8 @@
 
 use core::arch::aarch64::*;
 use tm_core::{
-    BlockQ4_0, BlockQ4_0x4, BlockQ4_1, BlockQ5K, BlockQ6K, BlockQ8_0, BlockQ8_1, BlockQ8K, QK_K,
-    unpack_q5k_scales_mins,
+    BlockQ4_0, BlockQ4_0x4, BlockQ4_1, BlockQ5_1, BlockQ5K, BlockQ6K, BlockQ8_0, BlockQ8_1,
+    BlockQ8K, QK_K, unpack_q5k_scales_mins,
 };
 
 use super::asm::f16_to_f32_hw;
@@ -540,6 +540,72 @@ pub unsafe fn gemv_q4_1_q8_1(
             *out.get_unchecked_mut(r) =
                 vec_dot_q4_1_q8_1(&w[r * cols_blocks..(r + 1) * cols_blocks], x);
             r += 1;
+        }
+    }
+}
+
+/// ARMv8.2 `dotprod` `vec_dot_q5_1_q8_1` (`0-ULP` bit-exact with `generic::vec_dot_q5_1_q8_1`).
+///
+/// # Safety
+/// Caller must ensure CPU supports `dotprod` and `x.len() == y.len()`.
+#[target_feature(enable = "neon,dotprod")]
+pub unsafe fn vec_dot_q5_1_q8_1(x: &[BlockQ5_1], y: &[BlockQ8_1]) -> f32 {
+    debug_assert_eq!(x.len(), y.len());
+    const BIT_MASK: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+    const IDX_LO: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1];
+    const IDX_HI: [u8; 16] = [2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3];
+
+    let mut sumf = 0.0f32;
+    // SAFETY: Bounds checked via `zip`; `qs` has 16 (`Q5_1`) and 32 (`Q8_1`) bytes.
+    unsafe {
+        let m4b = vdupq_n_u8(0x0F);
+        let m10 = vdupq_n_u8(0x10);
+        let zero = vdupq_n_s32(0);
+        let bmask = vld1q_u8(BIT_MASK.as_ptr());
+        let idx_lo = vld1q_u8(IDX_LO.as_ptr());
+        let idx_hi = vld1q_u8(IDX_HI.as_ptr());
+
+        for (bx, by) in x.iter().zip(y.iter()) {
+            let v0 = vld1q_u8(bx.qs.as_ptr());
+            let qh_u8 = vreinterpretq_u8_u32(vsetq_lane_u32::<0>(
+                u32::from_le_bytes(bx.qh),
+                vdupq_n_u32(0),
+            ));
+            let h_lo = vandq_u8(vtstq_u8(vqtbl1q_u8(qh_u8, idx_lo), bmask), m10);
+            let h_hi = vandq_u8(vtstq_u8(vqtbl1q_u8(qh_u8, idx_hi), bmask), m10);
+
+            let x0l = vreinterpretq_s8_u8(vorrq_u8(vandq_u8(v0, m4b), h_lo));
+            let x0h = vreinterpretq_s8_u8(vorrq_u8(vshrq_n_u8::<4>(v0), h_hi));
+            let y0l = vld1q_s8(by.qs.as_ptr());
+            let y0h = vld1q_s8(by.qs.as_ptr().add(16));
+            let sumi = vaddvq_s32(vdotq_s32(vdotq_s32(zero, x0l, y0l), x0h, y0h));
+
+            sumf += (f16_to_f32_hw(bx.d) * f16_to_f32_hw(by.d)) * (sumi as f32)
+                + f16_to_f32_hw(bx.m) * f16_to_f32_hw(by.s);
+        }
+    }
+    sumf
+}
+
+/// ARMv8.2 `dotprod` `gemv_q5_1_q8_1` (`0-ULP` bit-exact with `generic::gemv_q5_1_q8_1`).
+///
+/// # Safety
+/// Caller must ensure CPU supports `dotprod` and buffer lengths match dimensions.
+#[target_feature(enable = "neon,dotprod")]
+pub unsafe fn gemv_q5_1_q8_1(
+    w: &[BlockQ5_1],
+    x: &[BlockQ8_1],
+    out: &mut [f32],
+    rows: usize,
+    cols_blocks: usize,
+) {
+    assert_eq!(w.len(), rows * cols_blocks);
+    assert_eq!(x.len(), cols_blocks);
+    assert_eq!(out.len(), rows);
+    // SAFETY: `dotprod` guaranteed by caller.
+    unsafe {
+        for (r, slot) in out.iter_mut().enumerate() {
+            *slot = vec_dot_q5_1_q8_1(&w[r * cols_blocks..(r + 1) * cols_blocks], x);
         }
     }
 }

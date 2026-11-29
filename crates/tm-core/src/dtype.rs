@@ -21,6 +21,7 @@ pub const QK4_NL: usize = 32;
 /// Number of weights per `BlockQ4_0x4` (4 output rows x 32 columns).
 pub const QK4_0X4: usize = 128;
 pub const QK4_1: usize = 32;
+pub const QK5_1: usize = 32;
 /// Number of weights per `BlockQ8_0` / `BlockQ8_1`.
 pub const QK8_0: usize = 32;
 pub const QK8_1: usize = 32;
@@ -81,6 +82,7 @@ pub enum DType {
     Q4_0x4,
     Q4_1,
     Q5_0,
+    Q5_1,
     Q8_0,
     Q8_1,
     Q3K,
@@ -99,6 +101,7 @@ impl DType {
             2 => Some(DType::Q4_0),
             3 => Some(DType::Q4_1),
             6 => Some(DType::Q5_0),
+            7 => Some(DType::Q5_1),
             8 => Some(DType::Q8_0),
             9 => Some(DType::Q8_1),
             11 => Some(DType::Q3K),
@@ -127,6 +130,7 @@ impl DType {
             DType::Q4_0 => 2,
             DType::Q4_1 => 3,
             DType::Q5_0 => 6,
+            DType::Q5_1 => 7,
             DType::Q8_0 => 8,
             DType::Q8_1 => 9,
             DType::Q3K => 11,
@@ -163,6 +167,7 @@ impl DType {
             DType::Q4_0x4 => "q4_0x4",
             DType::Q4_1 => "q4_1",
             DType::Q5_0 => "q5_0",
+            DType::Q5_1 => "q5_1",
             DType::Q8_0 => "q8_0",
             DType::Q8_1 => "q8_1",
             DType::Q3K => "q3_k",
@@ -190,6 +195,7 @@ impl DType {
             "q4_0x4" | "q4_0_4x8" => Some(DType::Q4_0x4),
             "q4_1" => Some(DType::Q4_1),
             "q5_0" => Some(DType::Q5_0),
+            "q5_1" => Some(DType::Q5_1),
             "q8_0" | "q8" => Some(DType::Q8_0),
             "q3_k" => Some(DType::Q3K),
             "q4_k" => Some(DType::Q4K),
@@ -209,6 +215,7 @@ impl DType {
             DType::Iq4Nl => QK4_NL,
             DType::Q4_0x4 => QK4_0X4,
             DType::Q4_1 => QK4_1,
+            DType::Q5_1 => QK5_1,
             DType::Q8_0 => QK8_0,
             DType::Q8_1 => QK8_1,
             DType::TQ2_0
@@ -239,6 +246,7 @@ impl DType {
             DType::Q4_0x4 => core::mem::size_of::<BlockQ4_0x4>(),
             DType::Q4_1 => core::mem::size_of::<BlockQ4_1>(),
             DType::Q5_0 => 22,
+            DType::Q5_1 => core::mem::size_of::<BlockQ5_1>(),
             DType::Q8_0 => core::mem::size_of::<BlockQ8_0>(),
             DType::Q8_1 => core::mem::size_of::<BlockQ8_1>(),
             DType::Q3K => 110,
@@ -402,6 +410,16 @@ pub struct BlockQ4_1 {
     pub d: u16,
     pub m: u16,
     pub qs: [u8; QK4_1 / 2],
+}
+
+/// 5-bit asymmetric quantization block (`ggml_type = 7`, 32 weights in 24 bytes): `w = q5 * d + m`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockQ5_1 {
+    pub d: u16,
+    pub m: u16,
+    pub qh: [u8; 4],
+    pub qs: [u8; QK5_1 / 2],
 }
 
 /// 8-bit symmetric quantization block (32 weights in 34 bytes).
@@ -837,6 +855,21 @@ pub fn dequantize_row_bytes(dtype: DType, src: &[u8], dst: &mut [f32]) {
                     let qs = blk[6 + j];
                     dst[base + j] = ((((qs & 0x0F) | xh0) as i32) - 16) as f32 * d;
                     dst[base + j + 16] = ((((qs >> 4) | xh1) as i32) - 16) as f32 * d;
+                }
+            }
+        }
+        DType::Q5_1 => {
+            for (ib, blk) in src.as_chunks::<24>().0.iter().enumerate() {
+                let d = f16_to_f32(u16::from_le_bytes([blk[0], blk[1]]));
+                let m = f16_to_f32(u16::from_le_bytes([blk[2], blk[3]]));
+                let qh = u32::from_le_bytes([blk[4], blk[5], blk[6], blk[7]]);
+                let base = ib * QK5_1;
+                for j in 0..16 {
+                    let xh0 = (((qh >> j) & 1) << 4) as u8;
+                    let xh1 = (((qh >> (j + 16)) & 1) << 4) as u8;
+                    let qs = blk[8 + j];
+                    dst[base + j] = (((qs & 0x0F) | xh0) as f32) * d + m;
+                    dst[base + j + 16] = (((qs >> 4) | xh1) as f32) * d + m;
                 }
             }
         }

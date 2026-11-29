@@ -7,9 +7,9 @@
 
 use tm_core::{
     BlockIQ2XXS, BlockIQ3XXS, BlockIQ4NL, BlockNvFp4, BlockQ2_0, BlockQ4_0, BlockQ4_0x4, BlockQ4_1,
-    BlockQ5K, BlockQ6K, BlockQ8_0, BlockQ8_1, BlockQ8K, BlockTQ2_0, IQ2XXS_GRID, IQ3XXS_GRID,
-    KSIGNS_IQ2XS, KVALUES_FP4, KVALUES_IQ4NL, QK_K, QK_NVFP4_SUB, QK4_0, QK4_NL, QK8_0, QK8_1,
-    UE4M3_TO_F32_LUT, f16_to_f32, unpack_q5k_scales_mins,
+    BlockQ5_1, BlockQ5K, BlockQ6K, BlockQ8_0, BlockQ8_1, BlockQ8K, BlockTQ2_0, IQ2XXS_GRID,
+    IQ3XXS_GRID, KSIGNS_IQ2XS, KVALUES_FP4, KVALUES_IQ4NL, QK_K, QK_NVFP4_SUB, QK4_0, QK4_NL,
+    QK8_0, QK8_1, UE4M3_TO_F32_LUT, f16_to_f32, unpack_q5k_scales_mins,
 };
 
 /// Scalar dot product between one row of `BlockQ4_0` and one vector of `BlockQ8_0`.
@@ -93,6 +93,36 @@ pub fn vec_dot_q4_1_q8_1(x: &[BlockQ4_1], y: &[BlockQ8_1]) -> f32 {
             let byte = bx.qs[j];
             let v0 = (byte & 0x0F) as i32;
             let v1 = (byte >> 4) as i32;
+
+            sumi0 += v0 * (by.qs[j] as i32);
+            sumi1 += v1 * (by.qs[j + QK8_1 / 2] as i32);
+        }
+
+        let sumi = sumi0 + sumi1;
+        sumf += (f16_to_f32(bx.d) * f16_to_f32(by.d)) * (sumi as f32)
+            + f16_to_f32(bx.m) * f16_to_f32(by.s);
+    }
+
+    sumf
+}
+
+/// Scalar dot product between `BlockQ5_1` and `BlockQ8_1`.
+#[inline]
+pub fn vec_dot_q5_1_q8_1(x: &[BlockQ5_1], y: &[BlockQ8_1]) -> f32 {
+    debug_assert_eq!(x.len(), y.len());
+    let mut sumf = 0.0f32;
+
+    for (bx, by) in x.iter().zip(y.iter()) {
+        let qh = u32::from_le_bytes(bx.qh);
+        let mut sumi0: i32 = 0;
+        let mut sumi1: i32 = 0;
+
+        for j in 0..(QK8_1 / 2) {
+            let byte = bx.qs[j];
+            let xh0 = (((qh >> j) & 1) << 4) as i32;
+            let xh1 = (((qh >> (j + 16)) & 1) << 4) as i32;
+            let v0 = ((byte & 0x0F) as i32) | xh0;
+            let v1 = ((byte >> 4) as i32) | xh1;
 
             sumi0 += v0 * (by.qs[j] as i32);
             sumi1 += v1 * (by.qs[j + QK8_1 / 2] as i32);
@@ -279,6 +309,22 @@ pub fn gemv_q4_1_q8_1(
     assert_eq!(out.len(), rows);
     for r in 0..rows {
         out[r] = vec_dot_q4_1_q8_1(&w[r * cols_blocks..(r + 1) * cols_blocks], x);
+    }
+}
+
+/// Scalar GEMV for `Q5_1 x Q8_1`.
+pub fn gemv_q5_1_q8_1(
+    w: &[BlockQ5_1],
+    x: &[BlockQ8_1],
+    out: &mut [f32],
+    rows: usize,
+    cols_blocks: usize,
+) {
+    assert_eq!(w.len(), rows * cols_blocks);
+    assert_eq!(x.len(), cols_blocks);
+    assert_eq!(out.len(), rows);
+    for r in 0..rows {
+        out[r] = vec_dot_q5_1_q8_1(&w[r * cols_blocks..(r + 1) * cols_blocks], x);
     }
 }
 

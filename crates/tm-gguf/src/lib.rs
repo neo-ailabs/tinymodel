@@ -366,9 +366,33 @@ impl GgufFile {
         Self::parse(path_buf, Backing::Mmap(mmap))
     }
 
-    /// Opens and memory-maps a GGUF file (or all `-NNNNN-of-MMMMM.gguf` shards automatically) from disk.
+    /// Opens and memory-maps a GGUF file (or directory / all `-NNNNN-of-MMMMM.gguf` shards automatically) from disk.
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self, GgufError> {
-        let path_buf = path.as_ref().to_path_buf();
+        let mut path_buf = path.as_ref().to_path_buf();
+        if path_buf.is_dir() {
+            let dir_str = path_buf.display().to_string();
+            let mut ggufs: Vec<PathBuf> = std::fs::read_dir(&path_buf)
+                .map_err(|source| GgufError::Io {
+                    path: dir_str.clone(),
+                    source,
+                })?
+                .filter_map(|e| e.ok().map(|d| d.path()))
+                .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("gguf"))
+                .collect();
+            ggufs.sort();
+            if let Some(first_split) = ggufs
+                .iter()
+                .find(|p| {
+                    p.file_name()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|n| n.contains("-00001-of-"))
+                })
+                .cloned()
+                .or_else(|| ggufs.into_iter().next())
+            {
+                path_buf = first_split;
+            }
+        }
         if let Some(shard_paths) = resolve_split_gguf_paths(&path_buf) {
             let mut primary = Self::open_single_mmap(shard_paths[0].clone())?;
             primary.extra_shards.reserve(shard_paths.len() - 1);
@@ -632,6 +656,44 @@ impl GgufFile {
             self.extra_shards[info.shard_idx - 1].1
         };
         d_off + info.offset
+    }
+
+    /// Advises the OS kernel (`MADV_DONTNEED`) that a tensor's read-only mmap pages have already
+    /// been copied into GPU VRAM or pinned host RAM and can be reclaimed immediately from page cache
+    /// (preventing double-residency against Linux cgroup v2 `memory.max` on 100GB+ MoE models).
+    pub fn drop_tensor_page_cache(&self, name: &str) {
+        #[cfg(unix)]
+        if let Some(info) = self.tensors.get(name) {
+            let start = self.tensor_file_offset(info);
+            let page = 4096usize;
+            let aligned_start = start.next_multiple_of(page);
+            let end = (start + info.byte_len) & !(page - 1);
+            if end > aligned_start {
+                let backing = if info.shard_idx == 0 {
+                    &self.backing
+                } else {
+                    &self.extra_shards[info.shard_idx - 1].2
+                };
+                match backing {
+                    Backing::Mmap(m) => {
+                        // SAFETY: `m` is an immutable file-backed read-only `Mmap`; `MADV_DONTNEED` on a
+                        // read-only file mapping only releases clean OS page-cache pages, preserving
+                        // identical file contents if ever faulted again.
+                        let _ = unsafe {
+                            m.unchecked_advise_range(
+                                memmap2::UncheckedAdvice::DontNeed,
+                                aligned_start,
+                                end - aligned_start,
+                            )
+                        };
+                    }
+                    #[cfg(test)]
+                    Backing::Owned(_) => {}
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = name;
     }
 
     pub fn metadata(&self) -> &HashMap<String, MetadataValue> {

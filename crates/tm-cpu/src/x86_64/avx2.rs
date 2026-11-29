@@ -17,8 +17,8 @@
 
 use core::arch::x86_64::*;
 use tm_core::{
-    BlockNvFp4, BlockQ4_0, BlockQ4_0x4, BlockQ5K, BlockQ8_0, BlockQ8K, QK8_0, UE4M3_TO_F32_LUT,
-    f16_to_f32, unpack_q5k_scales_mins,
+    BlockNvFp4, BlockQ4_0, BlockQ4_0x4, BlockQ5_1, BlockQ5K, BlockQ8_0, BlockQ8_1, BlockQ8K, QK8_0,
+    UE4M3_TO_F32_LUT, f16_to_f32, unpack_q5k_scales_mins,
 };
 
 use crate::generic;
@@ -2088,6 +2088,77 @@ pub unsafe fn gemv_q5_k_q8_k(
     unsafe {
         for (r, slot) in out.iter_mut().enumerate() {
             *slot = vec_dot_q5_k_q8_k(&w[r * cols_blocks..(r + 1) * cols_blocks], x);
+        }
+    }
+}
+
+/// `AVX2` `vec_dot_q5_1_q8_1` (`0-ULP` bit-exact with `generic::vec_dot_q5_1_q8_1`).
+///
+/// # Safety
+/// Caller must ensure `avx2` CPU feature is supported.
+#[target_feature(enable = "avx2")]
+pub unsafe fn vec_dot_q5_1_q8_1(x: &[BlockQ5_1], y: &[BlockQ8_1]) -> f32 {
+    debug_assert_eq!(x.len(), y.len());
+    const SHUF_QH: [i8; 32] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3,
+        3, 3,
+    ];
+    const BIT_MASK: [u8; 32] = [
+        1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128, 1,
+        2, 4, 8, 16, 32, 64, 128,
+    ];
+
+    let mut sumf = 0.0f32;
+    // SAFETY: `avx2` guaranteed by caller; slices bounded by `BlockQ5_1` (16B `qs`) and `BlockQ8_1` (32B `qs`).
+    unsafe {
+        let m0f = _mm256_set1_epi8(0x0F);
+        let m10 = _mm256_set1_epi8(0x10);
+        let ones16 = _mm256_set1_epi16(1);
+        let shuf = _mm256_loadu_si256(SHUF_QH.as_ptr().cast::<__m256i>());
+        let bmask = _mm256_loadu_si256(BIT_MASK.as_ptr().cast::<__m256i>());
+
+        for (bx, by) in x.iter().zip(y.iter()) {
+            let ql128 = _mm_loadu_si128(bx.qs.as_ptr().cast::<__m128i>());
+            let ql256 = _mm256_set_m128i(_mm_srli_epi16::<4>(ql128), ql128);
+            let q4 = _mm256_and_si256(ql256, m0f);
+
+            let qh_bcast = _mm256_set1_epi32(i32::from_le_bytes(bx.qh));
+            let qh_bytes = _mm256_shuffle_epi8(qh_bcast, shuf);
+            let qh_bits = _mm256_and_si256(
+                _mm256_cmpeq_epi8(_mm256_and_si256(qh_bytes, bmask), bmask),
+                m10,
+            );
+            let q5 = _mm256_or_si256(q4, qh_bits);
+
+            let q8 = _mm256_loadu_si256(by.qs.as_ptr().cast::<__m256i>());
+            let sumi = hsum_epi32_avx2(_mm256_madd_epi16(_mm256_maddubs_epi16(q5, q8), ones16));
+
+            sumf += (f16_to_f32(bx.d) * f16_to_f32(by.d)) * (sumi as f32)
+                + f16_to_f32(bx.m) * f16_to_f32(by.s);
+        }
+    }
+    sumf
+}
+
+/// `AVX2` `gemv_q5_1_q8_1` (`0-ULP` bit-exact with `generic::gemv_q5_1_q8_1`).
+///
+/// # Safety
+/// Caller must ensure `avx2` CPU feature is supported.
+#[target_feature(enable = "avx2")]
+pub unsafe fn gemv_q5_1_q8_1(
+    w: &[BlockQ5_1],
+    x: &[BlockQ8_1],
+    out: &mut [f32],
+    rows: usize,
+    cols_blocks: usize,
+) {
+    assert_eq!(w.len(), rows * cols_blocks);
+    assert_eq!(x.len(), cols_blocks);
+    assert_eq!(out.len(), rows);
+    // SAFETY: `avx2` guaranteed by caller.
+    unsafe {
+        for (r, slot) in out.iter_mut().enumerate() {
+            *slot = vec_dot_q5_1_q8_1(&w[r * cols_blocks..(r + 1) * cols_blocks], x);
         }
     }
 }

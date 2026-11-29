@@ -23,6 +23,7 @@ pub fn dtype_cuda_tag(dt: DType) -> Result<i32, CudaError> {
         DType::Q4_0 => Ok(2),
         DType::Q4_1 => Ok(3),
         DType::Q5_0 => Ok(6),
+        DType::Q5_1 => Ok(7),
         DType::Q8_0 => Ok(8),
         DType::Q3K => Ok(11),
         DType::Q4K => Ok(12),
@@ -46,6 +47,7 @@ pub fn is_q8_1_mmvq_dtype(dt: DType) -> bool {
             | DType::Q4_0
             | DType::Q4_1
             | DType::Q5_0
+            | DType::Q5_1
             | DType::Q8_0
             | DType::Q3K
             | DType::Q4K
@@ -83,6 +85,7 @@ pub struct CudaKernels {
     pub mmvq_q4_0_q8_1: CUfunction,
     pub mmvq_q4_1_q8_1: Option<CUfunction>,
     pub mmvq_q5_0_q8_1: CUfunction,
+    pub mmvq_q5_1_q8_1: Option<CUfunction>,
     pub mmvq_q8_0_q8_1: CUfunction,
     pub mmvq_q3_k_q8_1: CUfunction,
     pub mmvq_q4_k_q8_1: CUfunction,
@@ -123,8 +126,13 @@ pub struct CudaKernels {
     pub moe_indexed_gemv_q8_1: CUfunction,
     pub moe_indexed_dual_gu_act_f32: CUfunction,
     pub moe_cache_tick_promote: CUfunction,
+    pub moe_cache_tick_decide: Option<CUfunction>,
+    pub moe_cache_exec_swap: Option<CUfunction>,
     pub moe_build_expert_buckets_u32: CUfunction,
+    pub moe_build_active_miss_list: Option<CUfunction>,
+    pub moe_stage_miss_wave: Option<CUfunction>,
     pub wmma_moe_grouped_f32: CUfunction,
+    pub wmma_moe_grouped_filtered_f32: Option<CUfunction>,
     pub moe_reduce_slots_f32: CUfunction,
     pub moe_indexed_gemv_f32: CUfunction,
     pub mtp_rms_norm_cat2_f32: CUfunction,
@@ -149,6 +157,7 @@ impl CudaKernels {
             mmvq_q4_0_q8_1: ctx.get_function("mmvq_q4_0_q8_1")?,
             mmvq_q4_1_q8_1: ctx.get_function("mmvq_q4_1_q8_1").ok(),
             mmvq_q5_0_q8_1: ctx.get_function("mmvq_q5_0_q8_1")?,
+            mmvq_q5_1_q8_1: ctx.get_function("mmvq_q5_1_q8_1").ok(),
             mmvq_q8_0_q8_1: ctx.get_function("mmvq_q8_0_q8_1")?,
             mmvq_q3_k_q8_1: ctx.get_function("mmvq_q3_k_q8_1")?,
             mmvq_q4_k_q8_1: ctx.get_function("mmvq_q4_k_q8_1")?,
@@ -190,8 +199,13 @@ impl CudaKernels {
             moe_indexed_gemv_q8_1: ctx.get_function("moe_indexed_gemv_q8_1")?,
             moe_indexed_dual_gu_act_f32: ctx.get_function("moe_indexed_dual_gu_act_f32")?,
             moe_cache_tick_promote: ctx.get_function("moe_cache_tick_promote")?,
+            moe_cache_tick_decide: ctx.get_function("moe_cache_tick_decide").ok(),
+            moe_cache_exec_swap: ctx.get_function("moe_cache_exec_swap").ok(),
             moe_build_expert_buckets_u32: ctx.get_function("moe_build_expert_buckets_u32")?,
+            moe_build_active_miss_list: ctx.get_function("moe_build_active_miss_list").ok(),
+            moe_stage_miss_wave: ctx.get_function("moe_stage_miss_wave").ok(),
             wmma_moe_grouped_f32: ctx.get_function("wmma_moe_grouped_f32")?,
+            wmma_moe_grouped_filtered_f32: ctx.get_function("wmma_moe_grouped_filtered_f32").ok(),
             moe_reduce_slots_f32: ctx.get_function("moe_reduce_slots_f32")?,
             moe_indexed_gemv_f32: ctx.get_function("moe_indexed_gemv_f32")?,
             mtp_rms_norm_cat2_f32: ctx.get_function("mtp_rms_norm_cat2_f32")?,
@@ -518,7 +532,53 @@ impl CudaKernels {
                         )?;
                     }
                 }
-                DType::F16 | DType::BF16 | DType::F32 | DType::Q4_1 | DType::NvFp4 => {
+                DType::Q5_1 if self.mmvq_q5_1_q8_1.is_some() => {
+                    let func = self.mmvq_q5_1_q8_1.expect("checked Some");
+                    let xq_sub = if q_ready && off == 0 && n_tok <= MMVQ_MAX_TOK {
+                        xq_ptr
+                    } else {
+                        self.launch_quantize_q8_1(ctx, x_sub, xq_ptr, w.cols, b)?;
+                        q_ready = false;
+                        xq_ptr
+                    };
+                    let coop_4w = b == 1 && w.cols >= 1024;
+                    let grid_x = if coop_4w {
+                        w.rows as u32
+                    } else {
+                        (w.rows as u32).div_ceil(4)
+                    };
+                    let mut p_w = w.ptr();
+                    let mut p_xq = xq_sub;
+                    let mut p_out = out_sub;
+                    let mut rows = w.rows as i32;
+                    let mut cols = w.cols as i32;
+                    let mut nt = b as i32;
+                    let mut args: [*mut c_void; 6] = [
+                        (&mut p_w as *mut CUdeviceptr).cast(),
+                        (&mut p_xq as *mut CUdeviceptr).cast(),
+                        (&mut p_out as *mut CUdeviceptr).cast(),
+                        (&mut rows as *mut i32).cast(),
+                        (&mut cols as *mut i32).cast(),
+                        (&mut nt as *mut i32).cast(),
+                    ];
+                    // SAFETY: Matches `mmvq_q5_1_q8_1` signature.
+                    unsafe {
+                        ctx.launch(
+                            "mmvq_q5_1_q8_1",
+                            func,
+                            (grid_x, 1, 1),
+                            (32, 4, 1),
+                            0,
+                            &mut args,
+                        )?;
+                    }
+                }
+                DType::F16
+                | DType::BF16
+                | DType::F32
+                | DType::Q4_1
+                | DType::Q5_1
+                | DType::NvFp4 => {
                     let coop_4w = b == 1
                         && w.cols >= 1024
                         && matches!(w.dtype, DType::BF16 | DType::F16 | DType::F32)
@@ -1604,6 +1664,205 @@ impl CudaKernels {
         }
     }
 
+    #[inline]
+    pub fn has_compact_moe_swap(&self) -> bool {
+        self.moe_cache_tick_decide.is_some() && self.moe_cache_exec_swap.is_some()
+    }
+
+    #[inline]
+    pub fn has_prefill_wave_staging(&self) -> bool {
+        self.moe_build_active_miss_list.is_some()
+            && self.moe_stage_miss_wave.is_some()
+            && self.wmma_moe_grouped_filtered_f32.is_some()
+    }
+
+    /// Launches capture-safe two-stage compact VRAM <-> Host Pinned Pool full-duplex swap
+    /// (`moe_cache_tick_decide` `(1,1,1)` + 32-SM `moe_cache_exec_swap` `(32,1,1)`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn launch_moe_cache_tick_swap(
+        &self,
+        ctx: &CudaContext,
+        top_ids_ptr: CUdeviceptr,
+        hit_counts_ptr: CUdeviceptr,
+        slot_of_exp_ptr: CUdeviceptr,
+        exp_of_vram_slot_ptr: CUdeviceptr,
+        exp_of_host_slot_ptr: CUdeviceptr,
+        swap_cmd_ptr: CUdeviceptr,
+        host_g_ptr: CUdeviceptr,
+        vram_g_ptr: CUdeviceptr,
+        g_exp_bytes: usize,
+        host_u_ptr: CUdeviceptr,
+        vram_u_ptr: CUdeviceptr,
+        u_exp_bytes: usize,
+        host_d_ptr: CUdeviceptr,
+        vram_d_ptr: CUdeviceptr,
+        d_exp_bytes: usize,
+        n_ent: usize,
+        n_expert: usize,
+        cache_slots: usize,
+        host_slots: usize,
+    ) -> Result<(), CudaError> {
+        let (Some(fn_decide), Some(fn_swap)) =
+            (self.moe_cache_tick_decide, self.moe_cache_exec_swap)
+        else {
+            return Ok(());
+        };
+        {
+            let mut pids = top_ids_ptr;
+            let mut phc = hit_counts_ptr;
+            let mut pso = slot_of_exp_ptr;
+            let mut pev = exp_of_vram_slot_ptr;
+            let mut peh = exp_of_host_slot_ptr;
+            let mut pcmd = swap_cmd_ptr;
+            let mut ne = n_ent as i32;
+            let mut nx = n_expert as i32;
+            let mut cs = cache_slots as i32;
+            let mut hs = host_slots as i32;
+            let mut args: [*mut c_void; 10] = [
+                (&mut pids as *mut CUdeviceptr).cast(),
+                (&mut phc as *mut CUdeviceptr).cast(),
+                (&mut pso as *mut CUdeviceptr).cast(),
+                (&mut pev as *mut CUdeviceptr).cast(),
+                (&mut peh as *mut CUdeviceptr).cast(),
+                (&mut pcmd as *mut CUdeviceptr).cast(),
+                (&mut ne as *mut i32).cast(),
+                (&mut nx as *mut i32).cast(),
+                (&mut cs as *mut i32).cast(),
+                (&mut hs as *mut i32).cast(),
+            ];
+            // SAFETY: Matches `moe_cache_tick_decide`.
+            unsafe {
+                ctx.launch(
+                    "moe_cache_tick_decide",
+                    fn_decide,
+                    (1, 1, 1),
+                    (256, 1, 1),
+                    0,
+                    &mut args,
+                )?;
+            }
+        }
+        {
+            let mut pcmd = swap_cmd_ptr;
+            let mut phg = host_g_ptr;
+            let mut pvg = vram_g_ptr;
+            let mut gb = g_exp_bytes;
+            let mut phu = host_u_ptr;
+            let mut pvu = vram_u_ptr;
+            let mut ub = u_exp_bytes;
+            let mut phd = host_d_ptr;
+            let mut pvd = vram_d_ptr;
+            let mut db = d_exp_bytes;
+            let mut args: [*mut c_void; 10] = [
+                (&mut pcmd as *mut CUdeviceptr).cast(),
+                (&mut phg as *mut CUdeviceptr).cast(),
+                (&mut pvg as *mut CUdeviceptr).cast(),
+                (&mut gb as *mut usize).cast(),
+                (&mut phu as *mut CUdeviceptr).cast(),
+                (&mut pvu as *mut CUdeviceptr).cast(),
+                (&mut ub as *mut usize).cast(),
+                (&mut phd as *mut CUdeviceptr).cast(),
+                (&mut pvd as *mut CUdeviceptr).cast(),
+                (&mut db as *mut usize).cast(),
+            ];
+            // SAFETY: Matches `moe_cache_exec_swap`.
+            unsafe {
+                ctx.launch(
+                    "moe_cache_exec_swap",
+                    fn_swap,
+                    (32, 1, 1),
+                    (256, 1, 1),
+                    0,
+                    &mut args,
+                )
+            }
+        }
+    }
+
+    pub fn launch_moe_build_active_miss_list(
+        &self,
+        ctx: &CudaContext,
+        exp_offs_ptr: CUdeviceptr,
+        slot_of_exp_ptr: CUdeviceptr,
+        miss_exp_ids_ptr: CUdeviceptr,
+        stage_slot_of_exp_ptr: CUdeviceptr,
+        out_n_miss_ptr: CUdeviceptr,
+        n_expert: usize,
+    ) -> Result<(), CudaError> {
+        let Some(func) = self.moe_build_active_miss_list else {
+            return Ok(());
+        };
+        let mut peo = exp_offs_ptr;
+        let mut pso = slot_of_exp_ptr;
+        let mut pmids = miss_exp_ids_ptr;
+        let mut psso = stage_slot_of_exp_ptr;
+        let mut pnm = out_n_miss_ptr;
+        let mut c_nx = n_expert as i32;
+        let mut args: [*mut c_void; 6] = [
+            (&mut peo as *mut CUdeviceptr).cast(),
+            (&mut pso as *mut CUdeviceptr).cast(),
+            (&mut pmids as *mut CUdeviceptr).cast(),
+            (&mut psso as *mut CUdeviceptr).cast(),
+            (&mut pnm as *mut CUdeviceptr).cast(),
+            (&mut c_nx as *mut i32).cast(),
+        ];
+        // SAFETY: Matches `moe_build_active_miss_list`.
+        unsafe {
+            ctx.launch(
+                "moe_build_active_miss_list",
+                func,
+                (1, 1, 1),
+                (256, 1, 1),
+                0,
+                &mut args,
+            )
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn launch_moe_stage_miss_wave(
+        &self,
+        ctx: &CudaContext,
+        host_exps_ptr: CUdeviceptr,
+        slot_of_exp_ptr: CUdeviceptr,
+        miss_exp_ids_ptr: CUdeviceptr,
+        d_n_miss_ptr: CUdeviceptr,
+        stage_buf_ptr: CUdeviceptr,
+        exp_bytes: usize,
+        wave_id: usize,
+    ) -> Result<(), CudaError> {
+        let Some(func) = self.moe_stage_miss_wave else {
+            return Ok(());
+        };
+        let mut phe = host_exps_ptr;
+        let mut pso = slot_of_exp_ptr;
+        let mut pmids = miss_exp_ids_ptr;
+        let mut pnm = d_n_miss_ptr;
+        let mut pst = stage_buf_ptr;
+        let mut eb = exp_bytes;
+        let mut wid = wave_id as i32;
+        let mut args: [*mut c_void; 7] = [
+            (&mut phe as *mut CUdeviceptr).cast(),
+            (&mut pso as *mut CUdeviceptr).cast(),
+            (&mut pmids as *mut CUdeviceptr).cast(),
+            (&mut pnm as *mut CUdeviceptr).cast(),
+            (&mut pst as *mut CUdeviceptr).cast(),
+            (&mut eb as *mut usize).cast(),
+            (&mut wid as *mut i32).cast(),
+        ];
+        // SAFETY: Matches `moe_stage_miss_wave`.
+        unsafe {
+            ctx.launch(
+                "moe_stage_miss_wave",
+                func,
+                (64, 4, 1),
+                (256, 1, 1),
+                0,
+                &mut args,
+            )
+        }
+    }
+
     pub fn launch_moe_build_expert_buckets(
         &self,
         ctx: &CudaContext,
@@ -1716,6 +1975,124 @@ impl CudaKernels {
             ctx.launch(
                 "wmma_moe_grouped_f32",
                 self.wmma_moe_grouped_f32,
+                ((rows as u32).div_ceil(64), max_tiles, 1),
+                (32, 4, 1),
+                0,
+                &mut args,
+            )
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn launch_wmma_moe_grouped_filtered(
+        &self,
+        ctx: &CudaContext,
+        w_exps_ptr: CUdeviceptr,
+        vram_cache_ptr: CUdeviceptr,
+        slot_of_exp_ptr: CUdeviceptr,
+        x_f32_ptr: CUdeviceptr,
+        exp_offs_ptr: CUdeviceptr,
+        tile_offs_ptr: CUdeviceptr,
+        sorted_ts_ptr: CUdeviceptr,
+        top_weights_ptr: CUdeviceptr,
+        exp_scales_ptr: CUdeviceptr,
+        out_ptr: CUdeviceptr,
+        dtype: i32,
+        rows: usize,
+        cols: usize,
+        row_bytes: usize,
+        exp_stride_bytes: usize,
+        sub_offset_bytes: usize,
+        n_expert: usize,
+        slot_count: usize,
+        n_tok: usize,
+        x_mode: i32,
+        out_mode: i32,
+        opt_n_miss_ptr: CUdeviceptr,
+        filter_mode: i32,
+        wave_id: usize,
+    ) -> Result<(), CudaError> {
+        let Some(func) = self.wmma_moe_grouped_filtered_f32 else {
+            return self.launch_wmma_moe_grouped(
+                ctx,
+                w_exps_ptr,
+                vram_cache_ptr,
+                slot_of_exp_ptr,
+                x_f32_ptr,
+                exp_offs_ptr,
+                tile_offs_ptr,
+                sorted_ts_ptr,
+                top_weights_ptr,
+                exp_scales_ptr,
+                out_ptr,
+                dtype,
+                rows,
+                cols,
+                row_bytes,
+                exp_stride_bytes,
+                sub_offset_bytes,
+                n_expert,
+                slot_count,
+                n_tok,
+                x_mode,
+                out_mode,
+            );
+        };
+        let n_ent = n_tok * slot_count;
+        let max_tiles = (n_ent.div_ceil(16) + n_ent.min(n_expert)).max(1) as u32;
+        let mut pw = w_exps_ptr;
+        let mut pvc = vram_cache_ptr;
+        let mut pso = slot_of_exp_ptr;
+        let mut px = x_f32_ptr;
+        let mut peo = exp_offs_ptr;
+        let mut pto = tile_offs_ptr;
+        let mut pst = sorted_ts_ptr;
+        let mut pws = top_weights_ptr;
+        let mut psc = exp_scales_ptr;
+        let mut pout = out_ptr;
+        let mut dt = dtype;
+        let mut r = rows as i32;
+        let mut c = cols as i32;
+        let mut rb = row_bytes;
+        let mut es = exp_stride_bytes;
+        let mut so = sub_offset_bytes;
+        let mut nx = n_expert as i32;
+        let mut sc = slot_count as i32;
+        let mut xm = x_mode;
+        let mut om = out_mode;
+        let mut pnm = opt_n_miss_ptr;
+        let mut fm = filter_mode;
+        let mut wid = wave_id as i32;
+        let mut args: [*mut c_void; 23] = [
+            (&mut pw as *mut CUdeviceptr).cast(),
+            (&mut pvc as *mut CUdeviceptr).cast(),
+            (&mut pso as *mut CUdeviceptr).cast(),
+            (&mut px as *mut CUdeviceptr).cast(),
+            (&mut peo as *mut CUdeviceptr).cast(),
+            (&mut pto as *mut CUdeviceptr).cast(),
+            (&mut pst as *mut CUdeviceptr).cast(),
+            (&mut pws as *mut CUdeviceptr).cast(),
+            (&mut psc as *mut CUdeviceptr).cast(),
+            (&mut pout as *mut CUdeviceptr).cast(),
+            (&mut dt as *mut i32).cast(),
+            (&mut r as *mut i32).cast(),
+            (&mut c as *mut i32).cast(),
+            (&mut rb as *mut usize).cast(),
+            (&mut es as *mut usize).cast(),
+            (&mut so as *mut usize).cast(),
+            (&mut nx as *mut i32).cast(),
+            (&mut sc as *mut i32).cast(),
+            (&mut xm as *mut i32).cast(),
+            (&mut om as *mut i32).cast(),
+            (&mut pnm as *mut CUdeviceptr).cast(),
+            (&mut fm as *mut i32).cast(),
+            (&mut wid as *mut i32).cast(),
+        ];
+        // SAFETY: Matches `wmma_moe_grouped_filtered_f32`.
+        unsafe {
+            ctx.launch(
+                "wmma_moe_grouped_filtered_f32",
+                func,
                 ((rows as u32).div_ceil(64), max_tiles, 1),
                 (32, 4, 1),
                 0,

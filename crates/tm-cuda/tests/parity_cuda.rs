@@ -1034,7 +1034,9 @@ from pathlib import Path
 import numpy as np
 
 s1, s2 = Path(sys.argv[1]), Path(sys.argv[2])
-use_f32 = sys.argv[3] == "f32"
+mode = sys.argv[3]
+use_f32 = mode == "f32"
+use_ud_q4kxl = mode == "ud_q4kxl"
 rng = np.random.default_rng(2026)
 
 def gstr(s):
@@ -1103,13 +1105,26 @@ def pack_q5_0(rows, cols):
         out.extend(d + qh + qs)
     return bytes(out)
 
+def pack_q5_1(rows, cols):
+    # 24 bytes per 32 weights: f16 d + f16 m + 4 qh + 16 qs (zero-mean: m ~ -15.5 * d)
+    out = bytearray()
+    for _ in range(rows * (cols // 32)):
+        d_val = rng.uniform(0.003, 0.008)
+        d = np.float16(d_val).tobytes()
+        m = np.float16(-15.5 * d_val + rng.uniform(-0.005, 0.005)).tobytes()
+        qh = rng.integers(0, 256, size=4, dtype=np.uint8).tobytes()
+        qs = rng.integers(0, 256, size=16, dtype=np.uint8).tobytes()
+        out.extend(d + m + qh + qs)
+    return bytes(out)
+
 def pack_q4_k(rows, cols):
-    # 144 bytes per 256 weights: f16 d + f16 dmin + 12 scales + 128 qs
+    # 144 bytes per 256 weights: f16 d + f16 dmin + 12 scales + 128 qs (zero-mean: dmin ~ 7.5 * d)
     out = bytearray()
     for _ in range(rows * (cols // 256)):
-        d = np.float16(rng.uniform(0.002, 0.01)).tobytes()
-        dm = np.float16(rng.uniform(0.001, 0.005)).tobytes()
-        sc = rng.integers(1, 16, size=12, dtype=np.uint8).tobytes()
+        d_val = rng.uniform(0.0008, 0.002)
+        d = np.float16(d_val).tobytes()
+        dm = np.float16(7.5 * d_val).tobytes()
+        sc = rng.integers(4, 12, size=12, dtype=np.uint8).tobytes()
         qs = rng.integers(0, 256, size=128, dtype=np.uint8).tobytes()
         out.extend(d + dm + sc + qs)
     return bytes(out)
@@ -1212,7 +1227,7 @@ def add_q3d(t_list, name, n_e, rows, cols, dt, packed_bytes):
         t_list.append((name, (cols, rows, n_e), dt, packed_bytes))
 
 add_qmat(t1, "token_embd.weight", vocab, n_embd, 20, pack_iq4_nl(vocab, n_embd))
-add_qmat(t1, "output.weight", vocab, n_embd, 12, pack_q4_k(vocab, n_embd))
+add_qmat(t1, "output.weight", vocab, n_embd, 7 if use_ud_q4kxl else 12, pack_q5_1(vocab, n_embd) if use_ud_q4kxl else pack_q4_k(vocab, n_embd))
 add_bf16_1d("output_hc_norm.weight", hc_dim)
 add_qmat(t1, "output_hc_down.weight", hc_lr, hc_dim, 6, pack_q5_0(hc_lr, hc_dim))
 add_f32_mat("output_hc_up.weight", hc_dim, hc_lr, 0.08)
@@ -1242,7 +1257,7 @@ for il in range(2):
         add_qmat(t1, f"{p}.attn_q.weight", 2 * n_head * head_dim, n_embd, 12, pack_q4_k(2 * n_head * head_dim, n_embd))
         add_qmat(t1, f"{p}.attn_k.weight", n_head_kv * head_dim, n_embd, 6, pack_q5_0(n_head_kv * head_dim, n_embd))
         add_qmat(t1, f"{p}.attn_v.weight", n_head_kv * head_dim, n_embd, 20, pack_iq4_nl(n_head_kv * head_dim, n_embd))
-        add_qmat(t1, f"{p}.attn_output.weight", n_embd, n_head * head_dim, 23, pack_iq4_xs(n_embd, n_head * head_dim))
+        add_qmat(t1, f"{p}.attn_output.weight", n_embd, n_head * head_dim, 7 if use_ud_q4kxl else 23, pack_q5_1(n_embd, n_head * head_dim) if use_ud_q4kxl else pack_iq4_xs(n_embd, n_head * head_dim))
         add_f32_mat(f"{p}.indexer.q_proj.weight", idx_nh * idx_d, n_embd, 0.35)
         add_f32_mat(f"{p}.indexer.k_proj.weight", idx_d, n_embd, 0.35)
         add_bf16_1d(f"{p}.indexer.q_norm.weight", idx_d)
@@ -1260,9 +1275,14 @@ for il in range(2):
     # Give experts well-separated router bias so F32-act vs Q8_1-act (~1e-3) never flips top-3 discrete expert IDs!
     eb = (np.linspace(-1.5, 1.5, n_exp) * (1.0 if il == 0 else -1.0)).astype(np.float32)
     t1.append((f"{p}.exp_probs_b.bias", (n_exp,), 0, eb.tobytes()))
-    add_q3d(t1, f"{p}.ffn_gate_exps.weight", n_exp, n_ff_exp, n_embd, 42 if il == 0 else 6, pack_q2_0(n_exp * n_ff_exp, n_embd) if il == 0 else pack_q5_0(n_exp * n_ff_exp, n_embd))
-    add_q3d(t1, f"{p}.ffn_up_exps.weight", n_exp, n_ff_exp, n_embd, 11 if il == 0 else 23, pack_q3_k(n_exp * n_ff_exp, n_embd) if il == 0 else pack_iq4_xs(n_exp * n_ff_exp, n_embd))
-    add_q3d(t1, f"{p}.ffn_down_exps.weight", n_exp, n_embd, n_ff_exp, 42 if il == 0 else 20, pack_q2_0(n_exp * n_embd, n_ff_exp) if il == 0 else pack_iq4_nl(n_exp * n_embd, n_ff_exp))
+    if use_ud_q4kxl:
+        add_q3d(t1, f"{p}.ffn_gate_exps.weight", n_exp, n_ff_exp, n_embd, 12, pack_q4_k(n_exp * n_ff_exp, n_embd))
+        add_q3d(t1, f"{p}.ffn_up_exps.weight", n_exp, n_ff_exp, n_embd, 12, pack_q4_k(n_exp * n_ff_exp, n_embd))
+        add_q3d(t1, f"{p}.ffn_down_exps.weight", n_exp, n_embd, n_ff_exp, 7, pack_q5_1(n_exp * n_embd, n_ff_exp))
+    else:
+        add_q3d(t1, f"{p}.ffn_gate_exps.weight", n_exp, n_ff_exp, n_embd, 42 if il == 0 else 6, pack_q2_0(n_exp * n_ff_exp, n_embd) if il == 0 else pack_q5_0(n_exp * n_ff_exp, n_embd))
+        add_q3d(t1, f"{p}.ffn_up_exps.weight", n_exp, n_ff_exp, n_embd, 11 if il == 0 else 23, pack_q3_k(n_exp * n_ff_exp, n_embd) if il == 0 else pack_iq4_xs(n_exp * n_ff_exp, n_embd))
+        add_q3d(t1, f"{p}.ffn_down_exps.weight", n_exp, n_embd, n_ff_exp, 42 if il == 0 else 20, pack_q2_0(n_exp * n_embd, n_ff_exp) if il == 0 else pack_iq4_nl(n_exp * n_embd, n_ff_exp))
     add_qmat(t1, f"{p}.ffn_gate_shexp.weight", n_ff_sh, n_embd, 12, pack_q4_k(n_ff_sh, n_embd))
     add_qmat(t1, f"{p}.ffn_up_shexp.weight", n_ff_sh, n_embd, 11, pack_q3_k(n_ff_sh, n_embd))
     add_qmat(t1, f"{p}.ffn_down_shexp.weight", n_embd, n_ff_sh, 6, pack_q5_0(n_embd, n_ff_sh))
@@ -1275,7 +1295,7 @@ t2 = []
 add_qmat(t2, "per_layer_token_embd.weight", 128, ple_hd, 20, pack_iq4_nl(128, ple_hd))
 write_gguf(s2, kvs2, t2)
 "#;
-    for mode in ["f32", "gsq"] {
+    for mode in ["f32", "gsq", "ud_q4kxl"] {
         assert!(
             Command::new(&py)
                 .args([
@@ -1403,6 +1423,123 @@ write_gguf(s2, kvs2, t2)
             ref_q4, spec_q4,
             "qwen4exp ({mode}) verify_window_greedy rollback diverged from greedy baseline!"
         );
+
+        if mode == "ud_q4kxl" {
+            // `ADR-032` (`P0` + `P1` + `P2`) 0-ULP bit-exact verification on `ud_q4kxl`:
+            // 1. Write `expert-profile.bin` (`24B` header + `2 * 16` u64 counts) into `out_dir`;
+            // 2. Compare 100% VRAM (`OFFLOAD=0`) vs `OFFLOAD=all, CACHE=0` (pure 64-slot wave prefill)
+            //    vs `OFFLOAD=all, CACHE=4` (global profile-ranked VRAM + compact 12-slot host pool +
+            //    32-SM full-duplex swap + 64-slot wave prefill + 8-thread `n_tok=36` PLE staging)!
+            let prof_path = out_dir.join("expert-profile.bin");
+            let mut prof_bytes = Vec::with_capacity(24 + 32 * 8);
+            prof_bytes.extend_from_slice(&0x5052_4F43u32.to_le_bytes());
+            prof_bytes.extend_from_slice(&1u32.to_le_bytes());
+            prof_bytes.extend_from_slice(&2u32.to_le_bytes()); // n_layers = 2
+            prof_bytes.extend_from_slice(&16u32.to_le_bytes()); // n_expert = 16
+            prof_bytes.extend_from_slice(&0u64.to_le_bytes());
+            // Make experts 0..2 cold in profile so active tokens trigger real 32-SM swaps during decode!
+            for il in 0..2u64 {
+                for e in 0..16u64 {
+                    let cnt = if e >= 12 { 10 + e + il } else { 1 };
+                    prof_bytes.extend_from_slice(&cnt.to_le_bytes());
+                }
+            }
+            std::fs::write(&prof_path, &prof_bytes).unwrap();
+
+            // SAFETY: `--test-threads=1` serializes env var changes across tests.
+            unsafe {
+                std::env::set_var("TM_CUDA_MOE_HOST_OFFLOAD", "0");
+                std::env::remove_var("TM_CUDA_MOE_CACHE_EXPERTS");
+            }
+            let mut r_vram = {
+                let g = GgufFile::open(&shard1).unwrap();
+                CudaRunner::from_gguf_with_kv_type(&g, 128, KvType::F16).unwrap()
+            };
+            assert_eq!(r_vram.host_offloaded_moe_layers(), 0);
+
+            unsafe {
+                std::env::set_var("TM_CUDA_MOE_HOST_OFFLOAD", "all");
+                std::env::set_var("TM_CUDA_MOE_CACHE_EXPERTS", "0");
+            }
+            let mut r_wave0 = {
+                let g = GgufFile::open(&shard1).unwrap();
+                CudaRunner::from_gguf_with_kv_type(&g, 128, KvType::F16).unwrap()
+            };
+            assert_eq!(r_wave0.host_offloaded_moe_layers(), 2);
+
+            unsafe {
+                std::env::set_var("TM_CUDA_MOE_HOST_OFFLOAD", "all");
+                std::env::set_var("TM_CUDA_MOE_CACHE_EXPERTS", "4");
+            }
+            let mut r_compact = {
+                let g = GgufFile::open(&shard1).unwrap();
+                CudaRunner::from_gguf_with_kv_type(&g, 128, KvType::F16).unwrap()
+            };
+            unsafe {
+                std::env::remove_var("TM_CUDA_MOE_HOST_OFFLOAD");
+                std::env::remove_var("TM_CUDA_MOE_CACHE_EXPERTS");
+            }
+            assert_eq!(r_compact.host_offloaded_moe_layers(), 2);
+
+            // `n_tok = 36 >= 32` exercises both 8-worker parallel PLE staging and 64-slot wave prefill!
+            let pp36: Vec<u32> = (0..36).map(|i| ((i * 5 + 3) % 31) as u32).collect();
+            let lg_vram = r_vram.forward_batch(&pp36, 0, true).unwrap().to_vec();
+            let lg_wave0 = r_wave0.forward_batch(&pp36, 0, true).unwrap().to_vec();
+            let lg_comp = r_compact.forward_batch(&pp36, 0, true).unwrap().to_vec();
+            for (idx, ((&a, &b), &c)) in lg_vram
+                .iter()
+                .zip(lg_wave0.iter())
+                .zip(lg_comp.iter())
+                .enumerate()
+            {
+                assert_eq!(
+                    a.to_bits(),
+                    b.to_bits(),
+                    "ADR-032 P2 wave0 prefill diverged at logit[{idx}]: {a} vs {b}"
+                );
+                assert_eq!(
+                    a.to_bits(),
+                    c.to_bits(),
+                    "ADR-032 P0+P2 compact+wave prefill diverged at logit[{idx}]: {a} vs {c}"
+                );
+            }
+
+            // 16 decode steps (drives `hit_counts` past `+24` hysteresis so `moe_cache_exec_swap` swaps experts in-place!)
+            let mut cur_t = argmax(&lg_vram);
+            for s in 0..16 {
+                let pos = pp36.len() + s;
+                let dv = r_vram.forward_token(cur_t, pos, true).unwrap().to_vec();
+                let dw = r_wave0.forward_token(cur_t, pos, true).unwrap().to_vec();
+                let dc = r_compact.forward_token(cur_t, pos, true).unwrap().to_vec();
+                for (idx, ((&a, &b), &c)) in dv.iter().zip(dw.iter()).zip(dc.iter()).enumerate() {
+                    assert_eq!(
+                        a.to_bits(),
+                        b.to_bits(),
+                        "ADR-032 decode wave0 diverged at step={s} logit[{idx}]: {a} vs {b}"
+                    );
+                    assert_eq!(
+                        a.to_bits(),
+                        c.to_bits(),
+                        "ADR-032 decode compact+swap diverged at step={s} logit[{idx}]: {a} vs {c}"
+                    );
+                }
+                cur_t = argmax(&dv);
+            }
+
+            // Verify `reset_state()` preserves the lossless `slot_of_exp` bijection after swaps!
+            r_vram.reset_state().unwrap();
+            r_compact.reset_state().unwrap();
+            let lg_vram2 = r_vram.forward_batch(&pp36, 0, true).unwrap().to_vec();
+            let lg_comp2 = r_compact.forward_batch(&pp36, 0, true).unwrap().to_vec();
+            for (idx, (&a, &c)) in lg_vram2.iter().zip(lg_comp2.iter()).enumerate() {
+                assert_eq!(
+                    a.to_bits(),
+                    c.to_bits(),
+                    "ADR-032 post-swap reset_state prefill diverged at logit[{idx}]: {a} vs {c}"
+                );
+            }
+            let _ = std::fs::remove_file(&prof_path);
+        }
     }
 
     let _ = std::fs::remove_dir_all(&out_dir);

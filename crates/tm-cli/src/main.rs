@@ -334,6 +334,8 @@ struct RunOpts {
     use_vulkan: bool,
     use_cuda: bool,
     json: bool,
+    runs: usize,
+    bench_manifest: Option<PathBuf>,
     sampler: SamplerConfig,
     mmproj_path: Option<PathBuf>,
     image_paths: Vec<PathBuf>,
@@ -360,6 +362,8 @@ fn parse_run_opts(args: &[String]) -> Result<RunOpts> {
     let mut use_vulkan = false;
     let mut use_cuda = false;
     let mut json = false;
+    let mut runs = 1usize;
+    let mut bench_manifest: Option<PathBuf> = None;
     let mut sampler = SamplerConfig::default();
     let mut mmproj_path: Option<PathBuf> = None;
     let mut image_paths: Vec<PathBuf> = Vec::new();
@@ -583,6 +587,21 @@ fn parse_run_opts(args: &[String]) -> Result<RunOpts> {
             "--json" => {
                 json = true;
             }
+            "--runs" | "--repeat" => {
+                i += 1;
+                runs = args
+                    .get(i)
+                    .context("missing value for --runs")?
+                    .parse::<usize>()
+                    .context("invalid --runs")?
+                    .max(1);
+            }
+            "--bench-manifest" => {
+                i += 1;
+                bench_manifest = Some(PathBuf::from(
+                    args.get(i).context("missing value for --bench-manifest")?,
+                ));
+            }
             other => bail!("unknown argument: {other}"),
         }
         i += 1;
@@ -617,6 +636,8 @@ fn parse_run_opts(args: &[String]) -> Result<RunOpts> {
         use_vulkan,
         use_cuda,
         json,
+        runs,
+        bench_manifest,
         sampler,
         mmproj_path,
         image_paths,
@@ -3664,7 +3685,7 @@ fn cmd_run_cuda(opts: RunOpts) -> Result<()> {
 
 #[cfg(feature = "cuda")]
 fn cmd_bench_cuda(opts: RunOpts) -> Result<()> {
-    let tel_before = probe::collect_telemetry();
+    let mut tel_before = Some(probe::collect_telemetry());
     let t_load = Instant::now();
     let model_name = opts
         .model
@@ -3774,7 +3795,6 @@ fn cmd_bench_cuda(opts: RunOpts) -> Result<()> {
         }
         _ => None,
     };
-    let n_pp = pp_ids.len();
     let load_ms = t_load.elapsed().as_secs_f64() * 1e3;
 
     // Warmup decode/graph capture + measure single-step baseline
@@ -3802,405 +3822,507 @@ fn cmd_bench_cuda(opts: RunOpts) -> Result<()> {
         s_lat
     };
 
-    let t_pp = Instant::now();
-    let first_tok = if let tm_cuda::CudaRunner::Inkling2(ik) = &mut runner {
-        if let Some(ref mut ds) = dspark_cuda {
-            ds.reset_state(ik)?;
-        }
-        let lg = eval_inkling2_cuda_batch(
-            ik,
-            &mut ink_host_helper,
-            dspark_cuda.as_mut(),
-            &pool,
-            kt,
-            &pp_ids,
-            0,
-            corpus_mode,
-        )?;
-        if corpus_mode { argmax(lg) } else { 0 }
-    } else {
-        let pp_logits = runner.forward_batch(&pp_ids, 0, corpus_mode)?;
-        if corpus_mode { argmax(pp_logits) } else { 0 }
-    };
-    let pp_sec = t_pp.elapsed().as_secs_f64();
-    let pp_tps = (n_pp as f64) / pp_sec.max(1e-9);
-
-    let n_gen = opts.n_predict;
-    let mut gen_tokens = Vec::with_capacity(n_gen + 1);
-    let mut dspark_drafted = 0usize;
-    let mut dspark_accepted = 0usize;
-
-    let (mut tok, mut cur_pos) = if corpus_mode {
-        (first_tok, n_pp)
-    } else {
-        runner.reset_state()?;
-        if let Some((_, ref mut hs)) = ink_host_helper {
-            hs.reset();
-        }
-        if let (tm_cuda::CudaRunner::Inkling2(ik), Some(ds)) = (&mut runner, &mut dspark_cuda) {
-            ds.reset_state(ik)?;
-            let visits = ds.cfg.target_layers.clone();
-            let mut a0 = [0u32; 1];
-            let _ = eval_inkling2_cuda_window(
-                ik,
-                &mut ink_host_helper,
-                &pool,
-                kt,
-                &[1],
-                0,
-                false,
-                false,
-                &visits,
-                Some(&mut a0),
-            )?;
-            ds.inject_batch(ik, 0, 1)?;
-            (a0[0], 1)
-        } else if let tm_cuda::CudaRunner::Inkling2(ik) = &mut runner {
-            (
-                eval_inkling2_cuda_greedy(ik, &mut ink_host_helper, &pool, kt, 1, 0)?,
-                1,
-            )
-        } else {
-            (runner.forward_token_greedy(1, 0)?, 1)
-        }
-    };
-    gen_tokens.push(tok);
-
-    let t0 = Instant::now();
-    if let (tm_cuda::CudaRunner::Inkling2(ik), Some(ds)) = (&mut runner, &mut dspark_cuda) {
-        let visits = ds.cfg.target_layers.clone();
-        let max_k = opts.draft_max.min(ds.cfg.block_size.saturating_sub(1));
-        let nvme_tiered = ink_host_helper
-            .as_ref()
-            .is_some_and(|(hm, _)| hm.stats.nvme_direct_expert_layers > 0);
-        let mut ctrl = DSparkAdaptiveCtrl::new_with_tier(max_k, single_step_s, nvme_tiered);
-        let mut drafts = [0u32; tm_cuda::MAX_INKLING2_CUDA_SPEC_WINDOW];
-        let mut probs = [0.0f32; tm_cuda::MAX_INKLING2_CUDA_SPEC_WINDOW];
-        let mut win_toks = [0u32; tm_cuda::MAX_INKLING2_CUDA_SPEC_WINDOW];
-        let mut win_argmax = [0u32; tm_cuda::MAX_INKLING2_CUDA_SPEC_WINDOW];
-        let mut pending_inj: Option<(usize, usize)> = None;
-
-        while gen_tokens.len() <= n_gen {
-            let t_step = Instant::now();
-            let rem_gen = (n_gen + 1) - gen_tokens.len();
-            let rem_ctx = opts.max_ctx.saturating_sub(cur_pos + 1);
-            let cap_k = max_k.min(rem_gen.saturating_sub(1)).min(rem_ctx);
-            let ask_k = ctrl.choose_k(cap_k);
-            if ask_k == 0 && ctrl.is_permanently_disabled() {
-                if let Some((inj_pos, inj_cnt)) = pending_inj.take() {
-                    ds.inject_batch(ik, inj_pos, inj_cnt)?;
-                }
-                tok = eval_inkling2_cuda_greedy(ik, &mut ink_host_helper, &pool, kt, tok, cur_pos)?;
-                cur_pos += 1;
-                gen_tokens.push(tok);
+    type BenchCase = (String, Vec<u32>, bool, usize, SpecMode, usize);
+    let cases: Vec<BenchCase> = if let Some(ref mf_path) = opts.bench_manifest {
+        let raw_mf = std::fs::read_to_string(mf_path)
+            .with_context(|| format!("failed to read --bench-manifest {}", mf_path.display()))?;
+        let mut v = Vec::new();
+        for (ln_no, ln) in raw_mf.lines().enumerate() {
+            let trimmed = ln.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
             }
+            let parts: Vec<&str> = trimmed.split('\t').collect();
+            if parts.len() != 5 {
+                bail!(
+                    "invalid --bench-manifest line {} (expected 5 tab-separated fields)",
+                    ln_no + 1
+                );
+            }
+            let cname = parts[0].to_string();
+            let cn_gen: usize = parts[1].parse().context("invalid n_gen in manifest")?;
+            let cspec = match parts[2] {
+                "off" | "none" => SpecMode::Off,
+                "auto" => SpecMode::Auto,
+                "suffix" => SpecMode::Suffix,
+                "mtp" => SpecMode::Mtp,
+                other => bail!("unknown spec_mode '{other}' in manifest"),
+            };
+            let cdraft: usize = parts[3]
+                .parse::<usize>()
+                .unwrap_or(opts.draft_max)
+                .clamp(1, 7);
+            let mut cids = Vec::new();
+            for p in parts[4].split(',') {
+                let s = p.trim();
+                if !s.is_empty() {
+                    cids.push(s.parse::<u32>().context("invalid token id in manifest")?);
+                }
+            }
+            v.push((cname, cids, true, cn_gen, cspec, cdraft));
+        }
+        v
+    } else {
+        vec![(
+            model_name.clone(),
+            pp_ids,
+            corpus_mode,
+            opts.n_predict,
+            opts.spec_mode,
+            opts.draft_max,
+        )]
+    };
 
-            let mut tap_slot = 0usize;
-            let drafted = if ask_k > 0 {
-                let (inj_pos, inj_cnt) = pending_inj.take().unwrap_or((0, 0));
-                let raw_d = ds.inject_and_draft_greedy_with_probs(
+    for (case_idx, (case_name, pp_ids, corpus_mode, n_gen, case_spec_mode, case_draft_max)) in
+        cases.into_iter().enumerate()
+    {
+        let n_pp = pp_ids.len();
+        if case_idx > 0 || opts.bench_manifest.is_some() {
+            runner.reset_state()?;
+            if let Some((_, ref mut hs)) = ink_host_helper {
+                hs.reset();
+            }
+            if !matches!(runner, tm_cuda::CudaRunner::Inkling2(_)) {
+                let wu_len = pp_ids.len().min(32);
+                let _ = runner.forward_batch(&pp_ids[..wu_len], 0, true)?;
+                runner.reset_state()?;
+            }
+        }
+        for round_idx in 0..opts.runs.max(1) {
+            if round_idx > 0 {
+                runner.reset_state()?;
+                if let Some((_, ref mut hs)) = ink_host_helper {
+                    hs.reset();
+                }
+            }
+            let round_tel_before = if case_idx == 0 && round_idx == 0 {
+                tel_before.take().unwrap_or_else(probe::collect_telemetry)
+            } else {
+                probe::collect_telemetry()
+            };
+
+            let t_pp = Instant::now();
+            let first_tok = if let tm_cuda::CudaRunner::Inkling2(ik) = &mut runner {
+                if let Some(ref mut ds) = dspark_cuda {
+                    ds.reset_state(ik)?;
+                }
+                let lg = eval_inkling2_cuda_batch(
                     ik,
-                    inj_pos,
-                    inj_cnt,
-                    cur_pos,
-                    tok,
-                    ask_k,
-                    &mut drafts,
-                    &mut probs,
+                    &mut ink_host_helper,
+                    dspark_cuda.as_mut(),
+                    &pool,
+                    kt,
+                    &pp_ids,
+                    0,
+                    corpus_mode,
                 )?;
-                DSparkAdaptiveCtrl::gate_drafts_tiered(raw_d, &probs, nvme_tiered)
+                if corpus_mode { argmax(lg) } else { 0 }
             } else {
-                if let Some((inj_pos, inj_cnt)) = pending_inj {
-                    if inj_cnt >= tm_cuda::MAX_INKLING2_CUDA_SPEC_WINDOW {
-                        ds.inject_batch(ik, inj_pos, inj_cnt)?;
-                        pending_inj = None;
-                    } else {
-                        tap_slot = inj_cnt;
-                    }
-                }
-                0
+                let pp_logits = runner.forward_batch(&pp_ids, 0, corpus_mode)?;
+                if corpus_mode { argmax(pp_logits) } else { 0 }
             };
-            let w = 1 + drafted;
-            win_toks[0] = tok;
-            win_toks[1..w].copy_from_slice(&drafts[..drafted]);
+            let pp_sec = t_pp.elapsed().as_secs_f64();
+            let pp_tps = (n_pp as f64) / pp_sec.max(1e-9);
 
-            ik.set_dspark_tap_slot(tap_slot);
-            let _ = eval_inkling2_cuda_window(
-                ik,
-                &mut ink_host_helper,
-                &pool,
-                kt,
-                &win_toks[..w],
-                cur_pos,
-                false,
-                drafted > 0,
-                &visits,
-                Some(&mut win_argmax[..w]),
-            )?;
-            ik.set_dspark_tap_slot(0);
+            let mut gen_tokens = Vec::with_capacity(n_gen + 1);
+            let mut dspark_drafted = 0usize;
+            let mut dspark_accepted = 0usize;
 
-            let mut accepted = 0usize;
-            let mut committed = 1usize;
-            for j in 0..=drafted {
-                let target_tok = win_argmax[j];
-                if j < drafted && target_tok == win_toks[j + 1] {
-                    accepted += 1;
-                    gen_tokens.push(target_tok);
-                    tok = target_tok;
-                    if gen_tokens.len() > n_gen {
-                        committed = j + 1;
-                        break;
-                    }
-                } else {
-                    committed = j + 1;
-                    tok = target_tok;
-                    if gen_tokens.len() <= n_gen {
-                        gen_tokens.push(target_tok);
-                    }
-                    break;
+            let (mut tok, mut cur_pos) = if corpus_mode {
+                (first_tok, n_pp)
+            } else {
+                runner.reset_state()?;
+                if let Some((_, ref mut hs)) = ink_host_helper {
+                    hs.reset();
                 }
-            }
-            if drafted > 0 {
-                ik.commit_speculative_window(committed)?;
-                dspark_drafted += drafted;
-                dspark_accepted += accepted;
-            }
-            let step_s = t_step.elapsed().as_secs_f64();
-            if drafted > 0 {
-                ctrl.observe(drafted, accepted, committed, step_s);
-            } else if ask_k == 0 {
-                ctrl.observe(0, 0, 1, step_s);
-            }
-            pending_inj = match pending_inj {
-                Some((inj_pos, inj_cnt)) => Some((inj_pos, inj_cnt + committed)),
-                None => Some((cur_pos, committed)),
-            };
-            cur_pos += committed;
-        }
-    } else if let tm_cuda::CudaRunner::Inkling2(ik) = &mut runner
-        && ik.has_host_offload_layers()
-    {
-        for step in 0..n_gen {
-            tok = eval_inkling2_cuda_greedy(
-                ik,
-                &mut ink_host_helper,
-                &pool,
-                kt,
-                tok,
-                cur_pos + step,
-            )?;
-            gen_tokens.push(tok);
-        }
-    } else if opts.spec_mode != SpecMode::Off {
-        let builtin_name = runner.builtin_spec_name();
-        let use_builtin =
-            builtin_name.is_some() && matches!(opts.spec_mode, SpecMode::Auto | SpecMode::Mtp);
-        let max_k = if arch == "qwen4exp" && opts.spec_mode == SpecMode::Auto {
-            1
-        } else {
-            opts.draft_max.clamp(1, tm_models::MAX_SPEC_WINDOW)
-        };
-        let mut suffix = SuffixDrafter::default();
-        if corpus_mode {
-            suffix.observe_sequence(&pp_ids);
-            suffix.observe_step(&pp_ids, tok);
-        } else {
-            suffix.observe_sequence(&[1, tok]);
-        }
-        let mut history = if corpus_mode {
-            let mut h = pp_ids.clone();
-            h.push(tok);
-            h
-        } else {
-            vec![1, tok]
-        };
-        let mut ctrl = SpecController::new(max_k);
-        ctrl.record_base_step((single_step_s * 1e9) as u64);
-        let mut draft_buf = [0u32; tm_models::MAX_SPEC_WINDOW];
-        let mut committed_buf = Vec::with_capacity(max_k + 1);
-
-        while gen_tokens.len() <= n_gen {
-            let rem_gen = (n_gen + 1) - gen_tokens.len();
-            let rem_ctx = opts.max_ctx.saturating_sub(cur_pos + 1);
-            let cap_k = max_k.min(rem_gen.saturating_sub(1)).min(rem_ctx);
-            if cap_k == 0 {
-                let t_step = Instant::now();
-                tok = runner.forward_token_greedy(tok, cur_pos)?;
-                ctrl.record_base_step(t_step.elapsed().as_nanos() as u64);
-                cur_pos += 1;
-                suffix.observe_step(&history, tok);
-                history.push(tok);
-                gen_tokens.push(tok);
-                continue;
-            }
-            if use_builtin {
-                let choice = ctrl
-                    .choose(
-                        if opts.spec_mode == SpecMode::Mtp {
-                            SpecMode::Mtp
-                        } else {
-                            SpecMode::Auto
-                        },
-                        true,
+                if let (tm_cuda::CudaRunner::Inkling2(ik), Some(ds)) =
+                    (&mut runner, &mut dspark_cuda)
+                {
+                    ds.reset_state(ik)?;
+                    let visits = ds.cfg.target_layers.clone();
+                    let mut a0 = [0u32; 1];
+                    let _ = eval_inkling2_cuda_window(
+                        ik,
+                        &mut ink_host_helper,
+                        &pool,
+                        kt,
+                        &[1],
+                        0,
                         false,
+                        false,
+                        &visits,
+                        Some(&mut a0),
+                    )?;
+                    ds.inject_batch(ik, 0, 1)?;
+                    (a0[0], 1)
+                } else if let tm_cuda::CudaRunner::Inkling2(ik) = &mut runner {
+                    (
+                        eval_inkling2_cuda_greedy(ik, &mut ink_host_helper, &pool, kt, 1, 0)?,
+                        1,
                     )
-                    .clamp_len(cap_k);
-                if let tm_runtime::DraftChoice::Mtp(ask_k) = choice {
+                } else {
+                    (runner.forward_token_greedy(1, 0)?, 1)
+                }
+            };
+            gen_tokens.push(tok);
+
+            let t0 = Instant::now();
+            if let (tm_cuda::CudaRunner::Inkling2(ik), Some(ds)) = (&mut runner, &mut dspark_cuda) {
+                let visits = ds.cfg.target_layers.clone();
+                let max_k = opts.draft_max.min(ds.cfg.block_size.saturating_sub(1));
+                let nvme_tiered = ink_host_helper
+                    .as_ref()
+                    .is_some_and(|(hm, _)| hm.stats.nvme_direct_expert_layers > 0);
+                let mut ctrl = DSparkAdaptiveCtrl::new_with_tier(max_k, single_step_s, nvme_tiered);
+                let mut drafts = [0u32; tm_cuda::MAX_INKLING2_CUDA_SPEC_WINDOW];
+                let mut probs = [0.0f32; tm_cuda::MAX_INKLING2_CUDA_SPEC_WINDOW];
+                let mut win_toks = [0u32; tm_cuda::MAX_INKLING2_CUDA_SPEC_WINDOW];
+                let mut win_argmax = [0u32; tm_cuda::MAX_INKLING2_CUDA_SPEC_WINDOW];
+                let mut pending_inj: Option<(usize, usize)> = None;
+
+                while gen_tokens.len() <= n_gen {
                     let t_step = Instant::now();
-                    let (d_cnt, a_cnt) =
-                        runner.spec_step_builtin_greedy(tok, cur_pos, ask_k, &mut committed_buf)?;
-                    ctrl.record_mtp_verify(d_cnt, a_cnt, 0, t_step.elapsed().as_nanos() as u64);
-                    dspark_drafted += d_cnt;
-                    dspark_accepted += a_cnt;
-                    let mut used = 0usize;
-                    for &ct in &committed_buf {
-                        used += 1;
-                        tok = ct;
-                        suffix.observe_step(&history, ct);
-                        history.push(ct);
-                        gen_tokens.push(ct);
-                        if gen_tokens.len() > n_gen {
+                    let rem_gen = (n_gen + 1) - gen_tokens.len();
+                    let rem_ctx = opts.max_ctx.saturating_sub(cur_pos + 1);
+                    let cap_k = max_k.min(rem_gen.saturating_sub(1)).min(rem_ctx);
+                    let ask_k = ctrl.choose_k(cap_k);
+                    if ask_k == 0 && ctrl.is_permanently_disabled() {
+                        if let Some((inj_pos, inj_cnt)) = pending_inj.take() {
+                            ds.inject_batch(ik, inj_pos, inj_cnt)?;
+                        }
+                        tok = eval_inkling2_cuda_greedy(
+                            ik,
+                            &mut ink_host_helper,
+                            &pool,
+                            kt,
+                            tok,
+                            cur_pos,
+                        )?;
+                        cur_pos += 1;
+                        gen_tokens.push(tok);
+                        continue;
+                    }
+
+                    let mut tap_slot = 0usize;
+                    let drafted = if ask_k > 0 {
+                        let (inj_pos, inj_cnt) = pending_inj.take().unwrap_or((0, 0));
+                        let raw_d = ds.inject_and_draft_greedy_with_probs(
+                            ik,
+                            inj_pos,
+                            inj_cnt,
+                            cur_pos,
+                            tok,
+                            ask_k,
+                            &mut drafts,
+                            &mut probs,
+                        )?;
+                        DSparkAdaptiveCtrl::gate_drafts_tiered(raw_d, &probs, nvme_tiered)
+                    } else {
+                        if let Some((inj_pos, inj_cnt)) = pending_inj {
+                            if inj_cnt >= tm_cuda::MAX_INKLING2_CUDA_SPEC_WINDOW {
+                                ds.inject_batch(ik, inj_pos, inj_cnt)?;
+                                pending_inj = None;
+                            } else {
+                                tap_slot = inj_cnt;
+                            }
+                        }
+                        0
+                    };
+                    let w = 1 + drafted;
+                    win_toks[0] = tok;
+                    win_toks[1..w].copy_from_slice(&drafts[..drafted]);
+
+                    ik.set_dspark_tap_slot(tap_slot);
+                    let _ = eval_inkling2_cuda_window(
+                        ik,
+                        &mut ink_host_helper,
+                        &pool,
+                        kt,
+                        &win_toks[..w],
+                        cur_pos,
+                        false,
+                        drafted > 0,
+                        &visits,
+                        Some(&mut win_argmax[..w]),
+                    )?;
+                    ik.set_dspark_tap_slot(0);
+
+                    let mut accepted = 0usize;
+                    let mut committed = 1usize;
+                    for j in 0..=drafted {
+                        let target_tok = win_argmax[j];
+                        if j < drafted && target_tok == win_toks[j + 1] {
+                            accepted += 1;
+                            gen_tokens.push(target_tok);
+                            tok = target_tok;
+                            if gen_tokens.len() > n_gen {
+                                committed = j + 1;
+                                break;
+                            }
+                        } else {
+                            committed = j + 1;
+                            tok = target_tok;
+                            if gen_tokens.len() <= n_gen {
+                                gen_tokens.push(target_tok);
+                            }
                             break;
                         }
                     }
-                    cur_pos += used;
-                } else {
-                    let t_step = Instant::now();
-                    tok = runner.forward_token_greedy(tok, cur_pos)?;
-                    ctrl.record_base_step(t_step.elapsed().as_nanos() as u64);
-                    cur_pos += 1;
-                    suffix.observe_step(&history, tok);
-                    history.push(tok);
+                    if drafted > 0 {
+                        ik.commit_speculative_window(committed)?;
+                        dspark_drafted += drafted;
+                        dspark_accepted += accepted;
+                    }
+                    let step_s = t_step.elapsed().as_secs_f64();
+                    if drafted > 0 {
+                        ctrl.observe(drafted, accepted, committed, step_s);
+                    } else if ask_k == 0 {
+                        ctrl.observe(0, 0, 1, step_s);
+                    }
+                    pending_inj = match pending_inj {
+                        Some((inj_pos, inj_cnt)) => Some((inj_pos, inj_cnt + committed)),
+                        None => Some((cur_pos, committed)),
+                    };
+                    cur_pos += committed;
+                }
+            } else if let tm_cuda::CudaRunner::Inkling2(ik) = &mut runner
+                && ik.has_host_offload_layers()
+            {
+                for step in 0..n_gen {
+                    tok = eval_inkling2_cuda_greedy(
+                        ik,
+                        &mut ink_host_helper,
+                        &pool,
+                        kt,
+                        tok,
+                        cur_pos + step,
+                    )?;
                     gen_tokens.push(tok);
                 }
-            } else if matches!(opts.spec_mode, SpecMode::Auto | SpecMode::Suffix) {
-                let cand_n = suffix.draft(&history, cap_k, &mut draft_buf);
-                let choice = ctrl
-                    .choose(opts.spec_mode, false, cand_n > 0)
-                    .clamp_len(cand_n);
-                if let tm_runtime::DraftChoice::Suffix(ask_k) = choice {
-                    let t_step = Instant::now();
-                    let (d_cnt, a_cnt) = runner.verify_window_greedy(
-                        tok,
-                        &draft_buf[..ask_k],
-                        cur_pos,
-                        &mut committed_buf,
-                    )?;
-                    ctrl.record_suffix_verify(d_cnt, a_cnt, t_step.elapsed().as_nanos() as u64);
-                    dspark_drafted += d_cnt;
-                    dspark_accepted += a_cnt;
-                    let mut used = 0usize;
-                    for &ct in &committed_buf {
-                        used += 1;
-                        tok = ct;
-                        suffix.observe_step(&history, ct);
-                        history.push(ct);
-                        gen_tokens.push(ct);
-                        if gen_tokens.len() > n_gen {
-                            break;
-                        }
-                    }
-                    cur_pos += used;
+            } else if case_spec_mode != SpecMode::Off {
+                let builtin_name = runner.builtin_spec_name();
+                let use_builtin = builtin_name.is_some()
+                    && matches!(case_spec_mode, SpecMode::Auto | SpecMode::Mtp);
+                let max_k = if arch == "qwen4exp" && case_spec_mode == SpecMode::Auto {
+                    1
                 } else {
-                    let t_step = Instant::now();
-                    tok = runner.forward_token_greedy(tok, cur_pos)?;
-                    ctrl.record_base_step(t_step.elapsed().as_nanos() as u64);
-                    cur_pos += 1;
-                    suffix.observe_step(&history, tok);
-                    history.push(tok);
-                    gen_tokens.push(tok);
+                    case_draft_max.clamp(1, tm_models::MAX_SPEC_WINDOW)
+                };
+                let mut suffix = SuffixDrafter::default();
+                if corpus_mode {
+                    suffix.observe_sequence(&pp_ids);
+                    suffix.observe_step(&pp_ids, tok);
+                } else {
+                    suffix.observe_sequence(&[1, tok]);
+                }
+                let mut history = if corpus_mode {
+                    let mut h = pp_ids.clone();
+                    h.push(tok);
+                    h
+                } else {
+                    vec![1, tok]
+                };
+                let mut ctrl = SpecController::new(max_k);
+                ctrl.record_base_step((single_step_s * 1e9) as u64);
+                let mut draft_buf = [0u32; tm_models::MAX_SPEC_WINDOW];
+                let mut committed_buf = Vec::with_capacity(max_k + 1);
+
+                while gen_tokens.len() <= n_gen {
+                    let rem_gen = (n_gen + 1) - gen_tokens.len();
+                    let rem_ctx = opts.max_ctx.saturating_sub(cur_pos + 1);
+                    let cap_k = max_k.min(rem_gen.saturating_sub(1)).min(rem_ctx);
+                    if cap_k == 0 {
+                        let t_step = Instant::now();
+                        tok = runner.forward_token_greedy(tok, cur_pos)?;
+                        ctrl.record_base_step(t_step.elapsed().as_nanos() as u64);
+                        cur_pos += 1;
+                        suffix.observe_step(&history, tok);
+                        history.push(tok);
+                        gen_tokens.push(tok);
+                        continue;
+                    }
+                    if use_builtin {
+                        let choice = ctrl
+                            .choose(
+                                if case_spec_mode == SpecMode::Mtp {
+                                    SpecMode::Mtp
+                                } else {
+                                    SpecMode::Auto
+                                },
+                                true,
+                                false,
+                            )
+                            .clamp_len(cap_k);
+                        if let tm_runtime::DraftChoice::Mtp(ask_k) = choice {
+                            let t_step = Instant::now();
+                            let (d_cnt, a_cnt) = runner.spec_step_builtin_greedy(
+                                tok,
+                                cur_pos,
+                                ask_k,
+                                &mut committed_buf,
+                            )?;
+                            ctrl.record_mtp_verify(
+                                d_cnt,
+                                a_cnt,
+                                0,
+                                t_step.elapsed().as_nanos() as u64,
+                            );
+                            dspark_drafted += d_cnt;
+                            dspark_accepted += a_cnt;
+                            let mut used = 0usize;
+                            for &ct in &committed_buf {
+                                used += 1;
+                                tok = ct;
+                                suffix.observe_step(&history, ct);
+                                history.push(ct);
+                                gen_tokens.push(ct);
+                                if gen_tokens.len() > n_gen {
+                                    break;
+                                }
+                            }
+                            cur_pos += used;
+                        } else {
+                            let t_step = Instant::now();
+                            tok = runner.forward_token_greedy(tok, cur_pos)?;
+                            ctrl.record_base_step(t_step.elapsed().as_nanos() as u64);
+                            cur_pos += 1;
+                            suffix.observe_step(&history, tok);
+                            history.push(tok);
+                            gen_tokens.push(tok);
+                        }
+                    } else if matches!(case_spec_mode, SpecMode::Auto | SpecMode::Suffix) {
+                        let cand_n = suffix.draft(&history, cap_k, &mut draft_buf);
+                        let choice = ctrl
+                            .choose(case_spec_mode, false, cand_n > 0)
+                            .clamp_len(cand_n);
+                        if let tm_runtime::DraftChoice::Suffix(ask_k) = choice {
+                            let t_step = Instant::now();
+                            let (d_cnt, a_cnt) = runner.verify_window_greedy(
+                                tok,
+                                &draft_buf[..ask_k],
+                                cur_pos,
+                                &mut committed_buf,
+                            )?;
+                            ctrl.record_suffix_verify(
+                                d_cnt,
+                                a_cnt,
+                                t_step.elapsed().as_nanos() as u64,
+                            );
+                            dspark_drafted += d_cnt;
+                            dspark_accepted += a_cnt;
+                            let mut used = 0usize;
+                            for &ct in &committed_buf {
+                                used += 1;
+                                tok = ct;
+                                suffix.observe_step(&history, ct);
+                                history.push(ct);
+                                gen_tokens.push(ct);
+                                if gen_tokens.len() > n_gen {
+                                    break;
+                                }
+                            }
+                            cur_pos += used;
+                        } else {
+                            let t_step = Instant::now();
+                            tok = runner.forward_token_greedy(tok, cur_pos)?;
+                            ctrl.record_base_step(t_step.elapsed().as_nanos() as u64);
+                            cur_pos += 1;
+                            suffix.observe_step(&history, tok);
+                            history.push(tok);
+                            gen_tokens.push(tok);
+                        }
+                    } else {
+                        tok = runner.forward_token_greedy(tok, cur_pos)?;
+                        cur_pos += 1;
+                        gen_tokens.push(tok);
+                    }
                 }
             } else {
-                tok = runner.forward_token_greedy(tok, cur_pos)?;
-                cur_pos += 1;
-                gen_tokens.push(tok);
+                for step in 0..n_gen {
+                    tok = runner.forward_token_greedy(tok, cur_pos + step)?;
+                    gen_tokens.push(tok);
+                }
+            }
+            let sec = t0.elapsed().as_secs_f64();
+            let tps = (n_gen as f64) / sec.max(1e-9);
+            let tel_after = probe::collect_telemetry();
+            let info = runner.device_info().clone();
+            let dev_name = format!("{} (sm_{}{})", info.name, info.cc_major, info.cc_minor);
+            let base_wmode = if let tm_cuda::CudaRunner::Inkling2(ref ik) = runner
+                && ik.has_host_offload_layers()
+            {
+                ik.weights_mode()
+            } else if runner.host_offloaded_moe_layers() > 0 {
+                format!("device-vram+ddr_moe_{}", runner.host_offloaded_moe_layers())
+            } else {
+                "device-vram".to_string()
+            };
+            let wmode = if dspark_cuda.is_some() {
+                format!(
+                    "{base_wmode}+dspark_gpu_k{}({}/{})",
+                    case_draft_max, dspark_accepted, dspark_drafted
+                )
+            } else if case_spec_mode != SpecMode::Off
+                && !matches!(
+                    runner,
+                    tm_cuda::CudaRunner::Inkling2(ref ik) if ik.has_host_offload_layers()
+                )
+            {
+                let tag = runner.builtin_spec_name().unwrap_or("suffix");
+                format!(
+                    "{base_wmode}+{tag}_k{}({}/{})",
+                    case_draft_max, dspark_accepted, dspark_drafted
+                )
+            } else {
+                base_wmode
+            };
+
+            if opts.json {
+                BenchMetrics {
+                    model_name: &case_name,
+                    arch: &arch,
+                    backend: "cuda",
+                    isa: "cuda",
+                    device_name: &dev_name,
+                    weights_mode: &wmode,
+                    threads: 1,
+                    max_ctx: opts.max_ctx,
+                    corpus_mode,
+                    active_decode_bytes,
+                    load_ms,
+                    ttft_ms: pp_sec * 1e3,
+                    n_pp,
+                    pp_ms: pp_sec * 1e3,
+                    n_gen,
+                    tg_ms: sec * 1e3,
+                    last_tok: tok,
+                    greedy_hash: probe::hash_token_sequence(&gen_tokens),
+                    tel_before: round_tel_before,
+                    tel_after,
+                }
+                .print_json();
+            } else {
+                let eff_bw = (active_decode_bytes as f64 / 1e9) * tps;
+                println!(
+                    "bench: model={} arch={} backend=cuda ({}) weights={} vram={:.1}MiB load={:.1}ms pp{}={:.2} tok/s tg{}={:.2} tok/s ({:.2} ms/tok, bw={:.1}/{:.1} GB/s = {:.1}%, last_tok={})",
+                    case_name,
+                    arch,
+                    dev_name,
+                    wmode,
+                    runner.vram_allocated_bytes() as f64 / (1024.0 * 1024.0),
+                    load_ms,
+                    n_pp,
+                    pp_tps,
+                    n_gen,
+                    tps,
+                    (sec * 1e3) / (n_gen as f64),
+                    eff_bw,
+                    info.peak_mem_bw_gbps,
+                    100.0 * eff_bw / info.peak_mem_bw_gbps.max(1.0),
+                    tok
+                );
             }
         }
-    } else {
-        for step in 0..n_gen {
-            tok = runner.forward_token_greedy(tok, cur_pos + step)?;
-            gen_tokens.push(tok);
-        }
-    }
-    let sec = t0.elapsed().as_secs_f64();
-    let tps = (n_gen as f64) / sec.max(1e-9);
-    let tel_after = probe::collect_telemetry();
-    let info = runner.device_info().clone();
-    let dev_name = format!("{} (sm_{}{})", info.name, info.cc_major, info.cc_minor);
-    let base_wmode = if let tm_cuda::CudaRunner::Inkling2(ref ik) = runner
-        && ik.has_host_offload_layers()
-    {
-        ik.weights_mode()
-    } else if runner.host_offloaded_moe_layers() > 0 {
-        format!("device-vram+ddr_moe_{}", runner.host_offloaded_moe_layers())
-    } else {
-        "device-vram".to_string()
-    };
-    let wmode = if dspark_cuda.is_some() {
-        format!(
-            "{base_wmode}+dspark_gpu_k{}({}/{})",
-            opts.draft_max, dspark_accepted, dspark_drafted
-        )
-    } else if opts.spec_mode != SpecMode::Off
-        && !matches!(
-            runner,
-            tm_cuda::CudaRunner::Inkling2(ref ik) if ik.has_host_offload_layers()
-        )
-    {
-        let tag = runner.builtin_spec_name().unwrap_or("suffix");
-        format!(
-            "{base_wmode}+{tag}_k{}({}/{})",
-            opts.draft_max, dspark_accepted, dspark_drafted
-        )
-    } else {
-        base_wmode
-    };
-
-    if opts.json {
-        BenchMetrics {
-            model_name: &model_name,
-            arch: &arch,
-            backend: "cuda",
-            isa: "cuda",
-            device_name: &dev_name,
-            weights_mode: &wmode,
-            threads: 1,
-            max_ctx: opts.max_ctx,
-            corpus_mode,
-            active_decode_bytes,
-            load_ms,
-            ttft_ms: pp_sec * 1e3,
-            n_pp,
-            pp_ms: pp_sec * 1e3,
-            n_gen,
-            tg_ms: sec * 1e3,
-            last_tok: tok,
-            greedy_hash: probe::hash_token_sequence(&gen_tokens),
-            tel_before,
-            tel_after,
-        }
-        .print_json();
-    } else {
-        let eff_bw = (active_decode_bytes as f64 / 1e9) * tps;
-        println!(
-            "bench: model={} arch={} backend=cuda ({}) weights={} vram={:.1}MiB load={:.1}ms pp{}={:.2} tok/s tg{}={:.2} tok/s ({:.2} ms/tok, bw={:.1}/{:.1} GB/s = {:.1}%, last_tok={})",
-            model_name,
-            arch,
-            dev_name,
-            wmode,
-            runner.vram_allocated_bytes() as f64 / (1024.0 * 1024.0),
-            load_ms,
-            n_pp,
-            pp_tps,
-            n_gen,
-            tps,
-            (sec * 1e3) / (n_gen as f64),
-            eff_bw,
-            info.peak_mem_bw_gbps,
-            100.0 * eff_bw / info.peak_mem_bw_gbps.max(1.0),
-            tok
-        );
     }
     Ok(())
 }

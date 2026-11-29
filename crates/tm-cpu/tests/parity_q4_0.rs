@@ -529,10 +529,49 @@ fn l1_parity_q4_1_q8_0_q5_k_q6_k_pow2_bit_exact() {
         );
     }
 
-    // 5. Multi-row GEMV parity for Q4_1 (rows=7 -> tests 4-row loop + 3-row tail)
+    // 5. Multi-row GEMV parity for Q4_1 and Q5_1 (rows=7 -> tests 4-row loop + 3-row tail)
     let w41: Vec<BlockQ4_1> = (0..7 * nb32).map(|i| x41[i % nb32]).collect();
     let mut ref_g41 = vec![0.0f32; 7];
     generic::gemv_q4_1_q8_1(&w41, &y81, &mut ref_g41, 7, nb32);
+    let x51: Vec<tm_core::BlockQ5_1> = (0..nb32)
+        .map(|_| {
+            let mut qs = [0u8; 16];
+            for b in &mut qs {
+                *b = rng.next_u8();
+            }
+            tm_core::BlockQ5_1 {
+                d: rng.pow2_scale(),
+                m: rng.pow2_scale(),
+                qh: [rng.next_u8(), rng.next_u8(), rng.next_u8(), rng.next_u8()],
+                qs,
+            }
+        })
+        .collect();
+    let ref_51 = generic::vec_dot_q5_1_q8_1(&x51, &y81);
+    // SAFETY: `BlockQ5_1` is `#[repr(C)]` POD of size 24 bytes with no padding.
+    let x51_bytes: &[u8] =
+        unsafe { core::slice::from_raw_parts(x51.as_ptr() as *const u8, nb32 * 24) };
+    let mut deq_51 = vec![0.0f32; nb32 * 32];
+    dequantize_row_bytes(DType::Q5_1, x51_bytes, &mut deq_51);
+    let mut y81_exact = y81.clone();
+    let mut deq_dot_51 = 0.0f32;
+    for (ib, by) in y81_exact.iter_mut().enumerate() {
+        let yd = tm_core::f16_to_f32(by.d);
+        let mut s_q = 0i32;
+        for l in 0..32 {
+            s_q += by.qs[l] as i32;
+            deq_dot_51 += deq_51[ib * 32 + l] * (by.qs[l] as f32) * yd;
+        }
+        by.s = tm_core::f32_to_f16(yd * (s_q as f32));
+    }
+    let exact_ref_51 = generic::vec_dot_q5_1_q8_1(&x51, &y81_exact);
+    assert!(
+        (deq_dot_51 - exact_ref_51).abs() <= 1e-3 * exact_ref_51.abs().max(1.0),
+        "Q5_1 dequantize_row_bytes vs vec_dot_q5_1_q8_1 mismatch: deq={deq_dot_51} vec_dot={exact_ref_51}"
+    );
+    let w51: Vec<tm_core::BlockQ5_1> = (0..7 * nb32).map(|i| x51[i % nb32]).collect();
+    let mut ref_g51 = vec![0.0f32; 7];
+    generic::gemv_q5_1_q8_1(&w51, &y81, &mut ref_g51, 7, nb32);
     for &isa in &isas {
         let kt = select_kernels(isa);
         let mut got_g41 = vec![0.0f32; 7];
@@ -541,6 +580,20 @@ fn l1_parity_q4_1_q8_0_q5_k_q6_k_pow2_bit_exact() {
             got_g41.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
             ref_g41.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
             "gemv Q4_1 bit mismatch for isa={}",
+            isa.name()
+        );
+        assert_eq!(
+            (kt.vec_dot_q5_1_q8_1)(&x51, &y81).to_bits(),
+            ref_51.to_bits(),
+            "Q5_1 bit mismatch for isa={}",
+            isa.name()
+        );
+        let mut got_g51 = vec![0.0f32; 7];
+        (kt.gemv_q5_1_q8_1)(&w51, &y81, &mut got_g51, 7, nb32);
+        assert_eq!(
+            got_g51.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            ref_g51.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            "gemv Q5_1 bit mismatch for isa={}",
             isa.name()
         );
     }
