@@ -7,9 +7,9 @@
 
 use tm_core::{
     BlockIQ2XXS, BlockIQ3XXS, BlockIQ4NL, BlockNvFp4, BlockQ2_0, BlockQ4_0, BlockQ4_0x4, BlockQ4_1,
-    BlockQ5_1, BlockQ5K, BlockQ6K, BlockQ8_0, BlockQ8_1, BlockQ8K, BlockTQ2_0, IQ2XXS_GRID,
-    IQ3XXS_GRID, KSIGNS_IQ2XS, KVALUES_FP4, KVALUES_IQ4NL, QK_K, QK_NVFP4_SUB, QK4_0, QK4_NL,
-    QK8_0, QK8_1, UE4M3_TO_F32_LUT, f16_to_f32, unpack_q5k_scales_mins,
+    BlockQ4K, BlockQ5_1, BlockQ5K, BlockQ6K, BlockQ8_0, BlockQ8_1, BlockQ8K, BlockTQ2_0,
+    IQ2XXS_GRID, IQ3XXS_GRID, KSIGNS_IQ2XS, KVALUES_FP4, KVALUES_IQ4NL, QK_K, QK_NVFP4_SUB, QK4_0,
+    QK4_NL, QK8_0, QK8_1, UE4M3_TO_F32_LUT, f16_to_f32, unpack_q5k_scales_mins,
 };
 
 /// Scalar dot product between one row of `BlockQ4_0` and one vector of `BlockQ8_0`.
@@ -153,6 +153,46 @@ pub fn vec_dot_q8_0_q8_0(x: &[BlockQ8_0], y: &[BlockQ8_0]) -> f32 {
     sumf
 }
 
+/// Scalar dot product between `BlockQ4K` and `BlockQ8K`.
+/// Matches ggml `ggml_vec_dot_q4_K_q8_K` (Copyright (c) 2023-2026 The ggml authors, MIT).
+#[inline]
+pub fn vec_dot_q4_k_q8_k(x: &[BlockQ4K], y: &[BlockQ8K]) -> f32 {
+    debug_assert_eq!(x.len(), y.len());
+    let mut sumf = 0.0f32;
+
+    for (bx, by) in x.iter().zip(y.iter()) {
+        let (sc, mins) = unpack_q5k_scales_mins(&bx.scales);
+
+        let mut sumi_mins: i32 = 0;
+        for j in 0..(QK_K / 16) {
+            sumi_mins += (by.bsums[j] as i32) * (mins[j / 2] as i32);
+        }
+
+        let mut sumi: i32 = 0;
+        for chunk in 0..4 {
+            let ql = &bx.qs[chunk * 32..(chunk + 1) * 32];
+            let q8_lo = &by.qs[chunk * 64..chunk * 64 + 32];
+            let q8_hi = &by.qs[chunk * 64 + 32..(chunk + 1) * 64];
+
+            let mut dot_lo: i32 = 0;
+            let mut dot_hi: i32 = 0;
+            for l in 0..32 {
+                let q4_lo = (ql[l] & 0x0F) as i32;
+                let q4_hi = (ql[l] >> 4) as i32;
+                dot_lo += q4_lo * (q8_lo[l] as i32);
+                dot_hi += q4_hi * (q8_hi[l] as i32);
+            }
+            sumi += (sc[2 * chunk] as i32) * dot_lo + (sc[2 * chunk + 1] as i32) * dot_hi;
+        }
+
+        let d = f16_to_f32(bx.d) * by.d;
+        let dmin = f16_to_f32(bx.dmin) * by.d;
+        sumf += d * (sumi as f32) - dmin * (sumi_mins as f32);
+    }
+
+    sumf
+}
+
 /// Scalar dot product between `BlockQ5K` and `BlockQ8K`.
 /// Matches ggml `ggml_vec_dot_q5_K_q8_K` (Copyright (c) 2023-2026 The ggml authors, MIT).
 #[inline]
@@ -261,6 +301,22 @@ pub fn gemv_q8_0_q8_0(
     assert_eq!(out.len(), rows);
     for r in 0..rows {
         out[r] = vec_dot_q8_0_q8_0(&w[r * cols_blocks..(r + 1) * cols_blocks], x);
+    }
+}
+
+/// Scalar GEMV for `Q4_K x Q8_K`.
+pub fn gemv_q4_k_q8_k(
+    w: &[BlockQ4K],
+    x: &[BlockQ8K],
+    out: &mut [f32],
+    rows: usize,
+    cols_blocks: usize,
+) {
+    assert_eq!(w.len(), rows * cols_blocks);
+    assert_eq!(x.len(), cols_blocks);
+    assert_eq!(out.len(), rows);
+    for r in 0..rows {
+        out[r] = vec_dot_q4_k_q8_k(&w[r * cols_blocks..(r + 1) * cols_blocks], x);
     }
 }
 

@@ -1067,6 +1067,22 @@ fn milestone_mc_inkling2_loop_0ulp_and_finite_diff_jacobian() {
         None,
     );
     tr_q8.set_doc_offs(&packed.doc_offs);
+    let mask_only_a = [0u8, 1, 1, 1, 0, 0, 0, 0, 0];
+    let mask_only_b = [0u8, 0, 0, 0, 0, 1, 1, 1, 1];
+    let (lp_a, np_a) = tr_q8.forward_loss_sum_with_accel(
+        &pool,
+        Some(&ls_pack),
+        &packed.tokens,
+        &mask_only_a,
+        None,
+    );
+    let (lp_b, np_b) = tr_q8.forward_loss_sum_with_accel(
+        &pool,
+        Some(&ls_pack),
+        &packed.tokens,
+        &mask_only_b,
+        None,
+    );
     let (lp, np) = tr_q8.forward_loss_sum_with_accel(
         &pool,
         Some(&ls_pack),
@@ -1074,11 +1090,24 @@ fn milestone_mc_inkling2_loop_0ulp_and_finite_diff_jacobian() {
         &packed.loss_mask,
         None,
     );
+    assert_eq!(na, np_a);
+    assert_eq!(nb, np_b);
     assert_eq!(na + nb, np);
     assert_eq!(
+        la.to_bits(),
+        lp_a.to_bits(),
+        "Inkling-2 packed doc_a 0-ULP f64 loss mismatch"
+    );
+    assert_eq!(
+        lb.to_bits(),
+        lp_b.to_bits(),
+        "Inkling-2 packed doc_b 0-ULP f64 loss mismatch"
+    );
+    assert!(
+        (la + lb).to_bits().abs_diff(lp.to_bits()) <= 1,
+        "Inkling-2 packed combined f64 sum exceeded 1-ULP reassociation: {} vs {}",
         (la + lb).to_bits(),
-        lp.to_bits(),
-        "Inkling-2 packed 0-ULP loss mismatch"
+        lp.to_bits()
     );
 
     // 3. `f64` Central Finite-Difference Jacobian Check (`< 1e-3`) across ALL 3 MoE adapter types

@@ -5,7 +5,7 @@
 
 use tm_core::{
     BlockIQ2XXS, BlockIQ3XXS, BlockIQ4NL, BlockNvFp4, BlockQ2_0, BlockQ4_0, BlockQ4_0x4, BlockQ4_1,
-    BlockQ5_1, BlockQ5K, BlockQ6K, BlockQ8_0, BlockQ8_1, BlockQ8K, BlockTQ2_0,
+    BlockQ4K, BlockQ5_1, BlockQ5K, BlockQ6K, BlockQ8_0, BlockQ8_1, BlockQ8K, BlockTQ2_0,
 };
 
 use crate::generic;
@@ -24,6 +24,8 @@ pub type GemvQ5_1Fn = fn(&[BlockQ5_1], &[BlockQ8_1], &mut [f32], usize, usize);
 pub type VecDotQ8_0Fn = fn(&[BlockQ8_0], &[BlockQ8_0]) -> f32;
 pub type GemvQ8_0Fn = fn(&[BlockQ8_0], &[BlockQ8_0], &mut [f32], usize, usize);
 pub type GemmQ8_0Fn = fn(&[BlockQ8_0], &[BlockQ8_0], &mut [f32], usize, usize, usize);
+pub type VecDotQ4KFn = fn(&[BlockQ4K], &[BlockQ8K]) -> f32;
+pub type GemvQ4KFn = fn(&[BlockQ4K], &[BlockQ8K], &mut [f32], usize, usize);
 pub type VecDotQ5KFn = fn(&[BlockQ5K], &[BlockQ8K]) -> f32;
 pub type GemvQ5KFn = fn(&[BlockQ5K], &[BlockQ8K], &mut [f32], usize, usize);
 pub type VecDotQ6KFn = fn(&[BlockQ6K], &[BlockQ8K]) -> f32;
@@ -84,6 +86,8 @@ pub struct KernelTable {
     pub vec_dot_q8_0_q8_0: VecDotQ8_0Fn,
     pub gemv_q8_0_q8_0: GemvQ8_0Fn,
     pub gemm_q8_0_q8_0: GemmQ8_0Fn,
+    pub vec_dot_q4_k_q8_k: VecDotQ4KFn,
+    pub gemv_q4_k_q8_k: GemvQ4KFn,
     pub vec_dot_q5_k_q8_k: VecDotQ5KFn,
     pub gemv_q5_k_q8_k: GemvQ5KFn,
     pub vec_dot_q6_k_q8_k: VecDotQ6KFn,
@@ -140,6 +144,8 @@ const GENERIC_TABLE: KernelTable = KernelTable {
     vec_dot_q8_0_q8_0: generic::vec_dot_q8_0_q8_0,
     gemv_q8_0_q8_0: generic::gemv_q8_0_q8_0,
     gemm_q8_0_q8_0: generic::gemm_q8_0_q8_0,
+    vec_dot_q4_k_q8_k: generic::vec_dot_q4_k_q8_k,
+    gemv_q4_k_q8_k: generic::gemv_q4_k_q8_k,
     vec_dot_q5_k_q8_k: generic::vec_dot_q5_k_q8_k,
     gemv_q5_k_q8_k: generic::gemv_q5_k_q8_k,
     vec_dot_q6_k_q8_k: generic::vec_dot_q6_k_q8_k,
@@ -283,6 +289,24 @@ mod aarch64_wrappers {
     }
 
     #[cfg(feature = "dotprod")]
+    fn dotprod_vec_dot_q4_k(x: &[BlockQ4K], y: &[BlockQ8K]) -> f32 {
+        // SAFETY: `DOTPROD_TABLE` is only selected after runtime `dotprod` detection.
+        unsafe { dotprod::vec_dot_q4_k_q8_k(x, y) }
+    }
+
+    #[cfg(feature = "dotprod")]
+    fn dotprod_gemv_q4_k(
+        w: &[BlockQ4K],
+        x: &[BlockQ8K],
+        out: &mut [f32],
+        rows: usize,
+        cols_blocks: usize,
+    ) {
+        // SAFETY: `DOTPROD_TABLE` is only selected after runtime `dotprod` detection.
+        unsafe { dotprod::gemv_q4_k_q8_k(w, x, out, rows, cols_blocks) }
+    }
+
+    #[cfg(feature = "dotprod")]
     fn dotprod_vec_dot_q5_k(x: &[BlockQ5K], y: &[BlockQ8K]) -> f32 {
         // SAFETY: `DOTPROD_TABLE` is only selected after runtime `dotprod` detection.
         unsafe { dotprod::vec_dot_q5_k_q8_k(x, y) }
@@ -422,6 +446,22 @@ mod aarch64_wrappers {
     ) {
         // SAFETY: NEON is always available on aarch64.
         unsafe { neon_v80::gemv_q8_0_q8_0(w, x, out, rows, cols_blocks) }
+    }
+
+    fn neon_v80_vec_dot_q4_k(x: &[BlockQ4K], y: &[BlockQ8K]) -> f32 {
+        // SAFETY: NEON is always available on aarch64.
+        unsafe { neon_v80::vec_dot_q4_k_q8_k(x, y) }
+    }
+
+    fn neon_v80_gemv_q4_k(
+        w: &[BlockQ4K],
+        x: &[BlockQ8K],
+        out: &mut [f32],
+        rows: usize,
+        cols_blocks: usize,
+    ) {
+        // SAFETY: NEON is always available on aarch64.
+        unsafe { neon_v80::gemv_q4_k_q8_k(w, x, out, rows, cols_blocks) }
     }
 
     fn neon_v80_vec_dot_q5_k(x: &[BlockQ5K], y: &[BlockQ8K]) -> f32 {
@@ -1064,6 +1104,8 @@ mod aarch64_wrappers {
         vec_dot_q8_0_q8_0: neon_v80_vec_dot_q8_0,
         gemv_q8_0_q8_0: neon_v80_gemv_q8_0,
         gemm_q8_0_q8_0: neon_v80_gemm_q8_0,
+        vec_dot_q4_k_q8_k: neon_v80_vec_dot_q4_k,
+        gemv_q4_k_q8_k: neon_v80_gemv_q4_k,
         vec_dot_q5_k_q8_k: neon_v80_vec_dot_q5_k,
         gemv_q5_k_q8_k: neon_v80_gemv_q5_k,
         vec_dot_q6_k_q8_k: neon_v80_vec_dot_q6_k,
@@ -1121,6 +1163,8 @@ mod aarch64_wrappers {
         vec_dot_q8_0_q8_0: dotprod_vec_dot_q8_0,
         gemv_q8_0_q8_0: dotprod_gemv_q8_0,
         gemm_q8_0_q8_0: dotprod_gemm_q8_0,
+        vec_dot_q4_k_q8_k: dotprod_vec_dot_q4_k,
+        gemv_q4_k_q8_k: dotprod_gemv_q4_k,
         vec_dot_q5_k_q8_k: dotprod_vec_dot_q5_k,
         gemv_q5_k_q8_k: dotprod_gemv_q5_k,
         vec_dot_q6_k_q8_k: dotprod_vec_dot_q6_k,
@@ -1178,6 +1222,8 @@ mod aarch64_wrappers {
         vec_dot_q8_0_q8_0: dotprod_vec_dot_q8_0,
         gemv_q8_0_q8_0: dotprod_gemv_q8_0,
         gemm_q8_0_q8_0: dotprod_gemm_q8_0,
+        vec_dot_q4_k_q8_k: dotprod_vec_dot_q4_k,
+        gemv_q4_k_q8_k: dotprod_gemv_q4_k,
         vec_dot_q5_k_q8_k: dotprod_vec_dot_q5_k,
         gemv_q5_k_q8_k: dotprod_gemv_q5_k,
         vec_dot_q6_k_q8_k: dotprod_vec_dot_q6_k,
@@ -1506,6 +1552,20 @@ mod x86_64_wrappers {
         // SAFETY: `AVX2_TABLE` is only selected after runtime `avx2 + fma` detection.
         unsafe { avx2::gemm_nvfp4_q8_0(w, x, out, rows, cols_blocks, n_tokens) }
     }
+    fn avx2_vec_dot_q4_k(x: &[BlockQ4K], y: &[BlockQ8K]) -> f32 {
+        // SAFETY: `AVX2_TABLE` is only selected after runtime `avx2 + fma` detection.
+        unsafe { avx2::vec_dot_q4_k_q8_k(x, y) }
+    }
+    fn avx2_gemv_q4_k(
+        w: &[BlockQ4K],
+        x: &[BlockQ8K],
+        out: &mut [f32],
+        rows: usize,
+        cols_blocks: usize,
+    ) {
+        // SAFETY: `AVX2_TABLE` is only selected after runtime `avx2 + fma` detection.
+        unsafe { avx2::gemv_q4_k_q8_k(w, x, out, rows, cols_blocks) }
+    }
     fn avx2_vec_dot_q5_k(x: &[BlockQ5K], y: &[BlockQ8K]) -> f32 {
         // SAFETY: `AVX2_TABLE` is only selected after runtime `avx2 + fma` detection.
         unsafe { avx2::vec_dot_q5_k_q8_k(x, y) }
@@ -1549,6 +1609,8 @@ mod x86_64_wrappers {
         vec_dot_q8_0_q8_0: avx2_vec_dot_q8_0,
         gemv_q8_0_q8_0: avx2_gemv_q8_0,
         gemm_q8_0_q8_0: avx2_gemm_q8_0,
+        vec_dot_q4_k_q8_k: avx2_vec_dot_q4_k,
+        gemv_q4_k_q8_k: avx2_gemv_q4_k,
         vec_dot_q5_k_q8_k: avx2_vec_dot_q5_k,
         gemv_q5_k_q8_k: avx2_gemv_q5_k,
         vec_dot_q6_k_q8_k: generic::vec_dot_q6_k_q8_k,

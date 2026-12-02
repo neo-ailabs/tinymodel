@@ -24,22 +24,32 @@ use crate::kernels::{BLOCK_Q8_1_BYTES, CudaKernels, CudaMat, is_q8_1_mmvq_dtype}
 use crate::llama_runner::{
     CudaMoeLayer, CudaMoeScratch, CudaProfileReport, CudaStageStat, MAX_CUDA_BATCH,
     moe_expert_only_bytes, moe_weight_bytes, plan_moe_layer_placement, try_load_expert_profile,
-    upload_mat,
+    upload_mat, upload_mat_host_mapped,
 };
 
 struct Qwen4ExpCudaKernels {
     init_hc: CUfunction,
     hc_rms_norm: CUfunction,
+    hc_rms_norm_quant_q8_1: Option<CUfunction>,
     scale_silu: CUfunction,
+    scale_silu_quant_q8_1: Option<CUfunction>,
     hc_mix_gate: CUfunction,
+    hc_up_q8_0_mix_gate: Option<CUfunction>,
     hc_combine: CUfunction,
     mtp_add_streams: CUfunction,
     ple_gate_norm: CUfunction,
     ple_dilated_conv: CUfunction,
     gdn_norm_gated_sigmoid: CUfunction,
+    gdn_norm_gated_sigmoid_quant_q8_1: Option<CUfunction>,
+    gdn_dual_ab_gates_step: Option<CUfunction>,
     qsa_idx_prep_pool: CUfunction,
+    qsa_prep_qkv_f16: Option<CUfunction>,
+    qsa_score_blocks: Option<CUfunction>,
+    qsa_select_from_scores: Option<CUfunction>,
     qsa_select_blocks: CUfunction,
     qsa_sparse_attn_f16: CUfunction,
+    qsa_sparse_attn_f16_split: Option<CUfunction>,
+    qsa_sparse_attn_merge: Option<CUfunction>,
     qsa_sparse_attn_q8_0: CUfunction,
 }
 
@@ -48,16 +58,30 @@ impl Qwen4ExpCudaKernels {
         Ok(Self {
             init_hc: ctx.get_function("qwen4exp_init_hc_f32")?,
             hc_rms_norm: ctx.get_function("qwen4exp_hc_rms_norm_f32")?,
+            hc_rms_norm_quant_q8_1: ctx.get_function("qwen4exp_hc_rms_norm_quant_q8_1_f32").ok(),
             scale_silu: ctx.get_function("qwen4exp_scale_silu_f32")?,
+            scale_silu_quant_q8_1: ctx.get_function("qwen4exp_scale_silu_quant_q8_1_f32").ok(),
             hc_mix_gate: ctx.get_function("qwen4exp_hc_mix_gate_f32")?,
+            hc_up_q8_0_mix_gate: ctx.get_function("qwen4exp_hc_up_q8_0_mix_gate_f32").ok(),
             hc_combine: ctx.get_function("qwen4exp_hc_combine_f32")?,
             mtp_add_streams: ctx.get_function("qwen4exp_mtp_add_streams_f32")?,
             ple_gate_norm: ctx.get_function("qwen4exp_ple_gate_norm_f32")?,
             ple_dilated_conv: ctx.get_function("qwen4exp_ple_dilated_conv_add_f32")?,
             gdn_norm_gated_sigmoid: ctx.get_function("gdn_rms_norm_gated_sigmoid_f32")?,
+            gdn_norm_gated_sigmoid_quant_q8_1: ctx
+                .get_function("gdn_rms_norm_gated_sigmoid_quant_q8_1_f32")
+                .ok(),
+            gdn_dual_ab_gates_step: ctx.get_function("gdn_dual_ab_gates_step_f32").ok(),
             qsa_idx_prep_pool: ctx.get_function("qwen4exp_qsa_idx_prep_pool_f32")?,
+            qsa_prep_qkv_f16: ctx.get_function("qwen4exp_qsa_prep_qkv_f16_f32").ok(),
+            qsa_score_blocks: ctx.get_function("qwen4exp_qsa_score_blocks_f32").ok(),
+            qsa_select_from_scores: ctx.get_function("qwen4exp_qsa_select_from_scores_f32").ok(),
             qsa_select_blocks: ctx.get_function("qwen4exp_qsa_select_blocks_f32")?,
             qsa_sparse_attn_f16: ctx.get_function("qwen4exp_qsa_sparse_attn_f16_kv")?,
+            qsa_sparse_attn_f16_split: ctx
+                .get_function("qwen4exp_qsa_sparse_attn_f16_split_kv")
+                .ok(),
+            qsa_sparse_attn_merge: ctx.get_function("qwen4exp_qsa_sparse_attn_merge_f32").ok(),
             qsa_sparse_attn_q8_0: ctx.get_function("qwen4exp_qsa_sparse_attn_q8_0_kv")?,
         })
     }
@@ -106,6 +130,14 @@ impl CudaPle {
     }
 }
 
+struct CudaGdnSpecState {
+    conv_snap: CudaBuffer,
+    ssm_snap: CudaBuffer,
+    spec_qkv: CudaBuffer,
+    spec_alpha: CudaBuffer,
+    spec_beta: CudaBuffer,
+}
+
 #[allow(clippy::large_enum_variant)]
 enum CudaQwen4Attn {
     FullQsa {
@@ -137,11 +169,7 @@ enum CudaQwen4Attn {
         w_out: CudaMat,
         conv_hist: CudaBuffer,
         ssm_state: CudaBuffer,
-        conv_snap: CudaBuffer,
-        ssm_snap: CudaBuffer,
-        spec_qkv: CudaBuffer,
-        spec_alpha: CudaBuffer,
-        spec_beta: CudaBuffer,
+        spec: Option<CudaGdnSpecState>,
     },
 }
 
@@ -194,6 +222,8 @@ pub struct Qwen4ExpCudaRunner {
 
     // Host PLE N-gram state (owns read-only `GgufFile` mmap handle — zero RAM copy, 100% safe!)
     ple_gguf: Option<(GgufFile, tm_core::DType, usize)>,
+    ple_cache_tags: Vec<u32>,
+    ple_cache_vals: Vec<f32>,
     seq_tokens: Vec<u32>,
     pinned_ids: CudaPinnedBuffer,
     pinned_pos: CudaPinnedBuffer,
@@ -204,6 +234,7 @@ pub struct Qwen4ExpCudaRunner {
     decode_graphs: [Option<CudaGraphExec>; 3],
     verify_graphs: [Option<CudaGraphExec>; MAX_SPEC_WINDOW],
     ple_emb_buf: CudaBuffer,
+    ple_xq_buf: CudaBuffer,
     ple_conv_hist: CudaBuffer,
     ple_conv_snap: CudaBuffer,
     spec_ple_normed: CudaBuffer,
@@ -241,9 +272,91 @@ pub struct Qwen4ExpCudaRunner {
     logits_host: Vec<f32>,
 }
 
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+fn open_shard_fds(gguf: &GgufFile) -> Vec<Option<std::fs::File>> {
+    (0..gguf.shard_count())
+        .map(|s_idx| std::fs::File::open(gguf.shard_path(s_idx)).ok())
+        .collect()
+}
+
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+fn fadvise_tensor_dontneed(gguf: &GgufFile, shard_fds: &[Option<std::fs::File>], name: &str) {
+    use std::os::unix::io::AsRawFd;
+    unsafe extern "C" {
+        fn posix_fadvise(fd: i32, offset: i64, len: i64, advice: i32) -> i32;
+    }
+    const POSIX_FADV_DONTNEED: i32 = 4;
+    let Some(info) = gguf.tensor_info(name) else {
+        return;
+    };
+    let Some(Some(file)) = shard_fds.get(info.shard_idx) else {
+        return;
+    };
+    let start = gguf.tensor_file_offset(info).next_multiple_of(4096);
+    let end = (gguf.tensor_file_offset(info) + info.byte_len) & !4095usize;
+    if end > start {
+        // SAFETY: `file` is a valid open read-only GGUF shard FD; `POSIX_FADV_DONTNEED` immediately
+        // evicts clean kernel page-cache pages for this already-uploaded tensor so Linux cgroup v2
+        // `memory.current` never hits reclaim pressure during 100GB+ MoE upload.
+        let _ = unsafe {
+            posix_fadvise(
+                file.as_raw_fd(),
+                start as i64,
+                (end - start) as i64,
+                POSIX_FADV_DONTNEED,
+            )
+        };
+    }
+}
+
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+fn drop_non_ple_shard_page_cache(gguf: &GgufFile) {
+    use std::os::unix::io::AsRawFd;
+    unsafe extern "C" {
+        fn posix_fadvise(fd: i32, offset: i64, len: i64, advice: i32) -> i32;
+    }
+    const POSIX_FADV_DONTNEED: i32 = 4;
+    let ple_loc = gguf.tensor_info("per_layer_token_embd.weight").map(|pi| {
+        let start = gguf.tensor_file_offset(pi) & !4095usize;
+        let end = (gguf.tensor_file_offset(pi) + pi.byte_len).next_multiple_of(4096);
+        (pi.shard_idx, start as i64, end as i64)
+    });
+    for s_idx in 0..gguf.shard_count() {
+        let Ok(file) = std::fs::File::open(gguf.shard_path(s_idx)) else {
+            continue;
+        };
+        let fd = file.as_raw_fd();
+        if let Some((ple_shard, ple_start, ple_end)) = ple_loc
+            && ple_shard == s_idx
+        {
+            if ple_start > 0 {
+                // SAFETY: `fd` is a valid open read-only GGUF file descriptor; `POSIX_FADV_DONTNEED`
+                // only drops clean kernel page-cache pages before `per_layer_token_embd.weight`.
+                let _ = unsafe { posix_fadvise(fd, 0, ple_start, POSIX_FADV_DONTNEED) };
+            }
+            // SAFETY: Drops trailing clean page-cache pages after `per_layer_token_embd.weight`.
+            let _ = unsafe { posix_fadvise(fd, ple_end, 0, POSIX_FADV_DONTNEED) };
+        } else {
+            // SAFETY: All tensors in non-PLE shards have already been copied into VRAM or pinned DDR.
+            let _ = unsafe { posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED) };
+        }
+    }
+}
+
 fn hc_bytes(h: &Qwen4ExpHcWeights<'_>) -> usize {
     h.norm.len() * 4 + h.down.bytes.len() + h.up.bytes.len() + h.inject.map_or(0, |i| i.bytes.len())
 }
+
+const PLE_CACHE_SLOTS: usize = 32_768;
 
 impl Qwen4ExpCudaRunner {
     pub fn from_gguf_with_kv_type(
@@ -341,6 +454,13 @@ impl Qwen4ExpCudaRunner {
         }
 
         let (free_vram, _) = ctx.mem_info()?;
+        let spec_rows = MAX_SPEC_WINDOW + 1;
+        let gdn_hist_b = cfg.ssm_conv_kernel.saturating_sub(1).max(1) * conv_dim * 4;
+        let gdn_state_b = cfg.ssm_dt_rank * cfg.ssm_state_size * cfg.ssm_head_v_dim() * 4;
+        let gdn_spec_per_layer = gdn_hist_b
+            + gdn_state_b
+            + spec_rows * conv_dim * 4
+            + 2 * spec_rows * cfg.ssm_dt_rank * 4;
         let mut sibling_mtp_reserve = 0usize;
         if let Some(parent) = gguf.path().parent() {
             for cand in [
@@ -358,16 +478,92 @@ impl Qwen4ExpCudaRunner {
                 }
             }
         }
-        let scratch_and_graph_reserve =
-            (1600 * 1024 * 1024usize).saturating_add(sibling_mtp_reserve);
-        let needed_bytes = model_weight_bytes + total_state_bytes + scratch_and_graph_reserve;
+        let max_cols = [
+            d,
+            hc_dim,
+            hc_lr,
+            conv_dim,
+            cfg.ssm_d_inner,
+            2 * q_dim,
+            cfg.max_n_ff_exp,
+            cfg.max_n_ff_shexp,
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(d)
+        .next_multiple_of(256);
+        let max_shexp = cfg.max_n_ff_shexp.max(cfg.ssm_d_inner).max(d);
+        let max_qsa_blocks = max_ctx + 4;
+        let has_fused_gate_up = sibling_mtp_reserve > 0
+            || cpu_m
+                .layers
+                .iter()
+                .any(|lw| matches!(lw.moe.experts, PackedExperts::FusedGateUp { .. }));
+        let rows_slots_est = MAX_CUDA_BATCH * cfg.n_expert_used.max(1);
+        let max_q_cols_est = d.max(cfg.max_n_ff_exp.max(1)).next_multiple_of(32);
+        let shexp_q_cols_est = max_q_cols_est
+            .max(4 * cfg.max_n_ff_exp.max(1))
+            .next_multiple_of(32);
+        let est_sub_exp_bytes = cpu_m
+            .layers
+            .iter()
+            .map(|lw| match &lw.moe.experts {
+                PackedExperts::Separate {
+                    gate_exp_bytes,
+                    up_exp_bytes,
+                    down_exp_bytes,
+                    ..
+                } => (*gate_exp_bytes).max(*up_exp_bytes).max(*down_exp_bytes),
+                PackedExperts::FusedGateUp {
+                    gate_up_exp_bytes,
+                    down_exp_bytes,
+                    ..
+                } => (*gate_up_exp_bytes).max(*down_exp_bytes),
+            })
+            .max()
+            .unwrap_or(0);
+        let scratch_bytes_est = MAX_CUDA_BATCH * (9 * hc_dim + 4 * d + hc_lr + hc) * 4
+            + MAX_CUDA_BATCH * d.div_ceil(32) * BLOCK_Q8_1_BYTES
+            + MAX_CUDA_BATCH * conv_dim.max(2 * q_dim) * 4
+            + MAX_CUDA_BATCH * (cfg.ssm_n_group * cfg.ssm_state_size).max(q_dim) * 4
+            + MAX_CUDA_BATCH * (cfg.ssm_n_group * cfg.ssm_state_size).max(kv_dim) * 4
+            + MAX_CUDA_BATCH * cfg.ssm_d_inner.max(kv_dim) * 4
+            + MAX_CUDA_BATCH * cfg.ssm_d_inner.max(q_dim) * 4
+            + 4 * MAX_CUDA_BATCH * cfg.ssm_dt_rank * 4
+            + MAX_CUDA_BATCH * (cfg.indexer_n_head + 1) * idx_d.max(1) * 4
+            + MAX_CUDA_BATCH * max_qsa_blocks * 5
+            + 2 * MAX_CUDA_BATCH * max_shexp * 4
+            + MAX_CUDA_BATCH * (max_cols / 32) * BLOCK_Q8_1_BYTES
+            + MAX_CUDA_BATCH * cfg.n_expert.max(1) * 4
+            + rows_slots_est
+                * (12
+                    + (if has_fused_gate_up { 3 } else { 2 }) * cfg.max_n_ff_exp.max(1) * 4
+                    + d * 4
+                    + (max_q_cols_est / 32) * BLOCK_Q8_1_BYTES)
+            + MAX_CUDA_BATCH * (shexp_q_cols_est / 32) * BLOCK_Q8_1_BYTES
+            + 64 * est_sub_exp_bytes.next_multiple_of(16)
+            + n_gdn * gdn_spec_per_layer
+            + spec_rows * (cfg.vocab_size + 1) * 4;
+        // `ADR-036`: Pre-budget exact scratch + GDN speculative rollback buffers (`AGENTS.md` Rule #4:
+        // zero allocations on the token generation path!) + `448 MiB` CUDA driver 2 MiB-slab & CudaGraph
+        // headroom so both pure decode and `--spec suffix` fit cleanly on 24 GB GPUs without OOM.
+        let scratch_and_graph_reserve = scratch_bytes_est
+            .saturating_add(448 * 1024 * 1024)
+            .saturating_add(sibling_mtp_reserve);
+        let full_needed_bytes = model_weight_bytes + total_state_bytes + scratch_and_graph_reserve;
+        let host_map_token_embd = !tied_out && full_needed_bytes > free_vram;
+        let needed_bytes = if host_map_token_embd {
+            full_needed_bytes.saturating_sub(cpu_m.token_embd.bytes.len())
+        } else {
+            full_needed_bytes
+        };
         let expert_profile = try_load_expert_profile(gguf.path(), cfg.n_layers, cfg.n_expert);
         let Some(moe_placement) = plan_moe_layer_placement(
             free_vram,
             needed_bytes,
             &moe_exp_sizes,
             cfg.n_expert,
-            expert_profile.as_deref(),
+            expert_profile.as_ref(),
         ) else {
             return Err(CudaError::OutOfDeviceMemory {
                 needed_mib: needed_bytes as f64 / (1024.0 * 1024.0),
@@ -377,7 +573,17 @@ impl Qwen4ExpCudaRunner {
             });
         };
 
-        let token_embd = upload_mat(&ctx, &cpu_m.token_embd)?;
+        #[cfg(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        let shard_fds = open_shard_fds(gguf);
+
+        let token_embd = if host_map_token_embd {
+            upload_mat_host_mapped(&ctx, &cpu_m.token_embd)?
+        } else {
+            upload_mat(&ctx, &cpu_m.token_embd)?
+        };
         let output = if tied_out {
             token_embd.clone()
         } else {
@@ -385,15 +591,24 @@ impl Qwen4ExpCudaRunner {
         };
         if gguf.shard_count() > 1 {
             gguf.drop_tensor_page_cache("token_embd.weight");
+            #[cfg(all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            fadvise_tensor_dontneed(gguf, &shard_fds, "token_embd.weight");
             if !tied_out {
                 gguf.drop_tensor_page_cache("output.weight");
+                #[cfg(all(
+                    target_os = "linux",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                fadvise_tensor_dontneed(gguf, &shard_fds, "output.weight");
             }
         }
         let hc_head = CudaHc::upload(&ctx, &cpu_m.hc_head)?;
         let inv_f32: Vec<f32> = cpu_m.rope_inv_freqs.iter().map(|&v| v as f32).collect();
         let rope_inv_freqs = ctx.alloc_from_f32(&inv_f32)?;
 
-        let spec_rows = MAX_SPEC_WINDOW + 1;
         let mut offload_moe_count = 0usize;
         let mut max_offloaded_sub_exp_bytes = 0usize;
         let mut layers = Vec::with_capacity(cfg.n_layers);
@@ -446,33 +661,31 @@ impl Qwen4ExpCudaRunner {
                     ssm_dt_bias,
                     ssm_norm,
                     w_out,
-                } => {
-                    let hist_b = cfg.ssm_conv_kernel.saturating_sub(1).max(1) * conv_dim * 4;
-                    let state_b = cfg.ssm_dt_rank * cfg.ssm_state_size * cfg.ssm_head_v_dim() * 4;
-                    CudaQwen4Attn::GdnSigmoid {
-                        wqkv: upload_mat(&ctx, wqkv)?,
-                        wz: upload_mat(&ctx, wz)?,
-                        w_alpha: upload_mat(&ctx, w_alpha)?,
-                        w_beta: upload_mat(&ctx, w_beta)?,
-                        conv1d: ctx.alloc_from_f32(conv1d)?,
-                        ssm_a: ctx.alloc_from_f32(ssm_a)?,
-                        ssm_dt_bias: ctx.alloc_from_f32(ssm_dt_bias)?,
-                        ssm_norm: ctx.alloc_from_f32(ssm_norm)?,
-                        w_out: upload_mat(&ctx, w_out)?,
-                        conv_hist: ctx.alloc_zeroed(hist_b)?,
-                        ssm_state: ctx.alloc_zeroed(state_b)?,
-                        conv_snap: ctx.alloc_zeroed(hist_b)?,
-                        ssm_snap: ctx.alloc_zeroed(state_b)?,
+                } => CudaQwen4Attn::GdnSigmoid {
+                    wqkv: upload_mat(&ctx, wqkv)?,
+                    wz: upload_mat(&ctx, wz)?,
+                    w_alpha: upload_mat(&ctx, w_alpha)?,
+                    w_beta: upload_mat(&ctx, w_beta)?,
+                    conv1d: ctx.alloc_from_f32(conv1d)?,
+                    ssm_a: ctx.alloc_from_f32(ssm_a)?,
+                    ssm_dt_bias: ctx.alloc_from_f32(ssm_dt_bias)?,
+                    ssm_norm: ctx.alloc_from_f32(ssm_norm)?,
+                    w_out: upload_mat(&ctx, w_out)?,
+                    conv_hist: ctx.alloc_zeroed(gdn_hist_b)?,
+                    ssm_state: ctx.alloc_zeroed(gdn_state_b)?,
+                    spec: Some(CudaGdnSpecState {
+                        conv_snap: ctx.alloc_zeroed(gdn_hist_b)?,
+                        ssm_snap: ctx.alloc_zeroed(gdn_state_b)?,
                         spec_qkv: ctx.alloc_zeroed(spec_rows * conv_dim * 4)?,
                         spec_alpha: ctx.alloc_zeroed(spec_rows * cfg.ssm_dt_rank * 4)?,
                         spec_beta: ctx.alloc_zeroed(spec_rows * cfg.ssm_dt_rank * 4)?,
-                    }
-                }
+                    }),
+                },
             };
             let (host_map_moe, slot_ovr) = moe_placement.get(il).copied().unwrap_or((false, None));
             let prof_row = expert_profile
-                .as_deref()
-                .and_then(|p| p.get(il * cfg.n_expert..(il + 1) * cfg.n_expert));
+                .as_ref()
+                .and_then(|p| p.layer_scores(il, cfg.n_expert));
             let moe = CudaMoeLayer::upload_with_offload_and_cache(
                 &ctx,
                 &lw.moe,
@@ -487,9 +700,21 @@ impl Qwen4ExpCudaRunner {
                     max_offloaded_sub_exp_bytes.max(moe.max_single_sub_exp_bytes());
             }
             if gguf.shard_count() > 1 {
-                gguf.drop_tensor_page_cache(&format!("blk.{il}.ffn_gate_exps.weight"));
-                gguf.drop_tensor_page_cache(&format!("blk.{il}.ffn_up_exps.weight"));
-                gguf.drop_tensor_page_cache(&format!("blk.{il}.ffn_down_exps.weight"));
+                let ng = format!("blk.{il}.ffn_gate_exps.weight");
+                let nu = format!("blk.{il}.ffn_up_exps.weight");
+                let nd = format!("blk.{il}.ffn_down_exps.weight");
+                gguf.drop_tensor_page_cache(&ng);
+                gguf.drop_tensor_page_cache(&nu);
+                gguf.drop_tensor_page_cache(&nd);
+                #[cfg(all(
+                    target_os = "linux",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                {
+                    fadvise_tensor_dontneed(gguf, &shard_fds, &ng);
+                    fadvise_tensor_dontneed(gguf, &shard_fds, &nu);
+                    fadvise_tensor_dontneed(gguf, &shard_fds, &nd);
+                }
             }
             layers.push(CudaQwen4Layer {
                 hc_attn,
@@ -500,9 +725,16 @@ impl Qwen4ExpCudaRunner {
             });
         }
 
-        // Fault `per_layer_token_embd.weight` (`~28.8 GiB`) into OS page cache *after* all 48
-        // MoE layers have been copied into VRAM/pinned RAM and dropped from page cache so Linux
-        // cgroup LRU never evicts PLE pages during layer upload!
+        // `ADR-036`: On Linux cgroup v2, `madvise(MADV_DONTNEED)` only unmaps PTEs while leaving clean
+        // MoE shard pages in `active_file`, causing `probe_system_memory()` to see ~2 GiB free and skip
+        // PLE pre-faulting (`r=1` cold AutoFS stalls!). Evict non-PLE shard page-cache pages via
+        // `posix_fadvise(POSIX_FADV_DONTNEED)` first, then parallel-fault & best-effort `mlock` PLE!
+        #[cfg(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        drop_non_ple_shard_page_cache(gguf);
+
         let ple_gguf = match cpu_m.per_layer_token_embd {
             Some(RawMatView { dtype, cols, .. }) => {
                 let pf = GgufFile::open(gguf.path())?;
@@ -533,27 +765,13 @@ impl Qwen4ExpCudaRunner {
             None => None,
         };
 
-        let max_cols = [
-            d,
-            hc_dim,
-            hc_lr,
-            conv_dim,
-            cfg.ssm_d_inner,
-            2 * q_dim,
-            cfg.max_n_ff_exp,
-            cfg.max_n_ff_shexp,
-        ]
-        .into_iter()
-        .max()
-        .unwrap_or(d)
-        .next_multiple_of(256);
-
         let pinned_ids = ctx.alloc_pinned(MAX_CUDA_BATCH * 4)?;
         let pinned_pos = ctx.alloc_pinned(4)?;
         let pinned_ple = ctx.alloc_pinned(MAX_CUDA_BATCH * d * 4)?;
         let token_ids_buf = ctx.alloc_zeroed(MAX_CUDA_BATCH * 4)?;
         let pos_buf = ctx.alloc_zeroed(4)?;
         let ple_emb_buf = ctx.alloc_zeroed(MAX_CUDA_BATCH * d * 4)?;
+        let ple_xq_buf = ctx.alloc_zeroed(MAX_CUDA_BATCH * d.div_ceil(32) * BLOCK_Q8_1_BYTES)?;
         let ple_hist_bytes = cfg.ple_hist_len().max(1) * hc_dim * 4;
         let ple_conv_hist = ctx.alloc_zeroed(ple_hist_bytes)?;
         let ple_conv_snap = ctx.alloc_zeroed(ple_hist_bytes)?;
@@ -584,20 +802,19 @@ impl Qwen4ExpCudaRunner {
         let gdn_b_buf = ctx.alloc_zeroed(MAX_CUDA_BATCH * cfg.ssm_dt_rank * 4)?;
         let idx_q_buf = ctx.alloc_zeroed(MAX_CUDA_BATCH * cfg.indexer_n_head * idx_d.max(1) * 4)?;
         let idx_k_buf = ctx.alloc_zeroed(MAX_CUDA_BATCH * idx_d.max(1) * 4)?;
-        let max_qsa_blocks = max_ctx + 4;
         let qsa_scores_buf = ctx.alloc_zeroed(MAX_CUDA_BATCH * max_qsa_blocks * 4)?;
         let qsa_allowed_buf = ctx.alloc_zeroed(MAX_CUDA_BATCH * max_qsa_blocks)?;
-        let max_shexp = cfg.max_n_ff_shexp.max(cfg.ssm_d_inner).max(d);
         let hb_buf = ctx.alloc_zeroed(MAX_CUDA_BATCH * max_shexp * 4)?;
         let hb2_buf = ctx.alloc_zeroed(MAX_CUDA_BATCH * max_shexp * 4)?;
         let xq_scratch = ctx.alloc_zeroed(MAX_CUDA_BATCH * (max_cols / 32) * BLOCK_Q8_1_BYTES)?;
-        let moe_scratch = CudaMoeScratch::alloc_with_stage(
+        let moe_scratch = CudaMoeScratch::alloc_with_stage_opts(
             &ctx,
             d,
             cfg.n_expert,
             cfg.n_expert_used,
             cfg.max_n_ff_exp,
             max_offloaded_sub_exp_bytes,
+            has_fused_gate_up,
         )?;
         let logits_dev = ctx.alloc_zeroed(spec_rows * cfg.vocab_size * 4)?;
         let argmax_dev = ctx.alloc_zeroed(spec_rows * 4)?;
@@ -605,6 +822,14 @@ impl Qwen4ExpCudaRunner {
 
         let (free_after, _) = ctx.mem_info()?;
         let vram_bytes = free_vram.saturating_sub(free_after);
+
+        let (ple_cache_tags, ple_cache_vals) = match ple_gguf {
+            Some((_, _, hd)) if hd > 0 => (
+                vec![u32::MAX; PLE_CACHE_SLOTS],
+                vec![0.0f32; PLE_CACHE_SLOTS * hd],
+            ),
+            _ => (Vec::new(), Vec::new()),
+        };
 
         let mut runner = Self {
             ctx,
@@ -624,6 +849,8 @@ impl Qwen4ExpCudaRunner {
             layers,
             mtp: None,
             ple_gguf,
+            ple_cache_tags,
+            ple_cache_vals,
             seq_tokens: vec![cfg.ple_eos_token_id; max_ctx.max(1)],
             pinned_ids,
             pinned_pos,
@@ -633,6 +860,7 @@ impl Qwen4ExpCudaRunner {
             decode_graphs: [None, None, None],
             verify_graphs: std::array::from_fn(|_| None),
             ple_emb_buf,
+            ple_xq_buf,
             ple_conv_hist,
             ple_conv_snap,
             spec_ple_normed,
@@ -1005,12 +1233,52 @@ impl Qwen4ExpCudaRunner {
             fix_tokens: [0; MAX_SPEC_WINDOW],
             n_fix: 0,
         };
+        let needed_exp_gate =
+            MAX_CUDA_BATCH * self.cfg.n_expert_used.max(1) * 2 * n_ff_exp.max(1) * 4;
+        if self.moe_scratch.exp_gate.byte_len() < needed_exp_gate {
+            self.moe_scratch.exp_gate = self.ctx.alloc_zeroed(needed_exp_gate)?;
+        }
+        self.ensure_spec_buffers()?;
         self.ctx.synchronize()?;
         let (free_after, _) = self.ctx.mem_info()?;
         self.vram_bytes += free_before.saturating_sub(free_after);
         self.decode_graphs = [None, None, None];
         self.verify_graphs = std::array::from_fn(|_| None);
         self.mtp = Some(mtp);
+        Ok(())
+    }
+
+    fn ensure_spec_buffers(&mut self) -> Result<(), CudaError> {
+        let need_alloc = self
+            .layers
+            .iter()
+            .any(|l| matches!(&l.attn, CudaQwen4Attn::GdnSigmoid { spec: None, .. }));
+        if !need_alloc {
+            return Ok(());
+        }
+        let conv_dim = self.cfg.conv_dim();
+        let hist_b = self.cfg.ssm_conv_kernel.saturating_sub(1).max(1) * conv_dim * 4;
+        let state_b =
+            self.cfg.ssm_dt_rank * self.cfg.ssm_state_size * self.cfg.ssm_head_v_dim() * 4;
+        let spec_rows = MAX_SPEC_WINDOW + 1;
+        for l in &mut self.layers {
+            if let CudaQwen4Attn::GdnSigmoid { spec, .. } = &mut l.attn
+                && spec.is_none()
+            {
+                *spec = Some(CudaGdnSpecState {
+                    conv_snap: self.ctx.alloc_zeroed(hist_b)?,
+                    ssm_snap: self.ctx.alloc_zeroed(state_b)?,
+                    spec_qkv: self.ctx.alloc_zeroed(spec_rows * conv_dim * 4)?,
+                    spec_alpha: self
+                        .ctx
+                        .alloc_zeroed(spec_rows * self.cfg.ssm_dt_rank * 4)?,
+                    spec_beta: self
+                        .ctx
+                        .alloc_zeroed(spec_rows * self.cfg.ssm_dt_rank * 4)?,
+                });
+            }
+        }
+        self.verify_graphs = std::array::from_fn(|_| None);
         Ok(())
     }
 
@@ -1073,19 +1341,14 @@ impl Qwen4ExpCudaRunner {
         let _ = (ptr, rb);
     }
 
-    #[allow(clippy::too_many_arguments)]
     #[inline]
-    fn stage_ple_token_row(
+    fn compute_ple_token_rows(
         seq_tokens: &[u32],
         cfg: &tm_models::Qwen4ExpConfig,
-        ple_bytes: &[u8],
-        dtype: tm_core::DType,
-        hd: usize,
-        rb: usize,
         pos: usize,
         tok: u32,
-        dst: &mut [f32],
-    ) {
+        out_rows: &mut [(usize, usize); 32],
+    ) -> usize {
         let ng = cfg.ple_ngram_size;
         let per_g = cfg.ple_heads_per_ngram;
         let eos = cfg.ple_eos_token_id;
@@ -1112,9 +1375,6 @@ impl Qwen4ExpCudaRunner {
             }
         }
 
-        // Phase 1: precompute all 16 N-gram row offsets on stack (`0` heap allocs!) and issue
-        // parallel DDR5 cache-line prefetches (`MLP = 16-32` instead of serial `MLP = 1`!).
-        let mut pairs = [(0usize, 0usize); 32];
         let mut n_pairs = 0usize;
         for n in 2..=ng {
             let mut mixed = ctx_toks[0].wrapping_mul(cfg.ple_layer_multipliers[0]);
@@ -1126,28 +1386,90 @@ impl Qwen4ExpCudaRunner {
                 let h_i = base + g;
                 let row =
                     (mixed % cfg.ple_head_vocab_sizes[h_i] + cfg.ple_head_offsets[h_i]) as usize;
-                let byte_off = row * rb;
-                Self::prefetch_ple_row(ple_bytes[byte_off..].as_ptr(), rb);
-                if n_pairs < pairs.len() {
-                    pairs[n_pairs] = (byte_off, h_i);
+                if n_pairs < out_rows.len() {
+                    out_rows[n_pairs] = (row, h_i);
                     n_pairs += 1;
-                } else {
-                    tm_core::dequantize_row_bytes(
-                        dtype,
-                        &ple_bytes[byte_off..byte_off + rb],
-                        &mut dst[h_i * hd..(h_i + 1) * hd],
-                    );
                 }
             }
         }
+        n_pairs
+    }
 
-        // Phase 2: dequantize prefetched rows into pinned host memory (`0-ULP` bit-exact).
-        for &(byte_off, h_i) in &pairs[..n_pairs] {
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    fn stage_ple_token_row(
+        seq_tokens: &[u32],
+        cfg: &tm_models::Qwen4ExpConfig,
+        ple_bytes: &[u8],
+        dtype: tm_core::DType,
+        hd: usize,
+        rb: usize,
+        pos: usize,
+        tok: u32,
+        dst: &mut [f32],
+    ) {
+        let mut rows = [(0usize, 0usize); 32];
+        let n_rows = Self::compute_ple_token_rows(seq_tokens, cfg, pos, tok, &mut rows);
+        for &(row, _) in &rows[..n_rows] {
+            Self::prefetch_ple_row(ple_bytes[row * rb..].as_ptr(), rb);
+        }
+        for &(row, h_i) in &rows[..n_rows] {
+            let byte_off = row * rb;
             tm_core::dequantize_row_bytes(
                 dtype,
                 &ple_bytes[byte_off..byte_off + rb],
                 &mut dst[h_i * hd..(h_i + 1) * hd],
             );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    fn stage_ple_token_row_cached(
+        seq_tokens: &[u32],
+        cfg: &tm_models::Qwen4ExpConfig,
+        ple_bytes: &[u8],
+        dtype: tm_core::DType,
+        hd: usize,
+        rb: usize,
+        pos: usize,
+        tok: u32,
+        cache_tags: &mut [u32],
+        cache_vals: &mut [f32],
+        dst: &mut [f32],
+    ) {
+        if cache_tags.len() != PLE_CACHE_SLOTS || hd == 0 {
+            Self::stage_ple_token_row(seq_tokens, cfg, ple_bytes, dtype, hd, rb, pos, tok, dst);
+            return;
+        }
+        let mut rows = [(0usize, 0usize); 32];
+        let n_rows = Self::compute_ple_token_rows(seq_tokens, cfg, pos, tok, &mut rows);
+        let mut misses = [(0usize, 0usize); 32];
+        let mut n_miss = 0usize;
+
+        for &(row, h_i) in &rows[..n_rows] {
+            let slot = row & (PLE_CACHE_SLOTS - 1);
+            if u64::from(cache_tags[slot]) == row as u64 {
+                dst[h_i * hd..(h_i + 1) * hd]
+                    .copy_from_slice(&cache_vals[slot * hd..(slot + 1) * hd]);
+            } else {
+                Self::prefetch_ple_row(ple_bytes[row * rb..].as_ptr(), rb);
+                misses[n_miss] = (row, h_i);
+                n_miss += 1;
+            }
+        }
+
+        for &(row, h_i) in &misses[..n_miss] {
+            let byte_off = row * rb;
+            let dst_slice = &mut dst[h_i * hd..(h_i + 1) * hd];
+            tm_core::dequantize_row_bytes(dtype, &ple_bytes[byte_off..byte_off + rb], dst_slice);
+            if let Ok(tag32) = u32::try_from(row)
+                && tag32 != u32::MAX
+            {
+                let slot = row & (PLE_CACHE_SLOTS - 1);
+                cache_tags[slot] = tag32;
+                cache_vals[slot * hd..(slot + 1) * hd].copy_from_slice(dst_slice);
+            }
         }
     }
 
@@ -1164,6 +1486,8 @@ impl Qwen4ExpCudaRunner {
         let d = self.cfg.n_embd;
         let seq_ref: &[u32] = &self.seq_tokens;
         let cfg_ref = &self.cfg;
+        let cache_tags = &mut self.ple_cache_tags[..];
+        let cache_vals = &mut self.ple_cache_vals[..];
         let dst_all = self.pinned_ple.as_f32_slice_mut(n_tok * d);
 
         if n_tok >= 32 && d > 0 {
@@ -1191,9 +1515,33 @@ impl Qwen4ExpCudaRunner {
                     });
                 }
             });
+            if cache_tags.len() == PLE_CACHE_SLOTS && hd > 0 {
+                let warm_start = n_tok.saturating_sub(256);
+                let mut rows = [(0usize, 0usize); 32];
+                for (i, &tok) in token_ids.iter().enumerate().take(n_tok).skip(warm_start) {
+                    let n_rows = Self::compute_ple_token_rows(
+                        seq_ref,
+                        cfg_ref,
+                        start_pos + i,
+                        tok,
+                        &mut rows,
+                    );
+                    let src_tok = &dst_all[i * d..(i + 1) * d];
+                    for &(row, h_i) in &rows[..n_rows] {
+                        if let Ok(tag32) = u32::try_from(row)
+                            && tag32 != u32::MAX
+                        {
+                            let slot = row & (PLE_CACHE_SLOTS - 1);
+                            cache_tags[slot] = tag32;
+                            cache_vals[slot * hd..(slot + 1) * hd]
+                                .copy_from_slice(&src_tok[h_i * hd..(h_i + 1) * hd]);
+                        }
+                    }
+                }
+            }
         } else {
             for (i, &tok) in token_ids.iter().enumerate().take(n_tok) {
-                Self::stage_ple_token_row(
+                Self::stage_ple_token_row_cached(
                     seq_ref,
                     cfg_ref,
                     ple_bytes,
@@ -1202,6 +1550,8 @@ impl Qwen4ExpCudaRunner {
                     rb,
                     start_pos + i,
                     tok,
+                    cache_tags,
+                    cache_vals,
                     &mut dst_all[i * d..(i + 1) * d],
                 );
             }
@@ -1223,7 +1573,46 @@ impl Qwen4ExpCudaRunner {
         let hc_dim = hc * d;
         let hc_lr = self.cfg.hc_low_rank;
 
+        let can_share_q8 = n_tok <= crate::kernels::MMVQ_MAX_TOK && hc_dim.is_multiple_of(32);
+        let down_q8 = is_q8_1_mmvq_dtype(hc_w.down.dtype);
+        let inj_q8 = hc_w
+            .inject
+            .as_ref()
+            .is_some_and(|m| is_q8_1_mmvq_dtype(m.dtype));
+        let want_xn_q8 = can_share_q8 && (down_q8 || inj_q8);
+
+        if want_xn_q8
+            && d.is_multiple_of(32)
+            && let Some(fn_norm_q8) = self.qk.hc_rms_norm_quant_q8_1
         {
+            let mut pr = res_hc_ptr;
+            let mut pw = hc_w.norm.device_ptr();
+            let mut px = self.hc_xn_buf.device_ptr();
+            let mut pq = self.xq_scratch.device_ptr();
+            let mut cd = d as i32;
+            let mut ch = hc as i32;
+            let mut eps = self.cfg.rms_eps;
+            let mut args: [*mut c_void; 7] = [
+                (&mut pr as *mut CUdeviceptr).cast(),
+                (&mut pw as *mut CUdeviceptr).cast(),
+                (&mut px as *mut CUdeviceptr).cast(),
+                (&mut pq as *mut CUdeviceptr).cast(),
+                (&mut cd as *mut i32).cast(),
+                (&mut ch as *mut i32).cast(),
+                (&mut eps as *mut f32).cast(),
+            ];
+            // SAFETY: Matches `qwen4exp_hc_rms_norm_quant_q8_1_f32`.
+            unsafe {
+                self.ctx.launch(
+                    "qwen4exp_hc_rms_norm_quant_q8_1_f32",
+                    fn_norm_q8,
+                    (hc as u32, n_tok as u32, 1),
+                    (256, 1, 1),
+                    0,
+                    &mut args,
+                )?;
+            }
+        } else {
             let mut pr = res_hc_ptr;
             let mut pw = hc_w.norm.device_ptr();
             let mut px = self.hc_xn_buf.device_ptr();
@@ -1249,22 +1638,15 @@ impl Qwen4ExpCudaRunner {
                     &mut args,
                 )?;
             }
-        }
-
-        let can_share_q8 = n_tok <= crate::kernels::MMVQ_MAX_TOK && hc_dim.is_multiple_of(32);
-        let down_q8 = is_q8_1_mmvq_dtype(hc_w.down.dtype);
-        let inj_q8 = hc_w
-            .inject
-            .as_ref()
-            .is_some_and(|m| is_q8_1_mmvq_dtype(m.dtype));
-        if can_share_q8 && (down_q8 || inj_q8) {
-            self.kernels.launch_quantize_q8_1(
-                &self.ctx,
-                self.hc_xn_buf.device_ptr(),
-                self.xq_scratch.device_ptr(),
-                hc_dim,
-                n_tok,
-            )?;
+            if want_xn_q8 {
+                self.kernels.launch_quantize_q8_1(
+                    &self.ctx,
+                    self.hc_xn_buf.device_ptr(),
+                    self.xq_scratch.device_ptr(),
+                    hc_dim,
+                    n_tok,
+                )?;
+            }
         }
         self.kernels.launch_linear(
             &self.ctx,
@@ -1289,7 +1671,43 @@ impl Qwen4ExpCudaRunner {
             )?;
         }
 
-        {
+        let up_q8 = n_tok <= crate::kernels::MMVQ_MAX_TOK
+            && hc_lr.is_multiple_of(32)
+            && is_q8_1_mmvq_dtype(hc_w.up.dtype);
+        let can_fuse_up_mix = up_q8
+            && hc_w.up.dtype == tm_core::DType::Q8_0
+            && hc_lr <= 512
+            && self.qk.hc_up_q8_0_mix_gate.is_some();
+
+        let lo_xq_ready = if up_q8 && let Some(fn_silu_q8) = self.qk.scale_silu_quant_q8_1 {
+            let mut pl = self.hc_lo_buf.device_ptr();
+            let mut pq = self.xq_scratch.device_ptr();
+            let mut sc = 1.0 / (hc as f32);
+            let mut cols_i = hc_lr as i32;
+            let mut nt = n_tok as i32;
+            let mut wf32 = i32::from(!can_fuse_up_mix);
+            let mut args: [*mut c_void; 6] = [
+                (&mut pl as *mut CUdeviceptr).cast(),
+                (&mut pq as *mut CUdeviceptr).cast(),
+                (&mut sc as *mut f32).cast(),
+                (&mut cols_i as *mut i32).cast(),
+                (&mut nt as *mut i32).cast(),
+                (&mut wf32 as *mut i32).cast(),
+            ];
+            let n_blocks = (hc_lr / 32) as u32;
+            // SAFETY: Matches `qwen4exp_scale_silu_quant_q8_1_f32`.
+            unsafe {
+                self.ctx.launch(
+                    "qwen4exp_scale_silu_quant_q8_1_f32",
+                    fn_silu_q8,
+                    (n_blocks.div_ceil(4), n_tok as u32, 1),
+                    (32, 4, 1),
+                    0,
+                    &mut args,
+                )?;
+            }
+            true
+        } else {
             let mut pl = self.hc_lo_buf.device_ptr();
             let mut sc = 1.0 / (hc as f32);
             let mut n = n_tok * hc_lr;
@@ -1309,6 +1727,40 @@ impl Qwen4ExpCudaRunner {
                     &mut args,
                 )?;
             }
+            false
+        };
+
+        if can_fuse_up_mix
+            && lo_xq_ready
+            && let Some(fn_up_mix) = self.qk.hc_up_q8_0_mix_gate
+        {
+            let mut pu = hc_w.up.ptr();
+            let mut pq = self.xq_scratch.device_ptr();
+            let mut px = self.hc_xn_buf.device_ptr();
+            let mut pm = mixed_ptr;
+            let mut cd = d as i32;
+            let mut ch = hc as i32;
+            let mut clr = hc_lr as i32;
+            let mut args: [*mut c_void; 7] = [
+                (&mut pu as *mut CUdeviceptr).cast(),
+                (&mut pq as *mut CUdeviceptr).cast(),
+                (&mut px as *mut CUdeviceptr).cast(),
+                (&mut pm as *mut CUdeviceptr).cast(),
+                (&mut cd as *mut i32).cast(),
+                (&mut ch as *mut i32).cast(),
+                (&mut clr as *mut i32).cast(),
+            ];
+            // SAFETY: Matches `qwen4exp_hc_up_q8_0_mix_gate_f32`.
+            return unsafe {
+                self.ctx.launch(
+                    "qwen4exp_hc_up_q8_0_mix_gate_f32",
+                    fn_up_mix,
+                    ((d as u32).div_ceil(4), n_tok as u32, 1),
+                    (32, 4, 1),
+                    0,
+                    &mut args,
+                )
+            };
         }
 
         self.kernels.launch_linear(
@@ -1316,7 +1768,7 @@ impl Qwen4ExpCudaRunner {
             &hc_w.up,
             self.hc_lo_buf.device_ptr(),
             self.xq_scratch.device_ptr(),
-            false,
+            lo_xq_ready,
             self.hc_gate_buf.device_ptr(),
             n_tok,
             false,
@@ -1407,6 +1859,7 @@ impl Qwen4ExpCudaRunner {
         start_pos: usize,
         pos_dev_ptr: CUdeviceptr,
         save_spec_state: bool,
+        ple_xq_ready: bool,
         ple_ordinal: &mut usize,
     ) -> Result<(), CudaError> {
         let d = self.cfg.n_embd;
@@ -1423,12 +1876,21 @@ impl Qwen4ExpCudaRunner {
         let idx_d = self.cfg.indexer_key_len;
 
         if let Some(ref ple) = l.ple {
+            let (ple_xq_ptr, key_xq_ok, val_xq_ok) = if ple_xq_ready {
+                (
+                    self.ple_xq_buf.device_ptr(),
+                    is_q8_1_mmvq_dtype(ple.key.dtype),
+                    is_q8_1_mmvq_dtype(ple.value.dtype),
+                )
+            } else {
+                (self.xq_scratch.device_ptr(), false, false)
+            };
             self.kernels.launch_linear(
                 &self.ctx,
                 &ple.key,
                 self.ple_emb_buf.device_ptr(),
-                self.xq_scratch.device_ptr(),
-                false,
+                ple_xq_ptr,
+                key_xq_ok,
                 self.ple_key_buf.device_ptr(),
                 n_tok,
                 false,
@@ -1437,8 +1899,8 @@ impl Qwen4ExpCudaRunner {
                 &self.ctx,
                 &ple.value,
                 self.ple_emb_buf.device_ptr(),
-                self.xq_scratch.device_ptr(),
-                false,
+                ple_xq_ptr,
+                val_xq_ok,
                 self.ple_val_buf.device_ptr(),
                 n_tok,
                 false,
@@ -1551,11 +2013,7 @@ impl Qwen4ExpCudaRunner {
                 w_out,
                 conv_hist,
                 ssm_state,
-                conv_snap,
-                ssm_snap,
-                spec_qkv,
-                spec_alpha,
-                spec_beta,
+                spec,
             } => {
                 let qkv_q8 = is_q8_1_mmvq_dtype(wqkv.dtype);
                 let z_q8 = is_q8_1_mmvq_dtype(wz.dtype);
@@ -1588,33 +2046,96 @@ impl Qwen4ExpCudaRunner {
                     n_tok,
                     false,
                 )?;
-                self.kernels.launch_linear(
-                    &self.ctx,
-                    w_alpha,
-                    self.cur_buf.device_ptr(),
-                    self.xq_scratch.device_ptr(),
-                    can_share_q8 && (qkv_q8 || z_q8) && is_q8_1_mmvq_dtype(w_alpha.dtype),
-                    self.alpha_buf.device_ptr(),
-                    n_tok,
-                    false,
-                )?;
-                self.kernels.launch_linear(
-                    &self.ctx,
-                    w_beta,
-                    self.cur_buf.device_ptr(),
-                    self.xq_scratch.device_ptr(),
-                    can_share_q8 && (qkv_q8 || z_q8) && is_q8_1_mmvq_dtype(w_beta.dtype),
-                    self.beta_buf.device_ptr(),
-                    n_tok,
-                    false,
-                )?;
-                if save_spec_state {
-                    spec_qkv.copy_from_device(&self.qkv_buf, n_tok * conv_dim * 4)?;
-                    spec_alpha.copy_from_device(&self.alpha_buf, n_tok * hv * 4)?;
-                    spec_beta.copy_from_device(&self.beta_buf, n_tok * hv * 4)?;
+                let fused_ab_gates = n_tok == 1
+                    && !save_spec_state
+                    && w_alpha.dtype == tm_core::DType::F32
+                    && w_beta.dtype == tm_core::DType::F32
+                    && d >= 1024
+                    && d.is_multiple_of(8)
+                    && ((w_alpha.ptr()
+                        | w_beta.ptr()
+                        | self.cur_buf.device_ptr()
+                        | (w_alpha.row_bytes as u64)
+                        | (w_beta.row_bytes as u64))
+                        & 15)
+                        == 0
+                    && self.qk.gdn_dual_ab_gates_step.is_some();
+
+                if fused_ab_gates && let Some(fn_ab) = self.qk.gdn_dual_ab_gates_step {
+                    let mut pwa = w_alpha.ptr();
+                    let mut pwb = w_beta.ptr();
+                    let mut px = self.cur_buf.device_ptr();
+                    let mut psa = ssm_a.device_ptr();
+                    let mut pdb = ssm_dt_bias.device_ptr();
+                    let mut pg = self.gdn_g_buf.device_ptr();
+                    let mut pbo = self.gdn_b_buf.device_ptr();
+                    let mut chv = hv as i32;
+                    let mut cols_i = d as i32;
+                    let mut args: [*mut c_void; 9] = [
+                        (&mut pwa as *mut CUdeviceptr).cast(),
+                        (&mut pwb as *mut CUdeviceptr).cast(),
+                        (&mut px as *mut CUdeviceptr).cast(),
+                        (&mut psa as *mut CUdeviceptr).cast(),
+                        (&mut pdb as *mut CUdeviceptr).cast(),
+                        (&mut pg as *mut CUdeviceptr).cast(),
+                        (&mut pbo as *mut CUdeviceptr).cast(),
+                        (&mut chv as *mut i32).cast(),
+                        (&mut cols_i as *mut i32).cast(),
+                    ];
+                    // SAFETY: Matches `gdn_dual_ab_gates_step_f32`.
+                    unsafe {
+                        self.ctx.launch(
+                            "gdn_dual_ab_gates_step_f32",
+                            fn_ab,
+                            (hv as u32, 1, 1),
+                            (32, 4, 1),
+                            0,
+                            &mut args,
+                        )?;
+                    }
+                } else {
+                    self.kernels.launch_linear(
+                        &self.ctx,
+                        w_alpha,
+                        self.cur_buf.device_ptr(),
+                        self.xq_scratch.device_ptr(),
+                        can_share_q8 && (qkv_q8 || z_q8) && is_q8_1_mmvq_dtype(w_alpha.dtype),
+                        self.alpha_buf.device_ptr(),
+                        n_tok,
+                        false,
+                    )?;
+                    self.kernels.launch_linear(
+                        &self.ctx,
+                        w_beta,
+                        self.cur_buf.device_ptr(),
+                        self.xq_scratch.device_ptr(),
+                        can_share_q8 && (qkv_q8 || z_q8) && is_q8_1_mmvq_dtype(w_beta.dtype),
+                        self.beta_buf.device_ptr(),
+                        n_tok,
+                        false,
+                    )?;
+                }
+                if save_spec_state && let Some(sp_bufs) = spec.as_ref() {
+                    sp_bufs
+                        .spec_qkv
+                        .copy_from_device(&self.qkv_buf, n_tok * conv_dim * 4)?;
+                    sp_bufs
+                        .spec_alpha
+                        .copy_from_device(&self.alpha_buf, n_tok * hv * 4)?;
+                    sp_bufs
+                        .spec_beta
+                        .copy_from_device(&self.beta_buf, n_tok * hv * 4)?;
                 }
 
+                let mut gdn_out_q8_ready = false;
                 if n_tok > 1 || save_spec_state {
+                    let (conv_snap_ptr, ssm_snap_ptr) = if save_spec_state {
+                        spec.as_ref().map_or((0, 0), |sp| {
+                            (sp.conv_snap.device_ptr(), sp.ssm_snap.device_ptr())
+                        })
+                    } else {
+                        (0, 0)
+                    };
                     self.kernels.launch_gdn_multi_step(
                         &self.ctx,
                         self.qkv_buf.device_ptr(),
@@ -1623,22 +2144,14 @@ impl Qwen4ExpCudaRunner {
                         self.beta_buf.device_ptr(),
                         conv_hist.device_ptr(),
                         conv_hist.device_ptr(),
-                        if save_spec_state {
-                            conv_snap.device_ptr()
-                        } else {
-                            0
-                        },
+                        conv_snap_ptr,
                         conv1d.device_ptr(),
                         ssm_a.device_ptr(),
                         ssm_dt_bias.device_ptr(),
                         ssm_norm.device_ptr(),
                         ssm_state.device_ptr(),
                         ssm_state.device_ptr(),
-                        if save_spec_state {
-                            ssm_snap.device_ptr()
-                        } else {
-                            0
-                        },
+                        ssm_snap_ptr,
                         self.q_buf.device_ptr(),
                         self.k_buf.device_ptr(),
                         self.hb_buf.device_ptr(),
@@ -1720,8 +2233,8 @@ impl Qwen4ExpCudaRunner {
                             )?;
                         }
                     }
-                    // 3. Gates `g` and `beta`
-                    {
+                    // 3. Gates `g` and `beta` (skipped when already computed by `gdn_dual_ab_gates_step_f32`!)
+                    if !fused_ab_gates {
                         let mut pa = a_t;
                         let mut pb = b_t;
                         let mut psa = ssm_a.device_ptr();
@@ -1788,8 +2301,38 @@ impl Qwen4ExpCudaRunner {
                             )?;
                         }
                     }
-                    // Sigmoid-gated RMSNorm (`qwen4exp.cpp:667`)!
+                    // Sigmoid-gated RMSNorm (`qwen4exp.cpp:667`) + optional fused `Q8_1` quantize (`ADR-035`)!
+                    if is_q8_1_mmvq_dtype(w_out.dtype)
+                        && dv_dim.is_multiple_of(32)
+                        && let Some(fn_gnq) = self.qk.gdn_norm_gated_sigmoid_quant_q8_1
                     {
+                        let mut po = out_t;
+                        let mut pz = z_t;
+                        let mut pn = ssm_norm.device_ptr();
+                        let mut pxq = self.xq_scratch.device_ptr();
+                        let mut dv = dv_dim as i32;
+                        let mut eps = self.cfg.rms_eps;
+                        let mut args: [*mut c_void; 6] = [
+                            (&mut po as *mut CUdeviceptr).cast(),
+                            (&mut pz as *mut CUdeviceptr).cast(),
+                            (&mut pn as *mut CUdeviceptr).cast(),
+                            (&mut pxq as *mut CUdeviceptr).cast(),
+                            (&mut dv as *mut i32).cast(),
+                            (&mut eps as *mut f32).cast(),
+                        ];
+                        // SAFETY: Matches `gdn_rms_norm_gated_sigmoid_quant_q8_1_f32`.
+                        unsafe {
+                            self.ctx.launch(
+                                "gdn_rms_norm_gated_sigmoid_quant_q8_1_f32",
+                                fn_gnq,
+                                (hv as u32, 1, 1),
+                                (32, 1, 1),
+                                0,
+                                &mut args,
+                            )?;
+                        }
+                        gdn_out_q8_ready = true;
+                    } else {
                         let mut po = out_t;
                         let mut pz = z_t;
                         let mut pn = ssm_norm.device_ptr();
@@ -1821,7 +2364,7 @@ impl Qwen4ExpCudaRunner {
                     w_out,
                     self.v_buf.device_ptr(),
                     self.xq_scratch.device_ptr(),
-                    false,
+                    gdn_out_q8_ready,
                     self.sub_out_buf.device_ptr(),
                     n_tok,
                     false,
@@ -1952,140 +2495,348 @@ impl Qwen4ExpCudaRunner {
                     }
                 }
 
-                // Split interleaved `[q_h, gate_h]` per head
+                let scale = 1.0 / (self.cfg.head_dim as f32).sqrt();
+                let is_q8_kv = self.kv_type == KvType::Q8_0;
+                if !is_q8_kv
+                    && self.cfg.head_dim <= 256
+                    && let Some(fn_prep) = self.qk.qsa_prep_qkv_f16
                 {
-                    let total = (n_tok * q_dim) as u32;
                     let mut pqg = self.qkv_buf.device_ptr();
+                    let mut pk = self.k_buf.device_ptr();
+                    let mut pv = self.v_buf.device_ptr();
+                    let mut pqn = q_norm.device_ptr();
+                    let mut pkn = k_norm.device_ptr();
+                    let mut pif = self.rope_inv_freqs.device_ptr();
                     let mut pq = self.q_buf.device_ptr();
                     let mut pg = self.z_buf.device_ptr();
+                    let mut pkc = k_cache.device_ptr();
+                    let mut pvc = v_cache.device_ptr();
                     let mut nh = self.cfg.n_head as i32;
+                    let mut nhkv = self.cfg.n_head_kv as i32;
                     let mut hd = self.cfg.head_dim as i32;
-                    let mut nt = n_tok as i32;
-                    let mut args: [*mut c_void; 6] = [
+                    let mut rd = self.cfg.rope_dim as i32;
+                    let mut eps = self.cfg.rms_eps;
+                    let mut sp = start_pos as i32;
+                    let mut pp = pos_dev_ptr;
+                    let mut args: [*mut c_void; 17] = [
                         (&mut pqg as *mut CUdeviceptr).cast(),
+                        (&mut pk as *mut CUdeviceptr).cast(),
+                        (&mut pv as *mut CUdeviceptr).cast(),
+                        (&mut pqn as *mut CUdeviceptr).cast(),
+                        (&mut pkn as *mut CUdeviceptr).cast(),
+                        (&mut pif as *mut CUdeviceptr).cast(),
                         (&mut pq as *mut CUdeviceptr).cast(),
                         (&mut pg as *mut CUdeviceptr).cast(),
+                        (&mut pkc as *mut CUdeviceptr).cast(),
+                        (&mut pvc as *mut CUdeviceptr).cast(),
                         (&mut nh as *mut i32).cast(),
+                        (&mut nhkv as *mut i32).cast(),
                         (&mut hd as *mut i32).cast(),
-                        (&mut nt as *mut i32).cast(),
+                        (&mut rd as *mut i32).cast(),
+                        (&mut eps as *mut f32).cast(),
+                        (&mut sp as *mut i32).cast(),
+                        (&mut pp as *mut CUdeviceptr).cast(),
                     ];
-                    // SAFETY: Matches `split_qwen35_q_gate_f32`.
+                    // SAFETY: Matches `qwen4exp_qsa_prep_qkv_f16_f32` (`head_dim <= 256`).
                     unsafe {
                         self.ctx.launch(
-                            "split_qwen35_q_gate_f32",
-                            self.kernels.split_qwen35_q_gate_f32,
-                            (total.div_ceil(256), 1, 1),
-                            (256, 1, 1),
+                            "qwen4exp_qsa_prep_qkv_f16_f32",
+                            fn_prep,
+                            (
+                                (self.cfg.n_head + 2 * self.cfg.n_head_kv) as u32,
+                                n_tok as u32,
+                                1,
+                            ),
+                            (32, 1, 1),
                             0,
                             &mut args,
                         )?;
                     }
+                } else {
+                    // Split interleaved `[q_h, gate_h]` per head
+                    {
+                        let total = (n_tok * q_dim) as u32;
+                        let mut pqg = self.qkv_buf.device_ptr();
+                        let mut pq = self.q_buf.device_ptr();
+                        let mut pg = self.z_buf.device_ptr();
+                        let mut nh = self.cfg.n_head as i32;
+                        let mut hd = self.cfg.head_dim as i32;
+                        let mut nt = n_tok as i32;
+                        let mut args: [*mut c_void; 6] = [
+                            (&mut pqg as *mut CUdeviceptr).cast(),
+                            (&mut pq as *mut CUdeviceptr).cast(),
+                            (&mut pg as *mut CUdeviceptr).cast(),
+                            (&mut nh as *mut i32).cast(),
+                            (&mut hd as *mut i32).cast(),
+                            (&mut nt as *mut i32).cast(),
+                        ];
+                        // SAFETY: Matches `split_qwen35_q_gate_f32`.
+                        unsafe {
+                            self.ctx.launch(
+                                "split_qwen35_q_gate_f32",
+                                self.kernels.split_qwen35_q_gate_f32,
+                                (total.div_ceil(256), 1, 1),
+                                (256, 1, 1),
+                                0,
+                                &mut args,
+                            )?;
+                        }
+                    }
+                    self.kernels.launch_qk_rms_norm(
+                        &self.ctx,
+                        self.q_buf.device_ptr(),
+                        q_norm.device_ptr(),
+                        self.cfg.n_head,
+                        self.cfg.head_dim,
+                        n_tok,
+                        self.cfg.rms_eps,
+                    )?;
+                    self.kernels.launch_qk_rms_norm(
+                        &self.ctx,
+                        self.k_buf.device_ptr(),
+                        k_norm.device_ptr(),
+                        self.cfg.n_head_kv,
+                        self.cfg.head_dim,
+                        n_tok,
+                        self.cfg.rms_eps,
+                    )?;
+                    self.kernels.launch_rope_qk(
+                        &self.ctx,
+                        self.q_buf.device_ptr(),
+                        self.k_buf.device_ptr(),
+                        self.rope_inv_freqs.device_ptr(),
+                        self.cfg.n_head,
+                        self.cfg.n_head_kv,
+                        self.cfg.head_dim,
+                        self.cfg.rope_dim,
+                        2, // NeoX partial RoPE
+                        start_pos,
+                        pos_dev_ptr,
+                        n_tok,
+                    )?;
+                    if is_q8_kv {
+                        self.kernels.launch_write_kv_q8_0(
+                            &self.ctx,
+                            self.k_buf.device_ptr(),
+                            self.v_buf.device_ptr(),
+                            k_cache.device_ptr(),
+                            v_cache.device_ptr(),
+                            kv_dim,
+                            start_pos,
+                            pos_dev_ptr,
+                            n_tok,
+                        )?;
+                    } else {
+                        self.kernels.launch_write_kv_f16(
+                            &self.ctx,
+                            self.k_buf.device_ptr(),
+                            self.v_buf.device_ptr(),
+                            k_cache.device_ptr(),
+                            v_cache.device_ptr(),
+                            kv_dim,
+                            start_pos,
+                            pos_dev_ptr,
+                            n_tok,
+                        )?;
+                    }
                 }
-                self.kernels.launch_qk_rms_norm(
-                    &self.ctx,
-                    self.q_buf.device_ptr(),
-                    q_norm.device_ptr(),
-                    self.cfg.n_head,
-                    self.cfg.head_dim,
-                    n_tok,
-                    self.cfg.rms_eps,
-                )?;
-                self.kernels.launch_qk_rms_norm(
-                    &self.ctx,
-                    self.k_buf.device_ptr(),
-                    k_norm.device_ptr(),
-                    self.cfg.n_head_kv,
-                    self.cfg.head_dim,
-                    n_tok,
-                    self.cfg.rms_eps,
-                )?;
-                self.kernels.launch_rope_qk(
-                    &self.ctx,
-                    self.q_buf.device_ptr(),
-                    self.k_buf.device_ptr(),
-                    self.rope_inv_freqs.device_ptr(),
-                    self.cfg.n_head,
-                    self.cfg.n_head_kv,
-                    self.cfg.head_dim,
-                    self.cfg.rope_dim,
-                    2, // NeoX partial RoPE
-                    start_pos,
-                    pos_dev_ptr,
-                    n_tok,
-                )?;
 
                 let top_blocks = self
                     .cfg
                     .indexer_top_k
                     .checked_div(*pool_ratio)
                     .map_or(i32::MAX, |v| v as i32);
-                {
-                    let mut pq = self.idx_q_buf.device_ptr();
-                    let mut ppl = idx_pooled.device_ptr();
-                    let mut psc = self.qsa_scores_buf.device_ptr();
-                    let mut pal = self.qsa_allowed_buf.device_ptr();
-                    let mut nh = idx_nh as i32;
-                    let mut idm = idx_d as i32;
-                    let mut pr = *pool_ratio as i32;
-                    let mut tb = top_blocks;
-                    let mut mb = self.max_qsa_blocks as i32;
-                    let mut sp = start_pos as i32;
-                    let mut pp = pos_dev_ptr;
-                    let mut args: [*mut c_void; 11] = [
-                        (&mut pq as *mut CUdeviceptr).cast(),
-                        (&mut ppl as *mut CUdeviceptr).cast(),
-                        (&mut psc as *mut CUdeviceptr).cast(),
-                        (&mut pal as *mut CUdeviceptr).cast(),
-                        (&mut nh as *mut i32).cast(),
-                        (&mut idm as *mut i32).cast(),
-                        (&mut pr as *mut i32).cast(),
-                        (&mut tb as *mut i32).cast(),
-                        (&mut mb as *mut i32).cast(),
-                        (&mut sp as *mut i32).cast(),
-                        (&mut pp as *mut CUdeviceptr).cast(),
-                    ];
-                    // SAFETY: Matches `qwen4exp_qsa_select_blocks_f32`.
-                    unsafe {
-                        self.ctx.launch(
-                            "qwen4exp_qsa_select_blocks_f32",
-                            self.qk.qsa_select_blocks,
-                            (n_tok as u32, 1, 1),
-                            (128, 1, 1),
-                            0,
-                            &mut args,
-                        )?;
+                let may_need_select = pos_dev_ptr != 0
+                    || ((start_pos + n_tok) / (*pool_ratio).max(1)) > (top_blocks as usize);
+                if may_need_select {
+                    if let (Some(fn_score), Some(fn_sel)) =
+                        (self.qk.qsa_score_blocks, self.qk.qsa_select_from_scores)
+                    {
+                        {
+                            let mut pq = self.idx_q_buf.device_ptr();
+                            let mut ppl = idx_pooled.device_ptr();
+                            let mut psc = self.qsa_scores_buf.device_ptr();
+                            let mut pal = self.qsa_allowed_buf.device_ptr();
+                            let mut nh = idx_nh as i32;
+                            let mut idm = idx_d as i32;
+                            let mut pr = *pool_ratio as i32;
+                            let mut tb = top_blocks;
+                            let mut mb = self.max_qsa_blocks as i32;
+                            let mut sp = start_pos as i32;
+                            let mut pp = pos_dev_ptr;
+                            let mut args: [*mut c_void; 11] = [
+                                (&mut pq as *mut CUdeviceptr).cast(),
+                                (&mut ppl as *mut CUdeviceptr).cast(),
+                                (&mut psc as *mut CUdeviceptr).cast(),
+                                (&mut pal as *mut CUdeviceptr).cast(),
+                                (&mut nh as *mut i32).cast(),
+                                (&mut idm as *mut i32).cast(),
+                                (&mut pr as *mut i32).cast(),
+                                (&mut tb as *mut i32).cast(),
+                                (&mut mb as *mut i32).cast(),
+                                (&mut sp as *mut i32).cast(),
+                                (&mut pp as *mut CUdeviceptr).cast(),
+                            ];
+                            // SAFETY: Matches `qwen4exp_qsa_score_blocks_f32`.
+                            unsafe {
+                                self.ctx.launch(
+                                    "qwen4exp_qsa_score_blocks_f32",
+                                    fn_score,
+                                    (32, n_tok as u32, 1),
+                                    (128, 1, 1),
+                                    0,
+                                    &mut args,
+                                )?;
+                            }
+                        }
+                        {
+                            let mut psc = self.qsa_scores_buf.device_ptr();
+                            let mut pal = self.qsa_allowed_buf.device_ptr();
+                            let mut pr = *pool_ratio as i32;
+                            let mut tb = top_blocks;
+                            let mut mb = self.max_qsa_blocks as i32;
+                            let mut sp = start_pos as i32;
+                            let mut pp = pos_dev_ptr;
+                            let mut args: [*mut c_void; 7] = [
+                                (&mut psc as *mut CUdeviceptr).cast(),
+                                (&mut pal as *mut CUdeviceptr).cast(),
+                                (&mut pr as *mut i32).cast(),
+                                (&mut tb as *mut i32).cast(),
+                                (&mut mb as *mut i32).cast(),
+                                (&mut sp as *mut i32).cast(),
+                                (&mut pp as *mut CUdeviceptr).cast(),
+                            ];
+                            // SAFETY: Matches `qwen4exp_qsa_select_from_scores_f32`.
+                            unsafe {
+                                self.ctx.launch(
+                                    "qwen4exp_qsa_select_from_scores_f32",
+                                    fn_sel,
+                                    (8, n_tok as u32, 1),
+                                    (256, 1, 1),
+                                    0,
+                                    &mut args,
+                                )?;
+                            }
+                        }
+                    } else {
+                        let mut pq = self.idx_q_buf.device_ptr();
+                        let mut ppl = idx_pooled.device_ptr();
+                        let mut psc = self.qsa_scores_buf.device_ptr();
+                        let mut pal = self.qsa_allowed_buf.device_ptr();
+                        let mut nh = idx_nh as i32;
+                        let mut idm = idx_d as i32;
+                        let mut pr = *pool_ratio as i32;
+                        let mut tb = top_blocks;
+                        let mut mb = self.max_qsa_blocks as i32;
+                        let mut sp = start_pos as i32;
+                        let mut pp = pos_dev_ptr;
+                        let mut args: [*mut c_void; 11] = [
+                            (&mut pq as *mut CUdeviceptr).cast(),
+                            (&mut ppl as *mut CUdeviceptr).cast(),
+                            (&mut psc as *mut CUdeviceptr).cast(),
+                            (&mut pal as *mut CUdeviceptr).cast(),
+                            (&mut nh as *mut i32).cast(),
+                            (&mut idm as *mut i32).cast(),
+                            (&mut pr as *mut i32).cast(),
+                            (&mut tb as *mut i32).cast(),
+                            (&mut mb as *mut i32).cast(),
+                            (&mut sp as *mut i32).cast(),
+                            (&mut pp as *mut CUdeviceptr).cast(),
+                        ];
+                        // SAFETY: Matches `qwen4exp_qsa_select_blocks_f32`.
+                        unsafe {
+                            self.ctx.launch(
+                                "qwen4exp_qsa_select_blocks_f32",
+                                self.qk.qsa_select_blocks,
+                                (n_tok as u32, 1, 1),
+                                (128, 1, 1),
+                                0,
+                                &mut args,
+                            )?;
+                        }
                     }
                 }
 
-                let scale = 1.0 / (self.cfg.head_dim as f32).sqrt();
-                let is_q8_kv = self.kv_type == KvType::Q8_0;
-                if is_q8_kv {
-                    self.kernels.launch_write_kv_q8_0(
-                        &self.ctx,
-                        self.k_buf.device_ptr(),
-                        self.v_buf.device_ptr(),
-                        k_cache.device_ptr(),
-                        v_cache.device_ptr(),
-                        kv_dim,
-                        start_pos,
-                        pos_dev_ptr,
-                        n_tok,
-                    )?;
-                } else {
-                    self.kernels.launch_write_kv_f16(
-                        &self.ctx,
-                        self.k_buf.device_ptr(),
-                        self.v_buf.device_ptr(),
-                        k_cache.device_ptr(),
-                        v_cache.device_ptr(),
-                        kv_dim,
-                        start_pos,
-                        pos_dev_ptr,
-                        n_tok,
-                    )?;
-                }
-
+                let n_splits_kv = 8usize;
+                let split_part_bytes = n_tok * self.cfg.n_head * n_splits_kv * 258 * 4;
+                if !is_q8_kv
+                    && n_tok <= 16
+                    && self.cfg.head_dim <= 256
+                    && self.ple_key_buf.byte_len() >= split_part_bytes
+                    && let (Some(fn_split), Some(fn_merge)) = (
+                        self.qk.qsa_sparse_attn_f16_split,
+                        self.qk.qsa_sparse_attn_merge,
+                    )
                 {
+                    {
+                        let mut pq = self.q_buf.device_ptr();
+                        let mut pkc = k_cache.device_ptr();
+                        let mut pvc = v_cache.device_ptr();
+                        let mut pal = self.qsa_allowed_buf.device_ptr();
+                        let mut ppart = self.ple_key_buf.device_ptr();
+                        let mut nh = self.cfg.n_head as i32;
+                        let mut nhkv = self.cfg.n_head_kv as i32;
+                        let mut hd = self.cfg.head_dim as i32;
+                        let mut pr = *pool_ratio as i32;
+                        let mut tb = top_blocks;
+                        let mut mb = self.max_qsa_blocks as i32;
+                        let mut sc = scale;
+                        let mut sp = start_pos as i32;
+                        let mut pp = pos_dev_ptr;
+                        let mut args: [*mut c_void; 14] = [
+                            (&mut pq as *mut CUdeviceptr).cast(),
+                            (&mut pkc as *mut CUdeviceptr).cast(),
+                            (&mut pvc as *mut CUdeviceptr).cast(),
+                            (&mut pal as *mut CUdeviceptr).cast(),
+                            (&mut ppart as *mut CUdeviceptr).cast(),
+                            (&mut nh as *mut i32).cast(),
+                            (&mut nhkv as *mut i32).cast(),
+                            (&mut hd as *mut i32).cast(),
+                            (&mut pr as *mut i32).cast(),
+                            (&mut tb as *mut i32).cast(),
+                            (&mut mb as *mut i32).cast(),
+                            (&mut sc as *mut f32).cast(),
+                            (&mut sp as *mut i32).cast(),
+                            (&mut pp as *mut CUdeviceptr).cast(),
+                        ];
+                        // SAFETY: Matches `qwen4exp_qsa_sparse_attn_f16_split_kv`; `ple_key_buf >= split_part_bytes`.
+                        unsafe {
+                            self.ctx.launch(
+                                "qwen4exp_qsa_sparse_attn_f16_split_kv",
+                                fn_split,
+                                (self.cfg.n_head as u32, n_tok as u32, n_splits_kv as u32),
+                                (32, 4, 1),
+                                0,
+                                &mut args,
+                            )?;
+                        }
+                    }
+                    {
+                        let mut ppart = self.ple_key_buf.device_ptr();
+                        let mut po = self.qkv_buf.device_ptr();
+                        let mut nh = self.cfg.n_head as i32;
+                        let mut hd = self.cfg.head_dim as i32;
+                        let mut ns = n_splits_kv as i32;
+                        let mut args: [*mut c_void; 5] = [
+                            (&mut ppart as *mut CUdeviceptr).cast(),
+                            (&mut po as *mut CUdeviceptr).cast(),
+                            (&mut nh as *mut i32).cast(),
+                            (&mut hd as *mut i32).cast(),
+                            (&mut ns as *mut i32).cast(),
+                        ];
+                        // SAFETY: Matches `qwen4exp_qsa_sparse_attn_merge_f32`.
+                        unsafe {
+                            self.ctx.launch(
+                                "qwen4exp_qsa_sparse_attn_merge_f32",
+                                fn_merge,
+                                (self.cfg.n_head as u32, n_tok as u32, 1),
+                                (32, 1, 1),
+                                0,
+                                &mut args,
+                            )?;
+                        }
+                    }
+                } else {
                     let mut pq = self.q_buf.device_ptr();
                     let mut pkc = k_cache.device_ptr();
                     let mut pvc = v_cache.device_ptr();
@@ -2140,18 +2891,35 @@ impl Qwen4ExpCudaRunner {
                     }
                 }
 
-                self.kernels.launch_sigmoid_gate_mul(
-                    &self.ctx,
-                    self.qkv_buf.device_ptr(),
-                    self.z_buf.device_ptr(),
-                    n_tok * q_dim,
-                )?;
+                let qsa_out_q8_ready = if n_tok <= crate::kernels::MMVQ_MAX_TOK
+                    && is_q8_1_mmvq_dtype(wo.dtype)
+                    && q_dim.is_multiple_of(32)
+                {
+                    self.kernels.launch_sigmoid_gate_mul_quantize_q8_1(
+                        &self.ctx,
+                        self.qkv_buf.device_ptr(),
+                        self.z_buf.device_ptr(),
+                        self.xq_scratch.device_ptr(),
+                        q_dim,
+                        n_tok,
+                    )?
+                } else {
+                    false
+                };
+                if !qsa_out_q8_ready {
+                    self.kernels.launch_sigmoid_gate_mul(
+                        &self.ctx,
+                        self.qkv_buf.device_ptr(),
+                        self.z_buf.device_ptr(),
+                        n_tok * q_dim,
+                    )?;
+                }
                 self.kernels.launch_linear(
                     &self.ctx,
                     wo,
                     self.qkv_buf.device_ptr(),
                     self.xq_scratch.device_ptr(),
-                    false,
+                    qsa_out_q8_ready,
                     self.sub_out_buf.device_ptr(),
                     n_tok,
                     false,
@@ -2258,6 +3026,23 @@ impl Qwen4ExpCudaRunner {
             }
         }
 
+        let ple_xq_ready = n_tok <= crate::kernels::MMVQ_MAX_TOK
+            && d.is_multiple_of(32)
+            && self.layers.iter().any(|l| {
+                l.ple.as_ref().is_some_and(|p| {
+                    is_q8_1_mmvq_dtype(p.key.dtype) || is_q8_1_mmvq_dtype(p.value.dtype)
+                })
+            });
+        if ple_xq_ready {
+            self.kernels.launch_quantize_q8_1(
+                &self.ctx,
+                self.ple_emb_buf.device_ptr(),
+                self.ple_xq_buf.device_ptr(),
+                d,
+                n_tok,
+            )?;
+        }
+
         let mut ple_ordinal = 0usize;
         for l in &self.layers {
             self.encode_one_qwen4_layer(
@@ -2267,6 +3052,7 @@ impl Qwen4ExpCudaRunner {
                 start_pos,
                 pos_dev_ptr,
                 save_spec_state,
+                ple_xq_ready,
                 &mut ple_ordinal,
             )?;
         }
@@ -2428,6 +3214,7 @@ impl Qwen4ExpCudaRunner {
             start_pos,
             0,
             false,
+            false,
             &mut dummy_ple,
         )?;
 
@@ -2576,6 +3363,7 @@ impl Qwen4ExpCudaRunner {
             out_committed.push(next);
             return Ok((1, 0));
         }
+        self.ensure_spec_buffers()?;
         let start_pos = pos;
         let mut win_buf = [0u32; MAX_SPEC_WINDOW + 1];
         win_buf[0] = x_tok;
@@ -2712,28 +3500,24 @@ impl Qwen4ExpCudaRunner {
                     ssm_norm,
                     conv_hist,
                     ssm_state,
-                    conv_snap,
-                    ssm_snap,
-                    spec_qkv,
-                    spec_alpha,
-                    spec_beta,
+                    spec: Some(sp_bufs),
                     ..
                 } = &l.attn
                 {
                     self.kernels.launch_gdn_multi_step(
                         &self.ctx,
-                        spec_qkv.device_ptr(),
+                        sp_bufs.spec_qkv.device_ptr(),
                         0,
-                        spec_alpha.device_ptr(),
-                        spec_beta.device_ptr(),
-                        conv_snap.device_ptr(),
+                        sp_bufs.spec_alpha.device_ptr(),
+                        sp_bufs.spec_beta.device_ptr(),
+                        sp_bufs.conv_snap.device_ptr(),
                         conv_hist.device_ptr(),
                         0,
                         conv1d.device_ptr(),
                         ssm_a.device_ptr(),
                         ssm_dt_bias.device_ptr(),
                         ssm_norm.device_ptr(),
-                        ssm_snap.device_ptr(),
+                        sp_bufs.ssm_snap.device_ptr(),
                         ssm_state.device_ptr(),
                         0,
                         self.q_buf.device_ptr(),

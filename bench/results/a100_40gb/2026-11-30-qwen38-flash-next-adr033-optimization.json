@@ -1,0 +1,422 @@
+{
+  "date": "2026-11-30",
+  "hardware": {
+    "gpu": "NVIDIA A100-SXM4-40GB (sm_80, 108 SMs, 40 MiB L2, 40960 MiB HBM2e)",
+    "cpu": "Intel Xeon @ 2.20GHz (12 vCPUs / 6 physical cores, AVX2 + AVX-512)",
+    "ram_gib": 83.5,
+    "pcie_h2d_gbps": 12.4,
+    "os": "Linux x86_64 (Ubuntu 22.04 Colab)",
+    "cuda_driver": "580.82.07 (CUDA 13.0)"
+  },
+  "model": "unsloth/Qwen3.8-Flash-Next-UD-Q4_K_XL (4 shards, 111.33 GB)",
+  "parity_cuda_a100": {
+    "unit_tests_passed": 2,
+    "integration_tests_passed": 10,
+    "failed": 0
+  },
+  "progression_on_same_a100": {
+    "adr031_baseline_tg_peak_tps": {
+      "pp128": 10.04,
+      "pp512": 9.74,
+      "pp512_code": 9.73
+    },
+    "adr032_tg_peak_tps": {
+      "pp128": 13.65,
+      "pp512": 13.04,
+      "pp512_code": 13.49,
+      "fresh_cache_pp128": 14.1
+    },
+    "adr033_tg_median_tps": {
+      "pp128": 35.25,
+      "pp512": 36.08,
+      "pp512_code": 39.47
+    },
+    "adr033_tg_peak_tps": {
+      "pp128": 37.75,
+      "pp512": 37.65,
+      "pp512_code": 41.02
+    },
+    "adr033_pp_peak_tps": {
+      "pp128": 110.84,
+      "pp512": 221.63,
+      "pp512_code": 194.49
+    },
+    "bit_exact_hash_match_with_adr032": {
+      "pp128_tg128": "31ffac1aa5bf3656 (6/6 identical across ADR-032 and ADR-033)",
+      "pp512_tg128": "41d5c40eaf1df264 (9/9 identical across ADR-032, ADR-033 pure, and ADR-033 suffix)",
+      "pp512_code_tg128": "c676342e3ac5328a (6/6 identical across ADR-032 and ADR-033)"
+    }
+  },
+  "results": {
+    "tinymodel_adr033_pure": {
+      "load_ms": 344607.3,
+      "vram_peak_mib": 40172,
+      "rss_peak_mib": 68154.3,
+      "pss_anon_mib": 49.9,
+      "workloads": {
+        "pp128_tg128": {
+          "pp_tps": {
+            "median": 107.99,
+            "mean": 108.18,
+            "min": 105.7,
+            "max": 110.84,
+            "stdev": 2.575
+          },
+          "ttft_ms": {
+            "median": 1185.31,
+            "mean": 1183.69,
+            "min": 1154.83,
+            "max": 1210.92,
+            "stdev": 28.08
+          },
+          "tg_tps": {
+            "median": 35.25,
+            "mean": 34.93,
+            "min": 31.78,
+            "max": 37.75,
+            "stdev": 2.998
+          },
+          "ms_per_tok": {
+            "median": 28.37,
+            "mean": 28.77,
+            "min": 26.49,
+            "max": 31.46,
+            "stdev": 2.509
+          },
+          "hashes": [
+            "31ffac1aa5bf3656"
+          ],
+          "rounds": [
+            {
+              "pp_tps": 105.7,
+              "ttft_ms": 1210.92,
+              "tg_tps": 31.78,
+              "ms_per_tok": 31.46,
+              "greedy_hash": "31ffac1aa5bf3656",
+              "weights_mode": "device-vram+ddr_moe_48"
+            },
+            {
+              "pp_tps": 107.99,
+              "ttft_ms": 1185.31,
+              "tg_tps": 35.25,
+              "ms_per_tok": 28.37,
+              "greedy_hash": "31ffac1aa5bf3656",
+              "weights_mode": "device-vram+ddr_moe_48"
+            },
+            {
+              "pp_tps": 110.84,
+              "ttft_ms": 1154.83,
+              "tg_tps": 37.75,
+              "ms_per_tok": 26.49,
+              "greedy_hash": "31ffac1aa5bf3656",
+              "weights_mode": "device-vram+ddr_moe_48"
+            }
+          ]
+        },
+        "pp512_tg128": {
+          "pp_tps": {
+            "median": 218.18,
+            "mean": 217.87,
+            "min": 213.79,
+            "max": 221.63,
+            "stdev": 3.929
+          },
+          "ttft_ms": {
+            "median": 2346.73,
+            "mean": 2350.58,
+            "min": 2310.13,
+            "max": 2394.89,
+            "stdev": 42.511
+          },
+          "tg_tps": {
+            "median": 36.08,
+            "mean": 35.99,
+            "min": 34.24,
+            "max": 37.65,
+            "stdev": 1.707
+          },
+          "ms_per_tok": {
+            "median": 27.71,
+            "mean": 27.82,
+            "min": 26.56,
+            "max": 29.2,
+            "stdev": 1.324
+          },
+          "hashes": [
+            "41d5c40eaf1df264"
+          ],
+          "rounds": [
+            {
+              "pp_tps": 213.79,
+              "ttft_ms": 2394.89,
+              "tg_tps": 34.24,
+              "ms_per_tok": 29.2,
+              "greedy_hash": "41d5c40eaf1df264",
+              "weights_mode": "device-vram+ddr_moe_48"
+            },
+            {
+              "pp_tps": 218.18,
+              "ttft_ms": 2346.73,
+              "tg_tps": 36.08,
+              "ms_per_tok": 27.71,
+              "greedy_hash": "41d5c40eaf1df264",
+              "weights_mode": "device-vram+ddr_moe_48"
+            },
+            {
+              "pp_tps": 221.63,
+              "ttft_ms": 2310.13,
+              "tg_tps": 37.65,
+              "ms_per_tok": 26.56,
+              "greedy_hash": "41d5c40eaf1df264",
+              "weights_mode": "device-vram+ddr_moe_48"
+            }
+          ]
+        },
+        "pp512_code_tg128": {
+          "pp_tps": {
+            "median": 192.53,
+            "mean": 192.03,
+            "min": 189.07,
+            "max": 194.49,
+            "stdev": 2.744
+          },
+          "ttft_ms": {
+            "median": 2659.3,
+            "mean": 2666.6,
+            "min": 2632.46,
+            "max": 2708.04,
+            "stdev": 38.315
+          },
+          "tg_tps": {
+            "median": 39.47,
+            "mean": 39.22,
+            "min": 37.18,
+            "max": 41.02,
+            "stdev": 1.932
+          },
+          "ms_per_tok": {
+            "median": 25.34,
+            "mean": 25.54,
+            "min": 24.38,
+            "max": 26.89,
+            "stdev": 1.267
+          },
+          "hashes": [
+            "c676342e3ac5328a"
+          ],
+          "rounds": [
+            {
+              "pp_tps": 189.07,
+              "ttft_ms": 2708.04,
+              "tg_tps": 37.18,
+              "ms_per_tok": 26.89,
+              "greedy_hash": "c676342e3ac5328a",
+              "weights_mode": "device-vram+ddr_moe_48"
+            },
+            {
+              "pp_tps": 192.53,
+              "ttft_ms": 2659.3,
+              "tg_tps": 39.47,
+              "ms_per_tok": 25.34,
+              "greedy_hash": "c676342e3ac5328a",
+              "weights_mode": "device-vram+ddr_moe_48"
+            },
+            {
+              "pp_tps": 194.49,
+              "ttft_ms": 2632.46,
+              "tg_tps": 41.02,
+              "ms_per_tok": 24.38,
+              "greedy_hash": "c676342e3ac5328a",
+              "weights_mode": "device-vram+ddr_moe_48"
+            }
+          ]
+        }
+      }
+    },
+    "tinymodel_adr033_suffix": {
+      "load_ms": 348997.7,
+      "vram_peak_mib": 40200,
+      "rss_peak_mib": 68175.1,
+      "pss_anon_mib": 71.6,
+      "workloads": {
+        "pp128_tg128": {
+          "pp_tps": {
+            "median": 108.3,
+            "mean": 108.07,
+            "min": 105.76,
+            "max": 110.14,
+            "stdev": 2.199
+          },
+          "ttft_ms": {
+            "median": 1181.95,
+            "mean": 1184.82,
+            "min": 1162.18,
+            "max": 1210.33,
+            "stdev": 24.203
+          },
+          "tg_tps": {
+            "median": 29.42,
+            "mean": 28.96,
+            "min": 26.4,
+            "max": 31.05,
+            "stdev": 2.359
+          },
+          "ms_per_tok": {
+            "median": 33.99,
+            "mean": 34.69,
+            "min": 32.2,
+            "max": 37.88,
+            "stdev": 2.904
+          },
+          "hashes": [
+            "205e5705834da3ac"
+          ],
+          "rounds": [
+            {
+              "pp_tps": 105.76,
+              "ttft_ms": 1210.33,
+              "tg_tps": 26.4,
+              "ms_per_tok": 37.88,
+              "greedy_hash": "205e5705834da3ac",
+              "weights_mode": "device-vram+ddr_moe_48+suffix_k4(12/29)"
+            },
+            {
+              "pp_tps": 108.3,
+              "ttft_ms": 1181.95,
+              "tg_tps": 29.42,
+              "ms_per_tok": 33.99,
+              "greedy_hash": "205e5705834da3ac",
+              "weights_mode": "device-vram+ddr_moe_48+suffix_k4(12/29)"
+            },
+            {
+              "pp_tps": 110.14,
+              "ttft_ms": 1162.18,
+              "tg_tps": 31.05,
+              "ms_per_tok": 32.2,
+              "greedy_hash": "205e5705834da3ac",
+              "weights_mode": "device-vram+ddr_moe_48+suffix_k4(12/29)"
+            }
+          ]
+        },
+        "pp512_tg128": {
+          "pp_tps": {
+            "median": 217.71,
+            "mean": 217.56,
+            "min": 212.74,
+            "max": 222.22,
+            "stdev": 4.742
+          },
+          "ttft_ms": {
+            "median": 2351.77,
+            "mean": 2354.17,
+            "min": 2304.02,
+            "max": 2406.71,
+            "stdev": 51.387
+          },
+          "tg_tps": {
+            "median": 23.45,
+            "mean": 23.2,
+            "min": 21.77,
+            "max": 24.39,
+            "stdev": 1.327
+          },
+          "ms_per_tok": {
+            "median": 42.64,
+            "mean": 43.19,
+            "min": 41.0,
+            "max": 45.94,
+            "stdev": 2.516
+          },
+          "hashes": [
+            "41d5c40eaf1df264"
+          ],
+          "rounds": [
+            {
+              "pp_tps": 212.74,
+              "ttft_ms": 2406.71,
+              "tg_tps": 21.77,
+              "ms_per_tok": 45.94,
+              "greedy_hash": "41d5c40eaf1df264",
+              "weights_mode": "device-vram+ddr_moe_48+suffix_k4(31/83)"
+            },
+            {
+              "pp_tps": 217.71,
+              "ttft_ms": 2351.77,
+              "tg_tps": 23.45,
+              "ms_per_tok": 42.64,
+              "greedy_hash": "41d5c40eaf1df264",
+              "weights_mode": "device-vram+ddr_moe_48+suffix_k4(31/83)"
+            },
+            {
+              "pp_tps": 222.22,
+              "ttft_ms": 2304.02,
+              "tg_tps": 24.39,
+              "ms_per_tok": 41.0,
+              "greedy_hash": "41d5c40eaf1df264",
+              "weights_mode": "device-vram+ddr_moe_48+suffix_k4(31/83)"
+            }
+          ]
+        },
+        "pp512_code_tg128": {
+          "pp_tps": {
+            "median": 193.83,
+            "mean": 193.71,
+            "min": 189.85,
+            "max": 197.44,
+            "stdev": 3.797
+          },
+          "ttft_ms": {
+            "median": 2641.55,
+            "mean": 2643.88,
+            "min": 2593.18,
+            "max": 2696.92,
+            "stdev": 51.909
+          },
+          "tg_tps": {
+            "median": 22.02,
+            "mean": 21.85,
+            "min": 20.2,
+            "max": 23.34,
+            "stdev": 1.577
+          },
+          "ms_per_tok": {
+            "median": 45.42,
+            "mean": 45.92,
+            "min": 42.84,
+            "max": 49.51,
+            "stdev": 3.363
+          },
+          "hashes": [
+            "7bdeb0efa2f2a392"
+          ],
+          "rounds": [
+            {
+              "pp_tps": 189.85,
+              "ttft_ms": 2696.92,
+              "tg_tps": 20.2,
+              "ms_per_tok": 49.51,
+              "greedy_hash": "7bdeb0efa2f2a392",
+              "weights_mode": "device-vram+ddr_moe_48+suffix_k4(21/78)"
+            },
+            {
+              "pp_tps": 193.83,
+              "ttft_ms": 2641.55,
+              "tg_tps": 22.02,
+              "ms_per_tok": 45.42,
+              "greedy_hash": "7bdeb0efa2f2a392",
+              "weights_mode": "device-vram+ddr_moe_48+suffix_k4(21/78)"
+            },
+            {
+              "pp_tps": 197.44,
+              "ttft_ms": 2593.18,
+              "tg_tps": 23.34,
+              "ms_per_tok": 42.84,
+              "greedy_hash": "7bdeb0efa2f2a392",
+              "weights_mode": "device-vram+ddr_moe_48+suffix_k4(21/78)"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

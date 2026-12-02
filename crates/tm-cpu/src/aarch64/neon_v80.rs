@@ -6,8 +6,8 @@
 
 use core::arch::aarch64::*;
 use tm_core::{
-    BlockQ4_0, BlockQ4_0x4, BlockQ4_1, BlockQ5K, BlockQ6K, BlockQ8_0, BlockQ8_1, BlockQ8K, QK_K,
-    QK4_0, QK8_0, QK8_1, unpack_q5k_scales_mins,
+    BlockQ4_0, BlockQ4_0x4, BlockQ4_1, BlockQ4K, BlockQ5K, BlockQ6K, BlockQ8_0, BlockQ8_1,
+    BlockQ8K, QK_K, QK4_0, QK8_0, QK8_1, unpack_q5k_scales_mins,
 };
 
 use super::asm::{cvt_f16x8_to_f32x4x2, cvt_f32x4x2_to_f16x8, f16_to_f32_hw, f32_to_f16_hw};
@@ -767,6 +767,173 @@ pub unsafe fn gemv_q8_0_q8_0(
         while r < rows {
             *out.get_unchecked_mut(r) =
                 vec_dot_q8_0_q8_0(&w[r * cols_blocks..(r + 1) * cols_blocks], x);
+            r += 1;
+        }
+    }
+}
+
+/// Pure ARMv8.0 NEON `vec_dot_q4_k_q8_k` (Raspberry Pi Zero 2W / Pi 4B, `0-ULP` bit-exact).
+///
+/// # Safety
+/// Caller must ensure NEON is available and `x.len() == y.len()`.
+#[target_feature(enable = "neon")]
+pub unsafe fn vec_dot_q4_k_q8_k(x: &[BlockQ4K], y: &[BlockQ8K]) -> f32 {
+    debug_assert_eq!(x.len(), y.len());
+    let nb = x.len();
+    let mut sumf = 0.0f32;
+
+    // SAFETY: All indices are bounded by `nb` and `QK_K = 256`.
+    unsafe {
+        let m4b = vdupq_n_u8(0x0F);
+        let zero = vdupq_n_s32(0);
+
+        for ib in 0..nb {
+            let bx = x.get_unchecked(ib);
+            let by = y.get_unchecked(ib);
+
+            let (sc, mins) = unpack_q5k_scales_mins(&bx.scales);
+            let q8sums = vpaddq_s16(
+                vld1q_s16(by.bsums.as_ptr()),
+                vld1q_s16(by.bsums.as_ptr().add(8)),
+            );
+            let mins_v = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(mins.as_ptr())));
+            let sumi_mins = vaddvq_s32(vaddq_s32(
+                vmull_s16(vget_low_s16(q8sums), vget_low_s16(mins_v)),
+                vmull_s16(vget_high_s16(q8sums), vget_high_s16(mins_v)),
+            ));
+
+            let mut vsum = zero;
+            for chunk in 0..4 {
+                let q4_ptr = bx.qs.as_ptr().add(chunk * 32);
+                let q8_ptr = by.qs.as_ptr().add(chunk * 64);
+
+                let ql0 = vld1q_u8(q4_ptr);
+                let ql1 = vld1q_u8(q4_ptr.add(16));
+
+                let q0 = vreinterpretq_s8_u8(vandq_u8(ql0, m4b));
+                let q1 = vreinterpretq_s8_u8(vandq_u8(ql1, m4b));
+                let q2 = vreinterpretq_s8_u8(vshrq_n_u8::<4>(ql0));
+                let q3 = vreinterpretq_s8_u8(vshrq_n_u8::<4>(ql1));
+
+                let d_lo = dot32_s8_bounded_v80(q0, q1, vld1q_s8(q8_ptr), vld1q_s8(q8_ptr.add(16)));
+                let d_hi = dot32_s8_bounded_v80(
+                    q2,
+                    q3,
+                    vld1q_s8(q8_ptr.add(32)),
+                    vld1q_s8(q8_ptr.add(48)),
+                );
+
+                vsum = vmlaq_n_s32(vsum, d_lo, *sc.get_unchecked(2 * chunk) as i32);
+                vsum = vmlaq_n_s32(vsum, d_hi, *sc.get_unchecked(2 * chunk + 1) as i32);
+            }
+
+            let sumi = vaddvq_s32(vsum);
+            let d = f16_to_f32_hw(bx.d) * by.d;
+            let dmin = f16_to_f32_hw(bx.dmin) * by.d;
+            sumf += d * (sumi as f32) - dmin * (sumi_mins as f32);
+        }
+    }
+    sumf
+}
+
+/// 2-row unrolled ARMv8.0 NEON `gemv_q4_k_q8_k` (`0-ULP` bit-exact).
+///
+/// # Safety
+/// Caller must ensure NEON is available and buffer lengths match dimensions.
+#[target_feature(enable = "neon")]
+pub unsafe fn gemv_q4_k_q8_k(
+    w: &[BlockQ4K],
+    x: &[BlockQ8K],
+    out: &mut [f32],
+    rows: usize,
+    cols_blocks: usize,
+) {
+    assert_eq!(w.len(), rows * cols_blocks);
+    assert_eq!(x.len(), cols_blocks);
+    assert_eq!(out.len(), rows);
+
+    let mut r = 0usize;
+    // SAFETY: All row and block indices are bounded by `rows` and `cols_blocks`.
+    unsafe {
+        let m4b = vdupq_n_u8(0x0F);
+        let zero = vdupq_n_s32(0);
+
+        while r + 2 <= rows {
+            let w0 = &w[r * cols_blocks..(r + 1) * cols_blocks];
+            let w1 = &w[(r + 1) * cols_blocks..(r + 2) * cols_blocks];
+            let mut sum0 = 0.0f32;
+            let mut sum1 = 0.0f32;
+
+            for ib in 0..cols_blocks {
+                let by = x.get_unchecked(ib);
+                let bx0 = w0.get_unchecked(ib);
+                let bx1 = w1.get_unchecked(ib);
+
+                let q8sums = vpaddq_s16(
+                    vld1q_s16(by.bsums.as_ptr()),
+                    vld1q_s16(by.bsums.as_ptr().add(8)),
+                );
+                let (sc0, mins0) = unpack_q5k_scales_mins(&bx0.scales);
+                let (sc1, mins1) = unpack_q5k_scales_mins(&bx1.scales);
+
+                let m0_v = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(mins0.as_ptr())));
+                let m1_v = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(mins1.as_ptr())));
+                let sumi_mins0 = vaddvq_s32(vaddq_s32(
+                    vmull_s16(vget_low_s16(q8sums), vget_low_s16(m0_v)),
+                    vmull_s16(vget_high_s16(q8sums), vget_high_s16(m0_v)),
+                ));
+                let sumi_mins1 = vaddvq_s32(vaddq_s32(
+                    vmull_s16(vget_low_s16(q8sums), vget_low_s16(m1_v)),
+                    vmull_s16(vget_high_s16(q8sums), vget_high_s16(m1_v)),
+                ));
+
+                let mut vsum0 = zero;
+                let mut vsum1 = zero;
+                for chunk in 0..4 {
+                    let q8_ptr = by.qs.as_ptr().add(chunk * 64);
+                    let y0 = vld1q_s8(q8_ptr);
+                    let y1 = vld1q_s8(q8_ptr.add(16));
+                    let y2 = vld1q_s8(q8_ptr.add(32));
+                    let y3 = vld1q_s8(q8_ptr.add(48));
+
+                    macro_rules! step_q4k_v80 {
+                        ($bx:expr, $sc:expr, $vsum:expr) => {{
+                            let q4_ptr = $bx.qs.as_ptr().add(chunk * 32);
+                            let ql0 = vld1q_u8(q4_ptr);
+                            let ql1 = vld1q_u8(q4_ptr.add(16));
+                            let q0 = vreinterpretq_s8_u8(vandq_u8(ql0, m4b));
+                            let q1 = vreinterpretq_s8_u8(vandq_u8(ql1, m4b));
+                            let q2 = vreinterpretq_s8_u8(vshrq_n_u8::<4>(ql0));
+                            let q3 = vreinterpretq_s8_u8(vshrq_n_u8::<4>(ql1));
+                            let d_lo = dot32_s8_bounded_v80(q0, q1, y0, y1);
+                            let d_hi = dot32_s8_bounded_v80(q2, q3, y2, y3);
+                            $vsum = vmlaq_n_s32($vsum, d_lo, *$sc.get_unchecked(2 * chunk) as i32);
+                            $vsum =
+                                vmlaq_n_s32($vsum, d_hi, *$sc.get_unchecked(2 * chunk + 1) as i32);
+                        }};
+                    }
+
+                    step_q4k_v80!(bx0, sc0, vsum0);
+                    step_q4k_v80!(bx1, sc1, vsum1);
+                }
+
+                let d0 = f16_to_f32_hw(bx0.d) * by.d;
+                let dmin0 = f16_to_f32_hw(bx0.dmin) * by.d;
+                sum0 += d0 * (vaddvq_s32(vsum0) as f32) - dmin0 * (sumi_mins0 as f32);
+
+                let d1 = f16_to_f32_hw(bx1.d) * by.d;
+                let dmin1 = f16_to_f32_hw(bx1.dmin) * by.d;
+                sum1 += d1 * (vaddvq_s32(vsum1) as f32) - dmin1 * (sumi_mins1 as f32);
+            }
+
+            *out.get_unchecked_mut(r) = sum0;
+            *out.get_unchecked_mut(r + 1) = sum1;
+            r += 2;
+        }
+
+        while r < rows {
+            *out.get_unchecked_mut(r) =
+                vec_dot_q4_k_q8_k(&w[r * cols_blocks..(r + 1) * cols_blocks], x);
             r += 1;
         }
     }

@@ -439,6 +439,16 @@ pub struct BlockQ8_1 {
     pub qs: [i8; QK8_1],
 }
 
+/// 4-bit K-quant super-block (256 weights in 144 bytes): `w = d * sc * q4 - dmin * m`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockQ4K {
+    pub d: u16,
+    pub dmin: u16,
+    pub scales: [u8; 12],
+    pub qs: [u8; QK_K / 2],
+}
+
 /// 5-bit K-quant super-block (256 weights in 176 bytes): `w = d * sc * q5 - dmin * m`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -501,6 +511,7 @@ const _: () = assert!(core::mem::size_of::<BlockQ4_0x4>() == 72);
 const _: () = assert!(core::mem::size_of::<BlockQ4_1>() == 20);
 const _: () = assert!(core::mem::size_of::<BlockQ8_0>() == 34);
 const _: () = assert!(core::mem::size_of::<BlockQ8_1>() == 36);
+const _: () = assert!(core::mem::size_of::<BlockQ4K>() == 144);
 const _: () = assert!(core::mem::size_of::<BlockQ5K>() == 176);
 const _: () = assert!(core::mem::size_of::<BlockQ6K>() == 210);
 const _: () = assert!(core::mem::size_of::<BlockQ8K>() == 292);

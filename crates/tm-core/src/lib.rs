@@ -13,7 +13,7 @@ pub mod memprobe;
 pub use arena::Arena;
 pub use dtype::{
     BlockIQ2XXS, BlockIQ3XXS, BlockIQ4NL, BlockNvFp4, BlockQ2_0, BlockQ4_0, BlockQ4_0x4, BlockQ4_1,
-    BlockQ5_1, BlockQ5K, BlockQ6K, BlockQ8_0, BlockQ8_1, BlockQ8K, BlockTQ2_0, DType,
+    BlockQ4K, BlockQ5_1, BlockQ5K, BlockQ6K, BlockQ8_0, BlockQ8_1, BlockQ8K, BlockTQ2_0, DType,
     GGML_TYPE_TM_Q4_0X4, KvType, QK_K, QK_NVFP4, QK_NVFP4_SUB, QK2_0, QK4_0, QK4_0X4, QK4_1,
     QK4_NL, QK5_1, QK8_0, QK8_1, UE4M3_TO_F32_LUT, dequantize_q4_0x4_single_row,
     dequantize_row_bytes, dequantize_row_q4_0, f32_to_ue4m3, quantize_row_iq2_xxs,

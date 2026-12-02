@@ -18,8 +18,8 @@
 
 use tm_core::{DType, dequantize_row_bytes};
 use tm_cpu::{
-    KernelTable, MAX_CPU_BATCH, MatvecScratch, ThreadPool, matmul_f32, matvec_f32, matvec_pair_f32,
-    softplus_f32, swiglu_inplace_parallel,
+    KernelTable, MAX_CPU_BATCH, MatvecScratch, MoeExpertSlot, ThreadPool, eval_moe_slots_parallel,
+    matmul_f32, matvec_f32, matvec_pair_f32, softplus_f32, swiglu_inplace_parallel,
 };
 use tm_gguf::{GgufError, GgufFile};
 use tm_lora::{BoundLora, LoraScratch};
@@ -266,15 +266,16 @@ impl MoeScratch {
             return Self::empty();
         }
         let max_ff = max_n_ff_exp.max(max_n_ff_shexp).max(1);
+        let slot_cap = MAX_CPU_BATCH.max(n_expert_used);
         Self {
             router_logits: vec![0.0; MAX_CPU_BATCH * n_expert],
             probs: vec![0.0; n_expert],
             sel_probs: vec![0.0; n_expert],
             top_ids: vec![0; MAX_CPU_BATCH * n_expert_used],
             top_weights: vec![0.0; MAX_CPU_BATCH * n_expert_used],
-            exp_gate: vec![0.0; MAX_CPU_BATCH * max_ff],
-            exp_up: vec![0.0; MAX_CPU_BATCH * max_ff],
-            exp_out: vec![0.0; MAX_CPU_BATCH * n_embd],
+            exp_gate: vec![0.0; slot_cap * max_ff],
+            exp_up: vec![0.0; slot_cap * max_ff],
+            exp_out: vec![0.0; slot_cap * n_embd],
             shexp_gate_scalar: vec![0.0; MAX_CPU_BATCH],
         }
     }
@@ -811,61 +812,97 @@ pub fn eval_sparse_moe_ffn(
 
         let xt = &x_norm[t * n_embd..(t + 1) * n_embd];
         let out_t = &mut out[t * n_embd..(t + 1) * n_embd];
-        for slot in 0..k {
-            let exp_id = ids_t[slot];
-            let weight = w_t[slot];
-            let (gate_opt, (up_dt, up_bytes), (down_dt, down_bytes)) =
-                moe.experts.expert_slices(exp_id);
-            if let Some((gate_dt, gate_bytes)) = gate_opt {
-                matvec_pair_f32(
-                    pool,
-                    kt,
-                    gate_dt,
-                    gate_bytes,
-                    n_ff_exp,
-                    &mut scratch.exp_gate[..n_ff_exp],
-                    up_dt,
-                    up_bytes,
-                    n_ff_exp,
-                    &mut scratch.exp_up[..n_ff_exp],
-                    xt,
-                    mv_scratch,
-                    n_embd,
-                );
-                swiglu_inplace_parallel(
-                    pool,
-                    &mut scratch.exp_gate[..n_ff_exp],
-                    &scratch.exp_up[..n_ff_exp],
-                );
-            } else {
+        let mut used_parallel_slots = false;
+        if (2..=32).contains(&k) {
+            let dummy = MoeExpertSlot {
+                gate: None,
+                up: (DType::F32, &[]),
+                down: (DType::F32, &[]),
+            };
+            let mut slot_views = [dummy; 32];
+            for slot in 0..k {
+                let (gate, up, down) = moe.experts.expert_slices(ids_t[slot]);
+                slot_views[slot] = MoeExpertSlot { gate, up, down };
+            }
+            if eval_moe_slots_parallel(
+                pool,
+                kt,
+                &slot_views[..k],
+                xt,
+                n_embd,
+                n_ff_exp,
+                mv_scratch,
+                &mut scratch.exp_gate[..k * n_ff_exp],
+                &mut scratch.exp_up[..k * n_ff_exp],
+                &mut scratch.exp_out[..k * n_embd],
+            ) {
+                for (slot, &weight) in w_t.iter().enumerate().take(k) {
+                    (kt.axpy_f32)(
+                        out_t,
+                        weight,
+                        &scratch.exp_out[slot * n_embd..(slot + 1) * n_embd],
+                    );
+                }
+                used_parallel_slots = true;
+            }
+        }
+        if !used_parallel_slots {
+            for slot in 0..k {
+                let exp_id = ids_t[slot];
+                let weight = w_t[slot];
+                let (gate_opt, (up_dt, up_bytes), (down_dt, down_bytes)) =
+                    moe.experts.expert_slices(exp_id);
+                if let Some((gate_dt, gate_bytes)) = gate_opt {
+                    matvec_pair_f32(
+                        pool,
+                        kt,
+                        gate_dt,
+                        gate_bytes,
+                        n_ff_exp,
+                        &mut scratch.exp_gate[..n_ff_exp],
+                        up_dt,
+                        up_bytes,
+                        n_ff_exp,
+                        &mut scratch.exp_up[..n_ff_exp],
+                        xt,
+                        mv_scratch,
+                        n_embd,
+                    );
+                    swiglu_inplace_parallel(
+                        pool,
+                        &mut scratch.exp_gate[..n_ff_exp],
+                        &scratch.exp_up[..n_ff_exp],
+                    );
+                } else {
+                    matvec_f32(
+                        pool,
+                        kt,
+                        up_dt,
+                        up_bytes,
+                        xt,
+                        mv_scratch,
+                        &mut scratch.exp_gate[..n_ff_exp],
+                        n_ff_exp,
+                        n_embd,
+                    );
+                    for v in &mut scratch.exp_gate[..n_ff_exp] {
+                        let x = *v;
+                        *v = x / (1.0 + (-x).exp());
+                    }
+                }
                 matvec_f32(
                     pool,
                     kt,
-                    up_dt,
-                    up_bytes,
-                    xt,
+                    down_dt,
+                    down_bytes,
+                    &scratch.exp_gate[..n_ff_exp],
                     mv_scratch,
-                    &mut scratch.exp_gate[..n_ff_exp],
-                    n_ff_exp,
+                    &mut scratch.exp_out[..n_embd],
                     n_embd,
+                    n_ff_exp,
                 );
-                for v in &mut scratch.exp_gate[..n_ff_exp] {
-                    let x = *v;
-                    *v = x / (1.0 + (-x).exp());
-                }
+                (kt.axpy_f32)(out_t, weight, &scratch.exp_out[..n_embd]);
             }
-            matvec_f32(
-                pool,
-                kt,
-                down_dt,
-                down_bytes,
-                &scratch.exp_gate[..n_ff_exp],
-                mv_scratch,
-                &mut scratch.exp_out[..n_embd],
-                n_embd,
-                n_ff_exp,
-            );
-            (kt.axpy_f32)(out_t, weight, &scratch.exp_out[..n_embd]);
         }
     }
 

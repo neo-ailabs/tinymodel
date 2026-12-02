@@ -1151,14 +1151,25 @@ def pack_iq4_xs(rows, cols):
         out.extend(d + sh + sl + qs)
     return bytes(out)
 
-n_embd, hc, hc_lr, vocab = 256, 4, 32, 32
-hc_dim = hc * n_embd # 1024
+def pack_q8_0(rows, cols):
+    # 34 bytes per 32 weights: f16 d + 32 int8 qs
+    out = bytearray()
+    for _ in range(rows * (cols // 32)):
+        d = np.float16(rng.uniform(0.0005, 0.002)).tobytes()
+        qs = rng.integers(-8, 9, size=32, dtype=np.int8).tobytes()
+        out.extend(d + qs)
+    return bytes(out)
+
+n_embd = 1024 if use_ud_q4kxl else 256
+hc, hc_lr, vocab = 4, 32, 32
+hc_dim = hc * n_embd
 n_exp, top_k, n_ff_exp, n_ff_sh = 16, 3, 64, 256
 n_head, n_head_kv, head_dim, rope_dim = 4, 2, 64, 16
 hk, hv, s_dim, d_inner, d_conv = 2, 4, 32, 128, 4
 conv_dim = 2 * hk * s_dim + d_inner
 idx_nh, idx_d, idx_topk = 2, 32, 4
-ple_ng, ple_hpg, ple_hd, ple_ck = 3, 4, 32, 3 # ple_nh = 2 * 4 = 8, 8 * 32 = 256 == n_embd!
+ple_ng, ple_hpg, ple_ck = 3, 4, 3
+ple_hd = 128 if use_ud_q4kxl else 32 # ple_nh = 2 * 4 = 8, 8 * ple_hd == n_embd!
 
 kvs1 = [
     ("general.architecture", 8, "qwen4exp"),
@@ -1229,15 +1240,21 @@ def add_q3d(t_list, name, n_e, rows, cols, dt, packed_bytes):
 add_qmat(t1, "token_embd.weight", vocab, n_embd, 20, pack_iq4_nl(vocab, n_embd))
 add_qmat(t1, "output.weight", vocab, n_embd, 7 if use_ud_q4kxl else 12, pack_q5_1(vocab, n_embd) if use_ud_q4kxl else pack_q4_k(vocab, n_embd))
 add_bf16_1d("output_hc_norm.weight", hc_dim)
-add_qmat(t1, "output_hc_down.weight", hc_lr, hc_dim, 6, pack_q5_0(hc_lr, hc_dim))
-add_f32_mat("output_hc_up.weight", hc_dim, hc_lr, 0.08)
+add_qmat(t1, "output_hc_down.weight", hc_lr, hc_dim, 8 if use_ud_q4kxl else 6, pack_q8_0(hc_lr, hc_dim) if use_ud_q4kxl else pack_q5_0(hc_lr, hc_dim))
+if use_ud_q4kxl:
+    add_qmat(t1, "output_hc_up.weight", hc_dim, hc_lr, 8, pack_q8_0(hc_dim, hc_lr))
+else:
+    add_f32_mat("output_hc_up.weight", hc_dim, hc_lr, 0.08)
 
 for il in range(2):
     p = f"blk.{il}"
     for kind in ["attn", "ffn"]:
         add_bf16_1d(f"{p}.hc_{kind}_norm.weight", hc_dim)
-        add_qmat(t1, f"{p}.hc_{kind}_down.weight", hc_lr, hc_dim, 23, pack_iq4_xs(hc_lr, hc_dim))
-        add_f32_mat(f"{p}.hc_{kind}_up.weight", hc_dim, hc_lr, 0.08)
+        add_qmat(t1, f"{p}.hc_{kind}_down.weight", hc_lr, hc_dim, 8 if use_ud_q4kxl else 23, pack_q8_0(hc_lr, hc_dim) if use_ud_q4kxl else pack_iq4_xs(hc_lr, hc_dim))
+        if use_ud_q4kxl:
+            add_qmat(t1, f"{p}.hc_{kind}_up.weight", hc_dim, hc_lr, 8, pack_q8_0(hc_dim, hc_lr))
+        else:
+            add_f32_mat(f"{p}.hc_{kind}_up.weight", hc_dim, hc_lr, 0.08)
         add_f32_mat(f"{p}.hc_{kind}_inject.weight", hc, hc_dim, 0.08)
 
     if il == 0:
@@ -1271,9 +1288,9 @@ for il in range(2):
         pcw = rng.uniform(-0.2, 0.2, (hc_dim, ple_ck)).astype(np.float32)
         t1.append((f"{p}.ple_conv1d.weight", (ple_ck, hc_dim), 0, pcw.tobytes()))
 
-    add_f32_mat(f"{p}.ffn_gate_inp.weight", n_exp, n_embd, 0.45)
+    add_f32_mat(f"{p}.ffn_gate_inp.weight", n_exp, n_embd, 0.20 if use_ud_q4kxl else 0.45)
     # Give experts well-separated router bias so F32-act vs Q8_1-act (~1e-3) never flips top-3 discrete expert IDs!
-    eb = (np.linspace(-1.5, 1.5, n_exp) * (1.0 if il == 0 else -1.0)).astype(np.float32)
+    eb = (np.linspace(-2.5 if use_ud_q4kxl else -1.5, 2.5 if use_ud_q4kxl else 1.5, n_exp) * (1.0 if il == 0 else -1.0)).astype(np.float32)
     t1.append((f"{p}.exp_probs_b.bias", (n_exp,), 0, eb.tobytes()))
     if use_ud_q4kxl:
         add_q3d(t1, f"{p}.ffn_gate_exps.weight", n_exp, n_ff_exp, n_embd, 12, pack_q4_k(n_exp * n_ff_exp, n_embd))
@@ -1283,8 +1300,22 @@ for il in range(2):
         add_q3d(t1, f"{p}.ffn_gate_exps.weight", n_exp, n_ff_exp, n_embd, 42 if il == 0 else 6, pack_q2_0(n_exp * n_ff_exp, n_embd) if il == 0 else pack_q5_0(n_exp * n_ff_exp, n_embd))
         add_q3d(t1, f"{p}.ffn_up_exps.weight", n_exp, n_ff_exp, n_embd, 11 if il == 0 else 23, pack_q3_k(n_exp * n_ff_exp, n_embd) if il == 0 else pack_iq4_xs(n_exp * n_ff_exp, n_embd))
         add_q3d(t1, f"{p}.ffn_down_exps.weight", n_exp, n_embd, n_ff_exp, 42 if il == 0 else 20, pack_q2_0(n_exp * n_embd, n_ff_exp) if il == 0 else pack_iq4_nl(n_exp * n_embd, n_ff_exp))
-    add_qmat(t1, f"{p}.ffn_gate_shexp.weight", n_ff_sh, n_embd, 12, pack_q4_k(n_ff_sh, n_embd))
-    add_qmat(t1, f"{p}.ffn_up_shexp.weight", n_ff_sh, n_embd, 11, pack_q3_k(n_ff_sh, n_embd))
+    g_sh_q4 = pack_q4_k(n_ff_sh, n_embd)
+    u_sh_q3 = pack_q3_k(n_ff_sh, n_embd)
+    if use_ud_q4kxl and il == 0:
+        rng_sh = np.random.default_rng(7777)
+        def pack_q8_sh(rows, cols):
+            out = bytearray()
+            for _ in range(rows * (cols // 32)):
+                d = np.float16(rng_sh.uniform(0.0005, 0.002)).tobytes()
+                qs = rng_sh.integers(-8, 9, size=32, dtype=np.int8).tobytes()
+                out.extend(d + qs)
+            return bytes(out)
+        add_qmat(t1, f"{p}.ffn_gate_shexp.weight", n_ff_sh, n_embd, 8, pack_q8_sh(n_ff_sh, n_embd))
+        add_qmat(t1, f"{p}.ffn_up_shexp.weight", n_ff_sh, n_embd, 8, pack_q8_sh(n_ff_sh, n_embd))
+    else:
+        add_qmat(t1, f"{p}.ffn_gate_shexp.weight", n_ff_sh, n_embd, 12, g_sh_q4)
+        add_qmat(t1, f"{p}.ffn_up_shexp.weight", n_ff_sh, n_embd, 11, u_sh_q3)
     add_qmat(t1, f"{p}.ffn_down_shexp.weight", n_embd, n_ff_sh, 6, pack_q5_0(n_embd, n_ff_sh))
     add_f32_mat(f"{p}.ffn_gate_inp_shexp.weight", 1, n_embd, 0.2)
 
@@ -1383,7 +1414,7 @@ write_gguf(s2, kvs2, t2)
                 let cs = cos_sim(cpu_st.logits(), &cuda_tg);
                 assert!(
                     cs > 0.998,
-                    "qwen4exp GSQ-RCO decode pos={pos} cos_sim={cs} max_diff={max_diff_tg}"
+                    "qwen4exp ({mode}) decode pos={pos} cos_sim={cs} max_diff={max_diff_tg}"
                 );
             }
         }
@@ -3944,4 +3975,569 @@ fn parity_cuda_l3_qlora_20_steps_loss_curve() {
     .unwrap();
     assert!(wrapped_staged.inner.staged_mat_count() > 0);
     assert!((staged_loss - cuda_losses[0]).abs() < 1e-6);
+}
+
+#[test]
+fn parity_cuda_adr036_qsa_prep_and_rank_selector_bit_exact() {
+    use tm_cuda::CUdeviceptr;
+    let Some(ctx) = try_ctx() else {
+        return;
+    };
+    let kernels = CudaKernels::load(&ctx).unwrap();
+    let fn_prep = ctx.get_function("qwen4exp_qsa_prep_qkv_f16_f32").unwrap();
+    let fn_score = ctx.get_function("qwen4exp_qsa_score_blocks_f32").unwrap();
+    let fn_sel = ctx
+        .get_function("qwen4exp_qsa_select_from_scores_f32")
+        .unwrap();
+    let fn_ref_sel = ctx.get_function("qwen4exp_qsa_select_blocks_f32").unwrap();
+
+    // 1. Verify `qwen4exp_qsa_prep_qkv_f16_f32` (`head_dim = 256`) is 0-ULP bit-exact with
+    // `split_qwen35_q_gate_f32` + `qk_rms_norm_inplace_f32` (Q & K) + `apply_rope_qk_f32` + `write_kv_cache_f16`.
+    let n_tok = 3usize;
+    let n_head = 24usize;
+    let n_head_kv = 2usize;
+    let head_dim = 256usize;
+    let rope_dim = 64usize;
+    let q_dim = n_head * head_dim;
+    let kv_dim = n_head_kv * head_dim;
+    let max_ctx = 16usize;
+    let start_pos = 7usize;
+    let eps = 1e-6f32;
+
+    let qg_h: Vec<f32> = (0..(n_tok * 2 * q_dim))
+        .map(|i| ((i as f32 * 0.137).sin()) * 1.75)
+        .collect();
+    let k_h: Vec<f32> = (0..(n_tok * kv_dim))
+        .map(|i| ((i as f32 * 0.211).cos()) * 1.25)
+        .collect();
+    let v_h: Vec<f32> = (0..(n_tok * kv_dim))
+        .map(|i| ((i as f32 * 0.089).sin()) * 0.9)
+        .collect();
+    let qn_h: Vec<f32> = (0..head_dim)
+        .map(|i| 0.8 + 0.4 * ((i as f32 * 0.31).sin()))
+        .collect();
+    let kn_h: Vec<f32> = (0..head_dim)
+        .map(|i| 0.9 + 0.3 * ((i as f32 * 0.19).cos()))
+        .collect();
+    let inv_f: Vec<f32> = (0..(rope_dim / 2))
+        .map(|i| 10_000.0f32.powf(-2.0 * (i as f32) / (rope_dim as f32)))
+        .collect();
+
+    let d_qg = ctx.alloc_from_f32(&qg_h).unwrap();
+    let d_k_ref = ctx.alloc_from_f32(&k_h).unwrap();
+    let d_k_new = ctx.alloc_from_f32(&k_h).unwrap();
+    let d_v = ctx.alloc_from_f32(&v_h).unwrap();
+    let d_qn = ctx.alloc_from_f32(&qn_h).unwrap();
+    let d_kn = ctx.alloc_from_f32(&kn_h).unwrap();
+    let d_if = ctx.alloc_from_f32(&inv_f).unwrap();
+
+    let d_q_ref = ctx.alloc_zeroed(n_tok * q_dim * 4).unwrap();
+    let d_g_ref = ctx.alloc_zeroed(n_tok * q_dim * 4).unwrap();
+    let d_kc_ref = ctx.alloc_zeroed(max_ctx * kv_dim * 2).unwrap();
+    let d_vc_ref = ctx.alloc_zeroed(max_ctx * kv_dim * 2).unwrap();
+
+    let d_q_new = ctx.alloc_zeroed(n_tok * q_dim * 4).unwrap();
+    let d_g_new = ctx.alloc_zeroed(n_tok * q_dim * 4).unwrap();
+    let d_kc_new = ctx.alloc_zeroed(max_ctx * kv_dim * 2).unwrap();
+    let d_vc_new = ctx.alloc_zeroed(max_ctx * kv_dim * 2).unwrap();
+
+    {
+        let mut pqg = d_qg.device_ptr();
+        let mut pq = d_q_ref.device_ptr();
+        let mut pg = d_g_ref.device_ptr();
+        let mut nh = n_head as i32;
+        let mut hd = head_dim as i32;
+        let mut nt = n_tok as i32;
+        let mut args: [*mut std::ffi::c_void; 6] = [
+            (&mut pqg as *mut CUdeviceptr).cast(),
+            (&mut pq as *mut CUdeviceptr).cast(),
+            (&mut pg as *mut CUdeviceptr).cast(),
+            (&mut nh as *mut i32).cast(),
+            (&mut hd as *mut i32).cast(),
+            (&mut nt as *mut i32).cast(),
+        ];
+        // SAFETY: Matches `split_qwen35_q_gate_f32`.
+        unsafe {
+            ctx.launch(
+                "split_qwen35_q_gate_f32",
+                kernels.split_qwen35_q_gate_f32,
+                (((n_tok * q_dim) as u32).div_ceil(256), 1, 1),
+                (256, 1, 1),
+                0,
+                &mut args,
+            )
+            .unwrap();
+        }
+    }
+    kernels
+        .launch_qk_rms_norm(
+            &ctx,
+            d_q_ref.device_ptr(),
+            d_qn.device_ptr(),
+            n_head,
+            head_dim,
+            n_tok,
+            eps,
+        )
+        .unwrap();
+    kernels
+        .launch_qk_rms_norm(
+            &ctx,
+            d_k_ref.device_ptr(),
+            d_kn.device_ptr(),
+            n_head_kv,
+            head_dim,
+            n_tok,
+            eps,
+        )
+        .unwrap();
+    kernels
+        .launch_rope_qk(
+            &ctx,
+            d_q_ref.device_ptr(),
+            d_k_ref.device_ptr(),
+            d_if.device_ptr(),
+            n_head,
+            n_head_kv,
+            head_dim,
+            rope_dim,
+            2,
+            start_pos,
+            0,
+            n_tok,
+        )
+        .unwrap();
+    kernels
+        .launch_write_kv_f16(
+            &ctx,
+            d_k_ref.device_ptr(),
+            d_v.device_ptr(),
+            d_kc_ref.device_ptr(),
+            d_vc_ref.device_ptr(),
+            kv_dim,
+            start_pos,
+            0,
+            n_tok,
+        )
+        .unwrap();
+
+    {
+        let mut pqg = d_qg.device_ptr();
+        let mut pk = d_k_new.device_ptr();
+        let mut pv = d_v.device_ptr();
+        let mut pqn = d_qn.device_ptr();
+        let mut pkn = d_kn.device_ptr();
+        let mut pif = d_if.device_ptr();
+        let mut pq = d_q_new.device_ptr();
+        let mut pg = d_g_new.device_ptr();
+        let mut pkc = d_kc_new.device_ptr();
+        let mut pvc = d_vc_new.device_ptr();
+        let mut nh = n_head as i32;
+        let mut nhkv = n_head_kv as i32;
+        let mut hd = head_dim as i32;
+        let mut rd = rope_dim as i32;
+        let mut ep = eps;
+        let mut sp = start_pos as i32;
+        let mut pp: CUdeviceptr = 0;
+        let mut args: [*mut std::ffi::c_void; 17] = [
+            (&mut pqg as *mut CUdeviceptr).cast(),
+            (&mut pk as *mut CUdeviceptr).cast(),
+            (&mut pv as *mut CUdeviceptr).cast(),
+            (&mut pqn as *mut CUdeviceptr).cast(),
+            (&mut pkn as *mut CUdeviceptr).cast(),
+            (&mut pif as *mut CUdeviceptr).cast(),
+            (&mut pq as *mut CUdeviceptr).cast(),
+            (&mut pg as *mut CUdeviceptr).cast(),
+            (&mut pkc as *mut CUdeviceptr).cast(),
+            (&mut pvc as *mut CUdeviceptr).cast(),
+            (&mut nh as *mut i32).cast(),
+            (&mut nhkv as *mut i32).cast(),
+            (&mut hd as *mut i32).cast(),
+            (&mut rd as *mut i32).cast(),
+            (&mut ep as *mut f32).cast(),
+            (&mut sp as *mut i32).cast(),
+            (&mut pp as *mut CUdeviceptr).cast(),
+        ];
+        // SAFETY: Matches `qwen4exp_qsa_prep_qkv_f16_f32`.
+        unsafe {
+            ctx.launch(
+                "qwen4exp_qsa_prep_qkv_f16_f32",
+                fn_prep,
+                ((n_head + 2 * n_head_kv) as u32, n_tok as u32, 1),
+                (32, 1, 1),
+                0,
+                &mut args,
+            )
+            .unwrap();
+        }
+    }
+    ctx.synchronize().unwrap();
+
+    let mut q_ref_out = vec![0.0f32; n_tok * q_dim];
+    let mut q_new_out = vec![0.0f32; n_tok * q_dim];
+    let mut g_ref_out = vec![0.0f32; n_tok * q_dim];
+    let mut g_new_out = vec![0.0f32; n_tok * q_dim];
+    let mut kc_ref_b = vec![0u8; max_ctx * kv_dim * 2];
+    let mut kc_new_b = vec![0u8; max_ctx * kv_dim * 2];
+    let mut vc_ref_b = vec![0u8; max_ctx * kv_dim * 2];
+    let mut vc_new_b = vec![0u8; max_ctx * kv_dim * 2];
+    d_q_ref.copy_to_f32(&mut q_ref_out).unwrap();
+    d_q_new.copy_to_f32(&mut q_new_out).unwrap();
+    d_g_ref.copy_to_f32(&mut g_ref_out).unwrap();
+    d_g_new.copy_to_f32(&mut g_new_out).unwrap();
+    d_kc_ref.copy_to_bytes(&mut kc_ref_b).unwrap();
+    d_kc_new.copy_to_bytes(&mut kc_new_b).unwrap();
+    d_vc_ref.copy_to_bytes(&mut vc_ref_b).unwrap();
+    d_vc_new.copy_to_bytes(&mut vc_new_b).unwrap();
+    for i in 0..q_ref_out.len() {
+        assert_eq!(q_ref_out[i].to_bits(), q_new_out[i].to_bits(), "q[{i}]");
+        assert_eq!(g_ref_out[i].to_bits(), g_new_out[i].to_bits(), "g[{i}]");
+    }
+    assert_eq!(kc_ref_b, kc_new_b, "k_cache F16 bytes must match 0-ULP");
+    assert_eq!(vc_ref_b, vc_new_b, "v_cache F16 bytes must match 0-ULP");
+
+    // 2. Verify `qwen4exp_qsa_score_blocks_f32` + `qwen4exp_qsa_select_from_scores_f32` matches
+    // `qwen4exp_qsa_select_blocks_f32` AND scalar reference across >2048 blocks (`n_vis = 2300 > top_blocks = 512`),
+    // including exact tie-breaking on duplicate pooled blocks!
+    let sel_ntok = 2usize;
+    let idx_nh = 4usize;
+    let idx_d = 128usize;
+    let pool = 4usize;
+    let top_blocks = 512i32;
+    let max_blocks = 2400usize;
+    let sel_start_pos = 2300 * pool - 1; // `n_vis = 2300` for t=0, `2300` for t=1 (`> 2048` tile boundary!)
+
+    let idx_q_h: Vec<f32> = (0..(sel_ntok * idx_nh * idx_d))
+        .map(|i| ((i as f32 * 0.173).sin()) * 0.8)
+        .collect();
+    let mut pooled_u16 = vec![0u16; max_blocks * idx_d];
+    for b in 0..max_blocks {
+        // Repeat pattern every 700 blocks so exact score ties occur across tiles!
+        let src_b = b % 700;
+        for j in 0..idx_d {
+            let v = ((src_b * 131 + j * 17) as f32 * 0.031).cos() * 0.5;
+            pooled_u16[b * idx_d + j] = tm_core::f32_to_f16(v);
+        }
+    }
+    // SAFETY: `[u16]` is POD.
+    let pooled_bytes = unsafe {
+        core::slice::from_raw_parts(pooled_u16.as_ptr().cast::<u8>(), pooled_u16.len() * 2)
+    };
+    let d_iq = ctx.alloc_from_f32(&idx_q_h).unwrap();
+    let d_pl = ctx.alloc_from_bytes(pooled_bytes).unwrap();
+    let d_sc_ref = ctx.alloc_zeroed(sel_ntok * max_blocks * 4).unwrap();
+    let d_al_ref = ctx.alloc_zeroed(sel_ntok * max_blocks).unwrap();
+    let d_sc_new = ctx.alloc_zeroed(sel_ntok * max_blocks * 4).unwrap();
+    let d_al_new = ctx.alloc_zeroed(sel_ntok * max_blocks).unwrap();
+
+    {
+        let mut pq = d_iq.device_ptr();
+        let mut ppl = d_pl.device_ptr();
+        let mut psc = d_sc_ref.device_ptr();
+        let mut pal = d_al_ref.device_ptr();
+        let mut nh = idx_nh as i32;
+        let mut idm = idx_d as i32;
+        let mut pr = pool as i32;
+        let mut tb = top_blocks;
+        let mut mb = max_blocks as i32;
+        let mut sp = sel_start_pos as i32;
+        let mut pp: CUdeviceptr = 0;
+        let mut args: [*mut std::ffi::c_void; 11] = [
+            (&mut pq as *mut CUdeviceptr).cast(),
+            (&mut ppl as *mut CUdeviceptr).cast(),
+            (&mut psc as *mut CUdeviceptr).cast(),
+            (&mut pal as *mut CUdeviceptr).cast(),
+            (&mut nh as *mut i32).cast(),
+            (&mut idm as *mut i32).cast(),
+            (&mut pr as *mut i32).cast(),
+            (&mut tb as *mut i32).cast(),
+            (&mut mb as *mut i32).cast(),
+            (&mut sp as *mut i32).cast(),
+            (&mut pp as *mut CUdeviceptr).cast(),
+        ];
+        // SAFETY: Matches `qwen4exp_qsa_select_blocks_f32`.
+        unsafe {
+            ctx.launch(
+                "qwen4exp_qsa_select_blocks_f32",
+                fn_ref_sel,
+                (sel_ntok as u32, 1, 1),
+                (128, 1, 1),
+                0,
+                &mut args,
+            )
+            .unwrap();
+        }
+    }
+    {
+        let mut pq = d_iq.device_ptr();
+        let mut ppl = d_pl.device_ptr();
+        let mut psc = d_sc_new.device_ptr();
+        let mut pal = d_al_new.device_ptr();
+        let mut nh = idx_nh as i32;
+        let mut idm = idx_d as i32;
+        let mut pr = pool as i32;
+        let mut tb = top_blocks;
+        let mut mb = max_blocks as i32;
+        let mut sp = sel_start_pos as i32;
+        let mut pp: CUdeviceptr = 0;
+        let mut args_sc: [*mut std::ffi::c_void; 11] = [
+            (&mut pq as *mut CUdeviceptr).cast(),
+            (&mut ppl as *mut CUdeviceptr).cast(),
+            (&mut psc as *mut CUdeviceptr).cast(),
+            (&mut pal as *mut CUdeviceptr).cast(),
+            (&mut nh as *mut i32).cast(),
+            (&mut idm as *mut i32).cast(),
+            (&mut pr as *mut i32).cast(),
+            (&mut tb as *mut i32).cast(),
+            (&mut mb as *mut i32).cast(),
+            (&mut sp as *mut i32).cast(),
+            (&mut pp as *mut CUdeviceptr).cast(),
+        ];
+        // SAFETY: Matches `qwen4exp_qsa_score_blocks_f32`.
+        unsafe {
+            ctx.launch(
+                "qwen4exp_qsa_score_blocks_f32",
+                fn_score,
+                (32, sel_ntok as u32, 1),
+                (128, 1, 1),
+                0,
+                &mut args_sc,
+            )
+            .unwrap();
+        }
+        let mut args_sel: [*mut std::ffi::c_void; 7] = [
+            (&mut psc as *mut CUdeviceptr).cast(),
+            (&mut pal as *mut CUdeviceptr).cast(),
+            (&mut pr as *mut i32).cast(),
+            (&mut tb as *mut i32).cast(),
+            (&mut mb as *mut i32).cast(),
+            (&mut sp as *mut i32).cast(),
+            (&mut pp as *mut CUdeviceptr).cast(),
+        ];
+        // SAFETY: Matches `qwen4exp_qsa_select_from_scores_f32`.
+        unsafe {
+            ctx.launch(
+                "qwen4exp_qsa_select_from_scores_f32",
+                fn_sel,
+                (8, sel_ntok as u32, 1),
+                (256, 1, 1),
+                0,
+                &mut args_sel,
+            )
+            .unwrap();
+        }
+    }
+    ctx.synchronize().unwrap();
+
+    let mut sc_ref_out = vec![0.0f32; sel_ntok * max_blocks];
+    let mut sc_new_out = vec![0.0f32; sel_ntok * max_blocks];
+    let mut al_ref_out = vec![0u8; sel_ntok * max_blocks];
+    let mut al_new_out = vec![0u8; sel_ntok * max_blocks];
+    d_sc_ref.copy_to_f32(&mut sc_ref_out).unwrap();
+    d_sc_new.copy_to_f32(&mut sc_new_out).unwrap();
+    d_al_ref.copy_to_bytes(&mut al_ref_out).unwrap();
+    d_al_new.copy_to_bytes(&mut al_new_out).unwrap();
+
+    for t in 0..sel_ntok {
+        let n_vis = (sel_start_pos + t + 1) / pool;
+        for b in 0..n_vis {
+            let idx = t * max_blocks + b;
+            assert_eq!(
+                sc_ref_out[idx].to_bits(),
+                sc_new_out[idx].to_bits(),
+                "score[t={t}, b={b}]"
+            );
+        }
+        // Scalar Rust reference rank check:
+        let row_sc = &sc_ref_out[t * max_blocks..t * max_blocks + n_vis];
+        let mut order: Vec<usize> = (0..n_vis).collect();
+        order.sort_by(|&a, &b| row_sc[b].total_cmp(&row_sc[a]).then_with(|| a.cmp(&b)));
+        let mut scalar_al = vec![0u8; n_vis];
+        for &b in &order[..top_blocks as usize] {
+            scalar_al[b] = 1;
+        }
+        assert_eq!(
+            &al_ref_out[t * max_blocks..t * max_blocks + n_vis],
+            &scalar_al[..],
+            "ref vs scalar allowed[t={t}]"
+        );
+        assert_eq!(
+            &al_new_out[t * max_blocks..t * max_blocks + n_vis],
+            &scalar_al[..],
+            "ADR-036 rank selector vs scalar allowed[t={t}]"
+        );
+    }
+
+    // 3. Verify `qwen4exp_qsa_sparse_attn_f16_split_kv` + `qwen4exp_qsa_sparse_attn_merge_f32`:
+    //    (a) matches single-CTA `qwen4exp_qsa_sparse_attn_f16_kv` within `< 1e-5` across `head_dim = 256`,
+    //    (b) is 0-ULP bit-exact between `n_tok = 1` single-token decode and `n_tok = 2` batched verify (`AGENTS.md` §9)!
+    let fn_attn_ref = ctx.get_function("qwen4exp_qsa_sparse_attn_f16_kv").unwrap();
+    let fn_attn_split = ctx
+        .get_function("qwen4exp_qsa_sparse_attn_f16_split_kv")
+        .unwrap();
+    let fn_attn_merge = ctx
+        .get_function("qwen4exp_qsa_sparse_attn_merge_f32")
+        .unwrap();
+    let attn_ctx = 600usize;
+    let attn_pos = 540usize;
+    let mut kv_k_u16 = vec![0u16; attn_ctx * kv_dim];
+    let mut kv_v_u16 = vec![0u16; attn_ctx * kv_dim];
+    for i in 0..kv_k_u16.len() {
+        kv_k_u16[i] = tm_core::f32_to_f16(((i as f32 * 0.071).sin()) * 0.5);
+        kv_v_u16[i] = tm_core::f32_to_f16(((i as f32 * 0.113).cos()) * 0.5);
+    }
+    // SAFETY: `[u16]` is POD.
+    let kv_k_b =
+        unsafe { core::slice::from_raw_parts(kv_k_u16.as_ptr().cast::<u8>(), kv_k_u16.len() * 2) };
+    // SAFETY: `[u16]` is POD.
+    let kv_v_b =
+        unsafe { core::slice::from_raw_parts(kv_v_u16.as_ptr().cast::<u8>(), kv_v_u16.len() * 2) };
+    let d_akc = ctx.alloc_from_bytes(kv_k_b).unwrap();
+    let d_avc = ctx.alloc_from_bytes(kv_v_b).unwrap();
+    let d_part = ctx.alloc_zeroed(2 * n_head * 8 * 258 * 4).unwrap();
+    let d_out_ref = ctx.alloc_zeroed(2 * q_dim * 4).unwrap();
+    let d_out_split2 = ctx.alloc_zeroed(2 * q_dim * 4).unwrap();
+    let d_out_split1 = ctx.alloc_zeroed(2 * q_dim * 4).unwrap();
+    let scale = 1.0f32 / (head_dim as f32).sqrt();
+
+    {
+        let mut pq = d_q_new.device_ptr();
+        let mut pkc = d_akc.device_ptr();
+        let mut pvc = d_avc.device_ptr();
+        let mut pal = d_al_new.device_ptr();
+        let mut po = d_out_ref.device_ptr();
+        let mut nh = n_head as i32;
+        let mut nhkv = n_head_kv as i32;
+        let mut hd = head_dim as i32;
+        let mut pr = pool as i32;
+        let mut tb = 64i32; // forces sparse mask active at `attn_pos = 540` (`n_vis = 135 > 64`)
+        let mut mb = max_blocks as i32;
+        let mut sc = scale;
+        let mut sp = attn_pos as i32;
+        let mut pp: CUdeviceptr = 0;
+        let mut args: [*mut std::ffi::c_void; 14] = [
+            (&mut pq as *mut CUdeviceptr).cast(),
+            (&mut pkc as *mut CUdeviceptr).cast(),
+            (&mut pvc as *mut CUdeviceptr).cast(),
+            (&mut pal as *mut CUdeviceptr).cast(),
+            (&mut po as *mut CUdeviceptr).cast(),
+            (&mut nh as *mut i32).cast(),
+            (&mut nhkv as *mut i32).cast(),
+            (&mut hd as *mut i32).cast(),
+            (&mut pr as *mut i32).cast(),
+            (&mut tb as *mut i32).cast(),
+            (&mut mb as *mut i32).cast(),
+            (&mut sc as *mut f32).cast(),
+            (&mut sp as *mut i32).cast(),
+            (&mut pp as *mut CUdeviceptr).cast(),
+        ];
+        // SAFETY: Matches `qwen4exp_qsa_sparse_attn_f16_kv`.
+        unsafe {
+            ctx.launch(
+                "qwen4exp_qsa_sparse_attn_f16_kv",
+                fn_attn_ref,
+                (n_head as u32, 2, 1),
+                (32, 4, 1),
+                0,
+                &mut args,
+            )
+            .unwrap();
+        }
+    }
+    let launch_split = |q_ptr: CUdeviceptr, out_ptr: CUdeviceptr, nt: usize, sp_val: usize| {
+        let mut pq = q_ptr;
+        let mut pkc = d_akc.device_ptr();
+        let mut pvc = d_avc.device_ptr();
+        let mut pal =
+            d_al_new.device_ptr() + (if sp_val > attn_pos { max_blocks } else { 0 }) as u64;
+        let mut ppart = d_part.device_ptr();
+        let mut nh = n_head as i32;
+        let mut nhkv = n_head_kv as i32;
+        let mut hd = head_dim as i32;
+        let mut pr = pool as i32;
+        let mut tb = 64i32;
+        let mut mb = max_blocks as i32;
+        let mut sc = scale;
+        let mut sp = sp_val as i32;
+        let mut pp: CUdeviceptr = 0;
+        let mut args: [*mut std::ffi::c_void; 14] = [
+            (&mut pq as *mut CUdeviceptr).cast(),
+            (&mut pkc as *mut CUdeviceptr).cast(),
+            (&mut pvc as *mut CUdeviceptr).cast(),
+            (&mut pal as *mut CUdeviceptr).cast(),
+            (&mut ppart as *mut CUdeviceptr).cast(),
+            (&mut nh as *mut i32).cast(),
+            (&mut nhkv as *mut i32).cast(),
+            (&mut hd as *mut i32).cast(),
+            (&mut pr as *mut i32).cast(),
+            (&mut tb as *mut i32).cast(),
+            (&mut mb as *mut i32).cast(),
+            (&mut sc as *mut f32).cast(),
+            (&mut sp as *mut i32).cast(),
+            (&mut pp as *mut CUdeviceptr).cast(),
+        ];
+        // SAFETY: Matches `qwen4exp_qsa_sparse_attn_f16_split_kv`.
+        unsafe {
+            ctx.launch(
+                "qwen4exp_qsa_sparse_attn_f16_split_kv",
+                fn_attn_split,
+                (n_head as u32, nt as u32, 8),
+                (32, 4, 1),
+                0,
+                &mut args,
+            )
+            .unwrap();
+        }
+        let mut po = out_ptr;
+        let mut ns = 8i32;
+        let mut margs: [*mut std::ffi::c_void; 5] = [
+            (&mut ppart as *mut CUdeviceptr).cast(),
+            (&mut po as *mut CUdeviceptr).cast(),
+            (&mut nh as *mut i32).cast(),
+            (&mut hd as *mut i32).cast(),
+            (&mut ns as *mut i32).cast(),
+        ];
+        // SAFETY: Matches `qwen4exp_qsa_sparse_attn_merge_f32`.
+        unsafe {
+            ctx.launch(
+                "qwen4exp_qsa_sparse_attn_merge_f32",
+                fn_attn_merge,
+                (n_head as u32, nt as u32, 1),
+                (32, 1, 1),
+                0,
+                &mut margs,
+            )
+            .unwrap();
+        }
+    };
+    launch_split(d_q_new.device_ptr(), d_out_split2.device_ptr(), 2, attn_pos);
+    launch_split(d_q_new.device_ptr(), d_out_split1.device_ptr(), 1, attn_pos);
+    launch_split(
+        d_q_new.device_ptr() + (q_dim * 4) as u64,
+        d_out_split1.device_ptr() + (q_dim * 4) as u64,
+        1,
+        attn_pos + 1,
+    );
+    ctx.synchronize().unwrap();
+
+    let mut ao_ref = vec![0.0f32; 2 * q_dim];
+    let mut ao_sp2 = vec![0.0f32; 2 * q_dim];
+    let mut ao_sp1 = vec![0.0f32; 2 * q_dim];
+    d_out_ref.copy_to_f32(&mut ao_ref).unwrap();
+    d_out_split2.copy_to_f32(&mut ao_sp2).unwrap();
+    d_out_split1.copy_to_f32(&mut ao_sp1).unwrap();
+    for i in 0..ao_ref.len() {
+        let diff = (ao_ref[i] - ao_sp2[i]).abs();
+        assert!(
+            diff < 1e-5,
+            "Split-8 QSA vs ref diff={diff} at [{i}] ({} vs {})",
+            ao_ref[i],
+            ao_sp2[i]
+        );
+        assert_eq!(
+            ao_sp1[i].to_bits(),
+            ao_sp2[i].to_bits(),
+            "Split-8 single-tok vs multi-tok must be 0-ULP identical at [{i}]"
+        );
+    }
 }

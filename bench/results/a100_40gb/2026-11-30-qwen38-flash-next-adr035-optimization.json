@@ -1,0 +1,130 @@
+{
+  "date": "2026-11-30",
+  "hardware": {
+    "gpu": "NVIDIA A100-SXM4-40GB (sm_80, 108 SMs, 40 MiB L2, 40960 MiB HBM2e)",
+    "cpu": "Intel Xeon @ 2.20GHz (12 vCPUs / 6 physical cores, AVX2 + AVX-512)",
+    "ram_gib": 83.5,
+    "pcie_h2d_gbps": 12.4,
+    "os": "Linux x86_64 (Ubuntu 22.04 Colab)",
+    "cuda_driver": "580.82.07 (CUDA 13.0)"
+  },
+  "model": "unsloth/Qwen3.8-Flash-Next-UD-Q4_K_XL (4 shards, 111.33 GB)",
+  "parity_cuda_a100": {
+    "unit_tests_passed": 2,
+    "integration_tests_passed": 10,
+    "failed": 0
+  },
+  "progression_on_same_a100": {
+    "adr031_baseline_tg_peak_tps": {
+      "pp128": 10.04,
+      "pp512": 9.74,
+      "pp512_code": 9.73,
+      "three_workload_mean": 9.84
+    },
+    "adr032_tg_peak_tps": {
+      "pp128": 13.65,
+      "pp512": 13.04,
+      "pp512_code": 13.49,
+      "three_workload_mean": 13.39
+    },
+    "adr033_tg_median_tps": {
+      "pp128": 35.25,
+      "pp512": 36.08,
+      "pp512_code": 39.47,
+      "three_workload_mean": 36.93
+    },
+    "adr034_same_session_tg_median_tps": {
+      "pp128": 46.4,
+      "pp512": 40.25,
+      "pp512_code": 36.62,
+      "three_workload_mean": 41.09
+    },
+    "adr034_same_session_tg_peak_tps": {
+      "pp128": 48.75,
+      "pp512": 40.69,
+      "pp512_code": 37.87,
+      "historical_pp128_peak": 49.47,
+      "three_workload_mean": 42.44
+    },
+    "adr035_tg_median_tps": {
+      "pp128": 44.58,
+      "pp512": 42.56,
+      "pp512_code": 41.79,
+      "three_workload_mean": 42.98
+    },
+    "adr035_tg_peak_tps": {
+      "pp128": 47.47,
+      "pp512": 43.82,
+      "pp512_code": 43.64,
+      "three_workload_mean": 44.98
+    },
+    "adr035_gain_vs_adr034_pct": {
+      "pp512_median_pct": 5.74,
+      "pp512_peak_pct": 7.69,
+      "pp512_code_median_pct": 14.12,
+      "pp512_code_peak_pct": 15.24,
+      "all_workload_mean_peak_pct": 5.98
+    },
+    "bit_exact_hash_match_across_adr032_adr033_adr034_adr035": {
+      "pp128_tg128": "31ffac1aa5bf3656 (100% identical across all 45 ADR-035 rounds v2..v6, ADR-034, ADR-033, and ADR-032)",
+      "pp512_tg128": "41d5c40eaf1df264 (100% identical across all 45 ADR-035 rounds v2..v6, ADR-034, ADR-033, and ADR-032)",
+      "pp512_code_tg128": "c676342e3ac5328a (100% identical across all 45 ADR-035 rounds v2..v6, ADR-034, ADR-033, and ADR-032)"
+    }
+  },
+  "ablations": {
+    "v6_final_ballot_108cta_aux_down_overlap_unthrottled_regs": {
+      "load_ms": 350113.0,
+      "vram_peak_mib": 40178,
+      "rss_peak_mib": 68162.6,
+      "pss_anon_mib": 65.8,
+      "workloads": {
+        "pp128_tg128": {
+          "pp_tps": { "median": 118.77, "mean": 115.92, "min": 106.16, "max": 122.83, "stdev": 8.693 },
+          "ttft_ms": { "median": 1077.67, "mean": 1108.5, "min": 1042.1, "max": 1205.73, "stdev": 86.061 },
+          "tg_tps": { "median": 44.58, "mean": 43.91, "min": 39.73, "max": 47.41, "stdev": 3.884 },
+          "ms_per_tok": { "median": 22.43, "mean": 22.9, "min": 21.09, "max": 25.17, "stdev": 2.08 },
+          "hashes": ["31ffac1aa5bf3656"],
+          "rounds": [
+            { "pp_tps": 106.16, "ttft_ms": 1205.73, "tg_tps": 39.73, "ms_per_tok": 25.17, "greedy_hash": "31ffac1aa5bf3656" },
+            { "pp_tps": 118.77, "ttft_ms": 1077.67, "tg_tps": 44.58, "ms_per_tok": 22.43, "greedy_hash": "31ffac1aa5bf3656" },
+            { "pp_tps": 122.83, "ttft_ms": 1042.1, "tg_tps": 47.41, "ms_per_tok": 21.09, "greedy_hash": "31ffac1aa5bf3656" }
+          ]
+        },
+        "pp512_tg128": {
+          "pp_tps": { "median": 231.64, "mean": 230.4, "min": 219.02, "max": 240.54, "stdev": 10.813 },
+          "ttft_ms": { "median": 2210.31, "mean": 2225.53, "min": 2128.56, "max": 2337.71, "stdev": 105.402 },
+          "tg_tps": { "median": 42.56, "mean": 42.16, "min": 40.09, "max": 43.82, "stdev": 1.897 },
+          "ms_per_tok": { "median": 23.49, "mean": 23.75, "min": 22.82, "max": 24.95, "stdev": 1.089 },
+          "hashes": ["41d5c40eaf1df264"],
+          "rounds": [
+            { "pp_tps": 219.02, "ttft_ms": 2337.71, "tg_tps": 40.09, "ms_per_tok": 24.95, "greedy_hash": "41d5c40eaf1df264" },
+            { "pp_tps": 231.64, "ttft_ms": 2210.31, "tg_tps": 42.56, "ms_per_tok": 23.49, "greedy_hash": "41d5c40eaf1df264" },
+            { "pp_tps": 240.54, "ttft_ms": 2128.56, "tg_tps": 43.82, "ms_per_tok": 22.82, "greedy_hash": "41d5c40eaf1df264" }
+          ]
+        },
+        "pp512_code_tg128": {
+          "pp_tps": { "median": 197.09, "mean": 196.23, "min": 189.82, "max": 201.77, "stdev": 6.022 },
+          "ttft_ms": { "median": 2597.82, "mean": 2610.87, "min": 2537.49, "max": 2697.31, "stdev": 80.706 },
+          "tg_tps": { "median": 41.56, "mean": 40.73, "min": 37.25, "max": 43.39, "stdev": 3.152 },
+          "ms_per_tok": { "median": 24.06, "mean": 24.65, "min": 23.05, "max": 26.84, "stdev": 1.963 },
+          "hashes": ["c676342e3ac5328a"],
+          "rounds": [
+            { "pp_tps": 189.82, "ttft_ms": 2697.31, "tg_tps": 37.25, "ms_per_tok": 26.84, "greedy_hash": "c676342e3ac5328a" },
+            { "pp_tps": 197.09, "ttft_ms": 2597.82, "tg_tps": 41.56, "ms_per_tok": 24.06, "greedy_hash": "c676342e3ac5328a" },
+            { "pp_tps": 201.77, "ttft_ms": 2537.49, "tg_tps": 43.39, "ms_per_tok": 23.05, "greedy_hash": "c676342e3ac5328a" }
+          ]
+        }
+      }
+    },
+    "v3_aux_down_overlap_pf4": {
+      "summary": "Confirmed +15.2% gain on pp512_code_tg128 (41.79 median / 43.64 peak tok/s, 22.91 ms/tok) and +7.0% on pp512_tg128 (41.95 median / 43.54 peak tok/s), 9/9 bit-exact."
+    },
+    "v4_single_stream_stage_pf8": {
+      "summary": "Isolated aux_stream down_exps PCIe overlap contribution (+1.15 to +1.57 tok/s on pp512_code: 43.64 vs 42.49 tok/s) while confirming __ballot_sync + __popc warp-0 header pushed pp128 to 47.47 tok/s and pp512 to 43.82 tok/s, 9/9 bit-exact."
+    },
+    "v1_v2_diagnostic_findings": {
+      "complementary_pool_miss1_swap_penalty": "Unconditional Miss #1 full-duplex swap (v1) degraded decode to 34.54 tok/s because complementary compact host pool (56 GiB cold + 27 GiB hot) requires uncached PCIe D2H writebacks and pollutes STRP core on 1-off Zipf rank-300..511 flukes.",
+      "block_q8_0_34b_warp_divergence": "Adding runtime mod-4 alignment branches on 34-byte BlockQ8_0 (34 % 4 == 2) caused 3-way intra-warp branch divergence between even and odd blocks across 3.82 GB/tok (+8.86 ms/tok penalty); restoring 100% branchless load_i32_2b immediately recovered +12.8 tok/s."
+    }
+  }
+}

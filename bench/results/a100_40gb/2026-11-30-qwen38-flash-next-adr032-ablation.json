@@ -1,0 +1,107 @@
+{
+  "date": "2026-11-30",
+  "hardware": {
+    "gpu": "NVIDIA A100-SXM4-40GB (40,960 MiB HBM2e, sm_80, Driver 580.82.07, CUDA 13.0.88)",
+    "cpu": "Intel Xeon @ 2.20GHz (12 vCPU, AVX2 + AVX-512)",
+    "memory": "83.0 GiB DDR4 (81 GiB available)"
+  },
+  "model": {
+    "name": "unsloth/Qwen3.8-Flash-Next-UD-Q4_K_XL",
+    "shards": 4,
+    "disk_gb": 111.33,
+    "max_ctx": 4096,
+    "runs_per_case": 3
+  },
+  "parity_cuda_a100": {
+    "passed": 10,
+    "failed": 0
+  },
+  "xeon_cpu_8t_before_after": {
+    "avx2": {
+      "matvec_q4k_2048_ms": { "before": 1.200, "after": 0.097, "speedup": 12.37, "after_gbs": 24.21 },
+      "matmul_q4k_32x2048_ms": { "before": 38.216, "after": 3.036, "speedup": 12.59, "after_gflops": 88.4 },
+      "sparse_moe_ud_q4kxl_ms": { "before": 7.627, "after": 1.404, "speedup": 5.43, "after_gbs": 15.41 },
+      "sparse_moe_gsq_rco_ms": { "before": 1.633, "after": 1.091, "speedup": 1.50, "after_gbs": 12.02 }
+    },
+    "avx512": {
+      "matvec_q4k_2048_ms": { "before": 1.201, "after": 0.098, "speedup": 12.26, "after_gbs": 24.10 },
+      "matmul_q4k_32x2048_ms": { "before": 38.251, "after": 3.037, "speedup": 12.59, "after_gflops": 88.4 },
+      "sparse_moe_ud_q4kxl_ms": { "before": 7.613, "after": 1.315, "speedup": 5.79, "after_gbs": 16.45 },
+      "sparse_moe_gsq_rco_ms": { "before": 1.650, "after": 1.052, "speedup": 1.57, "after_gbs": 12.46 }
+    }
+  },
+  "a100_cuda_qwen38_end_to_end": {
+    "c1_adr031_baseline": {
+      "weights_mode": "device-vram+ddr_moe_28",
+      "private_dirty_bytes": 45083815936,
+      "pss_anon_bytes": 231571456,
+      "pp128_tg128": {
+        "pp_tps": [66.11, 68.56, 68.56],
+        "tg_tps": [9.91, 10.04, 10.04],
+        "ms_per_tok": [100.893, 99.583, 99.580],
+        "greedy_hash": "50019db1e14159d8"
+      },
+      "pp512_tg128": {
+        "pp_tps": [166.18, 166.22, 166.23],
+        "tg_tps": [9.67, 9.74, 9.74],
+        "ms_per_tok": [103.437, 102.722, 102.713],
+        "greedy_hash": "b1692d9110b73f80"
+      },
+      "pp512_code_tg128": {
+        "pp_tps": [158.60, 164.75, 164.75],
+        "tg_tps": [9.63, 9.73, 9.73],
+        "ms_per_tok": [103.866, 102.737, 102.745],
+        "greedy_hash": "3d5b9773ecd2ca9d"
+      }
+    },
+    "c2_adr032_phase2a": {
+      "weights_mode": "device-vram+ddr_moe_43",
+      "private_dirty_bytes": 44293287936,
+      "pss_anon_bytes": 54681600,
+      "pp128_tg128": {
+        "pp_tps": [68.99, 70.20, 70.74],
+        "tg_tps": [11.50, 13.42, 13.92],
+        "ms_per_tok": [86.983, 74.515, 71.844],
+        "greedy_hash": "50019db1e14159d8"
+      },
+      "pp512_tg128": {
+        "pp_tps": [169.66, 170.49, 171.10],
+        "tg_tps": [12.30, 12.78, 13.00],
+        "ms_per_tok": [81.312, 78.218, 76.921],
+        "greedy_hash": "b1692d9110b73f80"
+      },
+      "pp512_code_tg128": {
+        "pp_tps": [170.25, 171.25, 171.53],
+        "tg_tps": [11.69, 12.64, 12.98],
+        "ms_per_tok": [85.529, 79.109, 77.066],
+        "greedy_hash": "3d5b9773ecd2ca9d"
+      }
+    },
+    "c3_adr032_full": {
+      "weights_mode": "device-vram+ddr_moe_43",
+      "private_dirty_bytes": 44293218304,
+      "pss_anon_bytes": 54620160,
+      "pp128_tg128": {
+        "pp_tps": [67.98, 69.10, 69.66],
+        "tg_tps": [11.68, 13.60, 14.10],
+        "ms_per_tok": [85.608, 73.508, 70.898],
+        "decode_eff_bw_gbs": 89.35,
+        "greedy_hash": "50019db1e14159d8"
+      },
+      "pp512_tg128": {
+        "pp_tps": [166.45, 167.26, 167.84],
+        "tg_tps": [12.47, 12.95, 13.16],
+        "ms_per_tok": [80.184, 77.193, 75.960],
+        "decode_eff_bw_gbs": 83.39,
+        "greedy_hash": "b1692d9110b73f80"
+      },
+      "pp512_code_tg128": {
+        "pp_tps": [167.16, 167.98, 168.27],
+        "tg_tps": [11.87, 12.80, 13.14],
+        "ms_per_tok": [84.266, 78.126, 76.117],
+        "decode_eff_bw_gbs": 83.22,
+        "greedy_hash": "3d5b9773ecd2ca9d"
+      }
+    }
+  }
+}

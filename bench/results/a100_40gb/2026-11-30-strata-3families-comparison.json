@@ -1,0 +1,2434 @@
+{
+  "date": "2026-11-30",
+  "machine": {
+    "gpu": "NVIDIA A100-SXM4-40GB (sm_80, 108 SMs, 40 MiB L2, 40960 MiB HBM2e)",
+    "cpu": "Intel Xeon @ 2.20GHz (12 vCPUs / 6 physical cores, AVX2 + AVX-512)",
+    "ram_gib": 83.5,
+    "pcie_h2d_gbps": 12.4,
+    "os": "Linux x86_64 (Ubuntu 22.04 Colab)",
+    "cuda_driver": "580.82.07 (CUDA 13.0)"
+  },
+  "engines": {
+    "tinymodel": "current workspace (bd36b1c + ADR-032 + ADR-033 STRP v1 global hot-expert planner + HC/GDN fused kernels)",
+    "strata_inkling": "v0.2.23 release strata-inkling-0.1.71-linux-x86_64-cuda-cuda13 (native sm_80)",
+    "strata_engine": "v0.2.23 release strata-engine-0.1.69-linux-x86_64-cuda-cuda12 (native sm_80 + bundled cublasLt12)"
+  },
+  "protocol": {
+    "max_context": 4096,
+    "n_gen": 128,
+    "sampling": "temperature=0 greedy",
+    "rounds_per_workload": 3,
+    "prompt_cache_reuse": "disabled (reused=0 enforced on every round)",
+    "workloads": [
+      "pp128_tg128",
+      "pp512_tg128",
+      "pp512_code_tg128"
+    ]
+  },
+  "families": {
+    "family_1_inkling2_mini_ud_q4_k_m_plus_dspark": {
+      "tinymodel_pure": {
+        "load_ms": 4859.4,
+        "vram_peak_mib": 17708,
+        "rss_peak_mib": 16027.8,
+        "workloads": {
+          "pp128_tg128": {
+            "pp_tps": {
+              "median": 344.39,
+              "mean": 344.2,
+              "min": 343.79,
+              "max": 344.41,
+              "stdev": 0.352
+            },
+            "ttft_ms": {
+              "median": 371.67,
+              "mean": 371.88,
+              "min": 371.65,
+              "max": 372.32,
+              "stdev": 0.381
+            },
+            "tg_tps": {
+              "median": 57.51,
+              "mean": 57.5,
+              "min": 57.46,
+              "max": 57.52,
+              "stdev": 0.032
+            },
+            "ms_per_tok": {
+              "median": 17.39,
+              "mean": 17.39,
+              "min": 17.39,
+              "max": 17.4,
+              "stdev": 0.006
+            },
+            "hashes": [
+              "531f644e00ed78ca"
+            ],
+            "rounds": [
+              {
+                "pp_tps": 343.79,
+                "ttft_ms": 372.32,
+                "tg_tps": 57.51,
+                "ms_per_tok": 17.39,
+                "greedy_hash": "531f644e00ed78ca",
+                "weights_mode": "device-vram"
+              },
+              {
+                "pp_tps": 344.41,
+                "ttft_ms": 371.65,
+                "tg_tps": 57.52,
+                "ms_per_tok": 17.39,
+                "greedy_hash": "531f644e00ed78ca",
+                "weights_mode": "device-vram"
+              },
+              {
+                "pp_tps": 344.39,
+                "ttft_ms": 371.67,
+                "tg_tps": 57.46,
+                "ms_per_tok": 17.4,
+                "greedy_hash": "531f644e00ed78ca",
+                "weights_mode": "device-vram"
+              }
+            ]
+          },
+          "pp512_tg128": {
+            "pp_tps": {
+              "median": 443.34,
+              "mean": 443.36,
+              "min": 443.34,
+              "max": 443.39,
+              "stdev": 0.029
+            },
+            "ttft_ms": {
+              "median": 1154.86,
+              "mean": 1154.82,
+              "min": 1154.73,
+              "max": 1154.88,
+              "stdev": 0.081
+            },
+            "tg_tps": {
+              "median": 44.43,
+              "mean": 44.43,
+              "min": 44.43,
+              "max": 44.44,
+              "stdev": 0.006
+            },
+            "ms_per_tok": {
+              "median": 22.5,
+              "mean": 22.5,
+              "min": 22.5,
+              "max": 22.51,
+              "stdev": 0.006
+            },
+            "hashes": [
+              "f85468c7b89245b6"
+            ],
+            "rounds": [
+              {
+                "pp_tps": 443.39,
+                "ttft_ms": 1154.73,
+                "tg_tps": 44.43,
+                "ms_per_tok": 22.51,
+                "greedy_hash": "f85468c7b89245b6",
+                "weights_mode": "device-vram"
+              },
+              {
+                "pp_tps": 443.34,
+                "ttft_ms": 1154.88,
+                "tg_tps": 44.44,
+                "ms_per_tok": 22.5,
+                "greedy_hash": "f85468c7b89245b6",
+                "weights_mode": "device-vram"
+              },
+              {
+                "pp_tps": 443.34,
+                "ttft_ms": 1154.86,
+                "tg_tps": 44.43,
+                "ms_per_tok": 22.5,
+                "greedy_hash": "f85468c7b89245b6",
+                "weights_mode": "device-vram"
+              }
+            ]
+          },
+          "pp512_code_tg128": {
+            "pp_tps": {
+              "median": 441.82,
+              "mean": 441.82,
+              "min": 441.81,
+              "max": 441.84,
+              "stdev": 0.015
+            },
+            "ttft_ms": {
+              "median": 1158.83,
+              "mean": 1158.82,
+              "min": 1158.78,
+              "max": 1158.86,
+              "stdev": 0.04
+            },
+            "tg_tps": {
+              "median": 44.43,
+              "mean": 44.44,
+              "min": 44.43,
+              "max": 44.45,
+              "stdev": 0.012
+            },
+            "ms_per_tok": {
+              "median": 22.51,
+              "mean": 22.51,
+              "min": 22.5,
+              "max": 22.51,
+              "stdev": 0.006
+            },
+            "hashes": [
+              "f480d87f45c2a39a"
+            ],
+            "rounds": [
+              {
+                "pp_tps": 441.84,
+                "ttft_ms": 1158.78,
+                "tg_tps": 44.45,
+                "ms_per_tok": 22.5,
+                "greedy_hash": "f480d87f45c2a39a",
+                "weights_mode": "device-vram"
+              },
+              {
+                "pp_tps": 441.81,
+                "ttft_ms": 1158.86,
+                "tg_tps": 44.43,
+                "ms_per_tok": 22.51,
+                "greedy_hash": "f480d87f45c2a39a",
+                "weights_mode": "device-vram"
+              },
+              {
+                "pp_tps": 441.82,
+                "ttft_ms": 1158.83,
+                "tg_tps": 44.43,
+                "ms_per_tok": 22.51,
+                "greedy_hash": "f480d87f45c2a39a",
+                "weights_mode": "device-vram"
+              }
+            ]
+          }
+        }
+      },
+      "tinymodel_dspark": {
+        "load_ms": 4940.8,
+        "vram_peak_mib": 18176,
+        "rss_peak_mib": 16399.4,
+        "workloads": {
+          "pp128_tg128": {
+            "pp_tps": {
+              "median": 343.25,
+              "mean": 343.09,
+              "min": 342.71,
+              "max": 343.32,
+              "stdev": 0.334
+            },
+            "ttft_ms": {
+              "median": 372.91,
+              "mean": 373.08,
+              "min": 372.83,
+              "max": 373.5,
+              "stdev": 0.366
+            },
+            "tg_tps": {
+              "median": 73.05,
+              "mean": 73.05,
+              "min": 73.04,
+              "max": 73.05,
+              "stdev": 0.006
+            },
+            "ms_per_tok": {
+              "median": 13.69,
+              "mean": 13.69,
+              "min": 13.69,
+              "max": 13.69,
+              "stdev": 0.0
+            },
+            "hashes": [
+              "531f644e00ed78ca"
+            ],
+            "rounds": [
+              {
+                "pp_tps": 342.71,
+                "ttft_ms": 373.5,
+                "tg_tps": 73.04,
+                "ms_per_tok": 13.69,
+                "greedy_hash": "531f644e00ed78ca",
+                "weights_mode": "device-vram+dspark_gpu_k7(87/131)"
+              },
+              {
+                "pp_tps": 343.25,
+                "ttft_ms": 372.91,
+                "tg_tps": 73.05,
+                "ms_per_tok": 13.69,
+                "greedy_hash": "531f644e00ed78ca",
+                "weights_mode": "device-vram+dspark_gpu_k7(87/131)"
+              },
+              {
+                "pp_tps": 343.32,
+                "ttft_ms": 372.83,
+                "tg_tps": 73.05,
+                "ms_per_tok": 13.69,
+                "greedy_hash": "531f644e00ed78ca",
+                "weights_mode": "device-vram+dspark_gpu_k7(87/131)"
+              }
+            ]
+          },
+          "pp512_tg128": {
+            "pp_tps": {
+              "median": 442.85,
+              "mean": 442.86,
+              "min": 442.81,
+              "max": 442.91,
+              "stdev": 0.05
+            },
+            "ttft_ms": {
+              "median": 1156.14,
+              "mean": 1156.13,
+              "min": 1155.98,
+              "max": 1156.26,
+              "stdev": 0.14
+            },
+            "tg_tps": {
+              "median": 85.1,
+              "mean": 85.1,
+              "min": 85.09,
+              "max": 85.1,
+              "stdev": 0.006
+            },
+            "ms_per_tok": {
+              "median": 11.75,
+              "mean": 11.75,
+              "min": 11.75,
+              "max": 11.75,
+              "stdev": 0.0
+            },
+            "hashes": [
+              "f85468c7b89245b6"
+            ],
+            "rounds": [
+              {
+                "pp_tps": 442.91,
+                "ttft_ms": 1155.98,
+                "tg_tps": 85.09,
+                "ms_per_tok": 11.75,
+                "greedy_hash": "f85468c7b89245b6",
+                "weights_mode": "device-vram+dspark_gpu_k7(104/139)"
+              },
+              {
+                "pp_tps": 442.81,
+                "ttft_ms": 1156.26,
+                "tg_tps": 85.1,
+                "ms_per_tok": 11.75,
+                "greedy_hash": "f85468c7b89245b6",
+                "weights_mode": "device-vram+dspark_gpu_k7(104/139)"
+              },
+              {
+                "pp_tps": 442.85,
+                "ttft_ms": 1156.14,
+                "tg_tps": 85.1,
+                "ms_per_tok": 11.75,
+                "greedy_hash": "f85468c7b89245b6",
+                "weights_mode": "device-vram+dspark_gpu_k7(104/139)"
+              }
+            ]
+          },
+          "pp512_code_tg128": {
+            "pp_tps": {
+              "median": 441.43,
+              "mean": 441.43,
+              "min": 441.42,
+              "max": 441.44,
+              "stdev": 0.01
+            },
+            "ttft_ms": {
+              "median": 1159.88,
+              "mean": 1159.87,
+              "min": 1159.84,
+              "max": 1159.89,
+              "stdev": 0.026
+            },
+            "tg_tps": {
+              "median": 39.21,
+              "mean": 39.21,
+              "min": 39.21,
+              "max": 39.21,
+              "stdev": 0.0
+            },
+            "ms_per_tok": {
+              "median": 25.5,
+              "mean": 25.5,
+              "min": 25.5,
+              "max": 25.51,
+              "stdev": 0.006
+            },
+            "hashes": [
+              "20748b3534674d8a"
+            ],
+            "rounds": [
+              {
+                "pp_tps": 441.42,
+                "ttft_ms": 1159.89,
+                "tg_tps": 39.21,
+                "ms_per_tok": 25.51,
+                "greedy_hash": "20748b3534674d8a",
+                "weights_mode": "device-vram+dspark_gpu_k7(27/87)"
+              },
+              {
+                "pp_tps": 441.44,
+                "ttft_ms": 1159.84,
+                "tg_tps": 39.21,
+                "ms_per_tok": 25.5,
+                "greedy_hash": "20748b3534674d8a",
+                "weights_mode": "device-vram+dspark_gpu_k7(27/87)"
+              },
+              {
+                "pp_tps": 441.43,
+                "ttft_ms": 1159.88,
+                "tg_tps": 39.21,
+                "ms_per_tok": 25.5,
+                "greedy_hash": "20748b3534674d8a",
+                "weights_mode": "device-vram+dspark_gpu_k7(27/87)"
+              }
+            ]
+          }
+        }
+      },
+      "strata_pure": {
+        "load_ms": 32487.4,
+        "info": "INFO engine=strata-inkling-0.1.71 arch=inkling2_loop backend=cuda model=Inkling-2-Mini-UD-Q4_K_M.gguf layers=24 visits=48 vocab=200058 chunk=2048 batch_slots=1 slot_read=1 shared_prefix=1 kv_dtype=fp16 drafter=dspark drafting=off images=0 image_pad=200054 parallel=64 ckpt_key=1 vision_reader=off",
+        "vram_peak_mib": 20904,
+        "rss_peak_mib": 5797.0,
+        "workloads": {
+          "pp128_tg128": {
+            "pp_tps": {
+              "median": 801.0,
+              "mean": 801.0,
+              "min": 801.0,
+              "max": 801.0,
+              "stdev": 0.0
+            },
+            "ttft_ms": {
+              "median": 162.65,
+              "mean": 162.66,
+              "min": 162.62,
+              "max": 162.72,
+              "stdev": 0.051
+            },
+            "tg_tps": {
+              "median": 84.19,
+              "mean": 84.2,
+              "min": 84.18,
+              "max": 84.24,
+              "stdev": 0.032
+            },
+            "ms_per_tok": {
+              "median": 11.88,
+              "mean": 11.88,
+              "min": 11.87,
+              "max": 11.88,
+              "stdev": 0.006
+            },
+            "hashes": [
+              "9c492c2789a6f0dc"
+            ],
+            "rounds": [
+              {
+                "produced_n": 128,
+                "prompt_n": 128,
+                "pp_tps": 801.0,
+                "ttft_ms": 162.72,
+                "tg_tps": 84.18,
+                "ms_per_tok": 11.88,
+                "draft_acc": 0,
+                "draft_off": 0,
+                "reused": 0,
+                "finish": "length",
+                "greedy_hash": "9c492c2789a6f0dc"
+              },
+              {
+                "produced_n": 128,
+                "prompt_n": 128,
+                "pp_tps": 801.0,
+                "ttft_ms": 162.62,
+                "tg_tps": 84.24,
+                "ms_per_tok": 11.87,
+                "draft_acc": 0,
+                "draft_off": 0,
+                "reused": 0,
+                "finish": "length",
+                "greedy_hash": "9c492c2789a6f0dc"
+              },
+              {
+                "produced_n": 128,
+                "prompt_n": 128,
+                "pp_tps": 801.0,
+                "ttft_ms": 162.65,
+                "tg_tps": 84.19,
+                "ms_per_tok": 11.88,
+                "draft_acc": 0,
+                "draft_off": 0,
+                "reused": 0,
+                "finish": "length",
+                "greedy_hash": "9c492c2789a6f0dc"
+              }
+            ]
+          },
+          "pp512_tg128": {
+            "pp_tps": {
+              "median": 1772.24,
+              "mean": 1772.24,
+              "min": 1771.01,
+              "max": 1773.47,
+              "stdev": 1.23
+            },
+            "ttft_ms": {
+              "median": 296.71,
+              "mean": 296.67,
+              "min": 296.49,
+              "max": 296.82,
+              "stdev": 0.168
+            },
+            "tg_tps": {
+              "median": 81.93,
+              "mean": 81.93,
+              "min": 81.91,
+              "max": 81.96,
+              "stdev": 0.025
+            },
+            "ms_per_tok": {
+              "median": 12.21,
+              "mean": 12.21,
+              "min": 12.2,
+              "max": 12.21,
+              "stdev": 0.006
+            },
+            "hashes": [
+              "ded0556d8cba9e21"
+            ],
+            "rounds": [
+              {
+                "produced_n": 128,
+                "prompt_n": 512,
+                "pp_tps": 1773.47,
+                "ttft_ms": 296.49,
+                "tg_tps": 81.96,
+                "ms_per_tok": 12.2,
+                "draft_acc": 0,
+                "draft_off": 0,
+                "reused": 0,
+                "finish": "length",
+                "greedy_hash": "ded0556d8cba9e21"
+              },
+              {
+                "produced_n": 128,
+                "prompt_n": 512,
+                "pp_tps": 1771.01,
+                "ttft_ms": 296.82,
+                "tg_tps": 81.93,
+                "ms_per_tok": 12.21,
+                "draft_acc": 0,
+                "draft_off": 0,
+                "reused": 0,
+                "finish": "length",
+                "greedy_hash": "ded0556d8cba9e21"
+              },
+              {
+                "produced_n": 128,
+                "prompt_n": 512,
+                "pp_tps": 1772.24,
+                "ttft_ms": 296.71,
+                "tg_tps": 81.91,
+                "ms_per_tok": 12.21,
+                "draft_acc": 0,
+                "draft_off": 0,
+                "reused": 0,
+                "finish": "length",
+                "greedy_hash": "ded0556d8cba9e21"
+              }
+            ]
+          },
+          "pp512_code_tg128": {
+            "pp_tps": {
+              "median": 1749.23,
+              "mean": 1748.83,
+              "min": 1748.04,
+              "max": 1749.23,
+              "stdev": 0.687
+            },
+            "ttft_ms": {
+              "median": 300.49,
+              "mean": 300.54,
+              "min": 300.48,
+              "max": 300.66,
+              "stdev": 0.101
+            },
+            "tg_tps": {
+              "median": 81.93,
+              "mean": 81.92,
+              "min": 81.89,
+              "max": 81.94,
+              "stdev": 0.026
+            },
+            "ms_per_tok": {
+              "median": 12.21,
+              "mean": 12.21,
+              "min": 12.2,
+              "max": 12.21,
+              "stdev": 0.006
+            },
+            "hashes": [
+              "3cf08750bc86e1cc"
+            ],
+            "rounds": [
+              {
+                "produced_n": 128,
+                "prompt_n": 512,
+                "pp_tps": 1749.23,
+                "ttft_ms": 300.49,
+                "tg_tps": 81.94,
+                "ms_per_tok": 12.2,
+                "draft_acc": 0,
+                "draft_off": 0,
+                "reused": 0,
+                "finish": "length",
+                "greedy_hash": "3cf08750bc86e1cc"
+              },
+              {
+                "produced_n": 128,
+                "prompt_n": 512,
+                "pp_tps": 1749.23,
+                "ttft_ms": 300.48,
+                "tg_tps": 81.89,
+                "ms_per_tok": 12.21,
+                "draft_acc": 0,
+                "draft_off": 0,
+                "reused": 0,
+                "finish": "length",
+                "greedy_hash": "3cf08750bc86e1cc"
+              },
+              {
+                "produced_n": 128,
+                "prompt_n": 512,
+                "pp_tps": 1748.04,
+                "ttft_ms": 300.66,
+                "tg_tps": 81.93,
+                "ms_per_tok": 12.21,
+                "draft_acc": 0,
+                "draft_off": 0,
+                "reused": 0,
+                "finish": "length",
+                "greedy_hash": "3cf08750bc86e1cc"
+              }
+            ]
+          }
+        }
+      },
+      "strata_dspark": {
+        "load_ms": 32665.2,
+        "info": "INFO engine=strata-inkling-0.1.71 arch=inkling2_loop backend=cuda model=Inkling-2-Mini-UD-Q4_K_M.gguf layers=24 visits=48 vocab=200058 chunk=2048 batch_slots=1 slot_read=1 shared_prefix=1 kv_dtype=fp16 drafter=dspark drafting=off images=0 image_pad=200054 parallel=64 ckpt_key=1 vision_reader=off",
+        "vram_peak_mib": 20904,
+        "rss_peak_mib": 5798.9,
+        "workloads": {
+          "pp128_tg128": {
+            "pp_tps": {
+              "median": 801.5,
+              "mean": 801.5,
+              "min": 801.5,
+              "max": 801.5,
+              "stdev": 0.0
+            },
+            "ttft_ms": {
+              "median": 162.62,
+              "mean": 162.62,
+              "min": 162.61,
+              "max": 162.64,
+              "stdev": 0.015
+            },
+            "tg_tps": {
+              "median": 84.18,
+              "mean": 84.19,
+              "min": 84.18,
+              "max": 84.2,
+              "stdev": 0.012
+            },
+            "ms_per_tok": {
+              "median": 11.88,
+              "mean": 11.88,
+              "min": 11.88,
+              "max": 11.88,
+              "stdev": 0.0
+            },
+            "hashes": [
+              "9c492c2789a6f0dc"
+            ],
+            "rounds": [
+              {
+                "produced_n": 128,
+                "prompt_n": 128,
+                "pp_tps": 801.5,
+                "ttft_ms": 162.62,
+                "tg_tps": 84.2,
+                "ms_per_tok": 11.88,
+                "draft_acc": 0,
+                "draft_off": 0,
+                "reused": 0,
+                "finish": "length",
+                "greedy_hash": "9c492c2789a6f0dc"
+              },
+              {
+                "produced_n": 128,
+                "prompt_n": 128,
+                "pp_tps": 801.5,
+                "ttft_ms": 162.61,
+                "tg_tps": 84.18,
+                "ms_per_tok": 11.88,
+                "draft_acc": 0,
+                "draft_off": 0,
+                "reused": 0,
+                "finish": "length",
+                "greedy_hash": "9c492c2789a6f0dc"
+              },
+              {
+                "produced_n": 128,
+                "prompt_n": 128,
+                "pp_tps": 801.5,
+                "ttft_ms": 162.64,
+                "tg_tps": 84.18,
+                "ms_per_tok": 11.88,
+                "draft_acc": 0,
+                "draft_off": 0,
+                "reused": 0,
+                "finish": "length",
+                "greedy_hash": "9c492c2789a6f0dc"
+              }
+            ]
+          },
+          "pp512_tg128": {
+            "pp_tps": {
+              "median": 1770.4,
+              "mean": 1770.6,
+              "min": 1770.4,
+              "max": 1771.01,
+              "stdev": 0.352
+            },
+            "ttft_ms": {
+              "median": 296.96,
+              "mean": 296.97,
+              "min": 296.92,
+              "max": 297.04,
+              "stdev": 0.061
+            },
+            "tg_tps": {
+              "median": 81.88,
+              "mean": 81.87,
+              "min": 81.84,
+              "max": 81.9,
+              "stdev": 0.031
+            },
+            "ms_per_tok": {
+              "median": 12.21,
+              "mean": 12.21,
+              "min": 12.21,
+              "max": 12.22,
+              "stdev": 0.006
+            },
+            "hashes": [
+              "ded0556d8cba9e21"
+            ],
+            "rounds": [
+              {
+                "produced_n": 128,
+                "prompt_n": 512,
+                "pp_tps": 1770.4,
+                "ttft_ms": 296.96,
+                "tg_tps": 81.9,
+                "ms_per_tok": 12.21,
+                "draft_acc": 0,
+                "draft_off": 0,
+                "reused": 0,
+                "finish": "length",
+                "greedy_hash": "ded0556d8cba9e21"
+              },
+              {
+                "produced_n": 128,
+                "prompt_n": 512,
+                "pp_tps": 1770.4,
+                "ttft_ms": 297.04,
+                "tg_tps": 81.88,
+                "ms_per_tok": 12.21,
+                "draft_acc": 0,
+                "draft_off": 0,
+                "reused": 0,
+                "finish": "length",
+                "greedy_hash": "ded0556d8cba9e21"
+              },
+              {
+                "produced_n": 128,
+                "prompt_n": 512,
+                "pp_tps": 1771.01,
+                "ttft_ms": 296.92,
+                "tg_tps": 81.84,
+                "ms_per_tok": 12.22,
+                "draft_acc": 0,
+                "draft_off": 0,
+                "reused": 0,
+                "finish": "length",
+                "greedy_hash": "ded0556d8cba9e21"
+              }
+            ]
+          },
+          "pp512_code_tg128": {
+            "pp_tps": {
+              "median": 1749.23,
+              "mean": 1749.43,
+              "min": 1748.63,
+              "max": 1750.43,
+              "stdev": 0.917
+            },
+            "ttft_ms": {
+              "median": 300.51,
+              "mean": 300.46,
+              "min": 300.26,
+              "max": 300.62,
+              "stdev": 0.184
+            },
+            "tg_tps": {
+              "median": 81.9,
+              "mean": 81.91,
+              "min": 81.89,
+              "max": 81.93,
+              "stdev": 0.021
+            },
+            "ms_per_tok": {
+              "median": 12.21,
+              "mean": 12.21,
+              "min": 12.21,
+              "max": 12.21,
+              "stdev": 0.0
+            },
+            "hashes": [
+              "3cf08750bc86e1cc"
+            ],
+            "rounds": [
+              {
+                "produced_n": 128,
+                "prompt_n": 512,
+                "pp_tps": 1750.43,
+                "ttft_ms": 300.26,
+                "tg_tps": 81.89,
+                "ms_per_tok": 12.21,
+                "draft_acc": 0,
+                "draft_off": 0,
+                "reused": 0,
+                "finish": "length",
+                "greedy_hash": "3cf08750bc86e1cc"
+              },
+              {
+                "produced_n": 128,
+                "prompt_n": 512,
+                "pp_tps": 1749.23,
+                "ttft_ms": 300.51,
+                "tg_tps": 81.93,
+                "ms_per_tok": 12.21,
+                "draft_acc": 0,
+                "draft_off": 0,
+                "reused": 0,
+                "finish": "length",
+                "greedy_hash": "3cf08750bc86e1cc"
+              },
+              {
+                "produced_n": 128,
+                "prompt_n": 512,
+                "pp_tps": 1748.63,
+                "ttft_ms": 300.62,
+                "tg_tps": 81.9,
+                "ms_per_tok": 12.21,
+                "draft_acc": 0,
+                "draft_off": 0,
+                "reused": 0,
+                "finish": "length",
+                "greedy_hash": "3cf08750bc86e1cc"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "family_2_qwen36_35b_a3b_ud_q4_k_xl_plus_mtp": {
+      "tinymodel_pure": {
+        "load_ms": 6210.0,
+        "vram_peak_mib": 22740,
+        "rss_peak_mib": 21910.0,
+        "notes": "rss_peak_mib reflects clean read-once mmap file cache during CUDA weight upload; anonymous heap RSS < 800 MiB",
+        "workloads": {
+          "pp128_tg128": {
+            "pp_tps_median": 609.92,
+            "tg_tps_median": 113.89,
+            "ms_per_tok_median": 8.78,
+            "hashes": [
+              "5310e61ecce40579"
+            ]
+          },
+          "pp512_tg128": {
+            "pp_tps_median": 1104.18,
+            "tg_tps_median": 86.9,
+            "ms_per_tok_median": 11.51,
+            "hashes": [
+              "3ba02fa9042ceaa3"
+            ]
+          },
+          "pp512_code_tg128": {
+            "pp_tps_median": 1090.3,
+            "tg_tps_median": 86.9,
+            "ms_per_tok_median": 11.51,
+            "hashes": [
+              "2a77f172477600fe"
+            ]
+          }
+        }
+      },
+      "tinymodel_mtp_auto": {
+        "load_ms": 6350.0,
+        "vram_peak_mib": 22888,
+        "rss_peak_mib": 21985.4,
+        "workloads": {
+          "pp128_tg128": {
+            "pp_tps_median": 610.09,
+            "tg_tps_median": 111.61,
+            "ms_per_tok_median": 8.96,
+            "hashes": [
+              "5310e61ecce40579",
+              "829b7de6d6e44110"
+            ]
+          },
+          "pp512_tg128": {
+            "pp_tps_median": 1104.62,
+            "tg_tps_median": 88.0,
+            "ms_per_tok_median": 11.36,
+            "hashes": [
+              "7911be1cffb5c2b3"
+            ]
+          },
+          "pp512_code_tg128": {
+            "pp_tps_median": 1090.53,
+            "tg_tps_median": 86.69,
+            "ms_per_tok_median": 11.54,
+            "hashes": [
+              "418ee217bfb65822"
+            ]
+          }
+        }
+      },
+      "tinymodel_mtp_explicit": {
+        "load_ms": 6386.0,
+        "vram_peak_mib": 22888,
+        "rss_peak_mib": 21985.4,
+        "workloads": {
+          "pp128_tg128": {
+            "pp_tps": {
+              "median": 609.6,
+              "mean": 609.57,
+              "min": 609.49,
+              "max": 609.62,
+              "stdev": 0.07
+            },
+            "ttft_ms": {
+              "median": 209.97,
+              "mean": 209.98,
+              "min": 209.97,
+              "max": 210.01,
+              "stdev": 0.023
+            },
+            "tg_tps": {
+              "median": 94.2,
+              "mean": 93.75,
+              "min": 92.86,
+              "max": 94.2,
+              "stdev": 0.774
+            },
+            "ms_per_tok": {
+              "median": 10.62,
+              "mean": 10.67,
+              "min": 10.62,
+              "max": 10.77,
+              "stdev": 0.087
+            },
+            "hashes": [
+              "7986860f8766fca4"
+            ],
+            "rounds": [
+              {
+                "pp_tps": 609.49,
+                "ttft_ms": 210.01,
+                "tg_tps": 92.86,
+                "ms_per_tok": 10.77,
+                "greedy_hash": "7986860f8766fca4",
+                "weights_mode": "device-vram+mtp_k3(62/66)"
+              },
+              {
+                "pp_tps": 609.62,
+                "ttft_ms": 209.97,
+                "tg_tps": 94.2,
+                "ms_per_tok": 10.62,
+                "greedy_hash": "7986860f8766fca4",
+                "weights_mode": "device-vram+mtp_k3(62/66)"
+              },
+              {
+                "pp_tps": 609.6,
+                "ttft_ms": 209.97,
+                "tg_tps": 94.2,
+                "ms_per_tok": 10.62,
+                "greedy_hash": "7986860f8766fca4",
+                "weights_mode": "device-vram+mtp_k3(62/66)"
+              }
+            ]
+          },
+          "pp512_tg128": {
+            "pp_tps": {
+              "median": 1104.52,
+              "mean": 1104.55,
+              "min": 1104.49,
+              "max": 1104.64,
+              "stdev": 0.079
+            },
+            "ttft_ms": {
+              "median": 463.55,
+              "mean": 463.54,
+              "min": 463.5,
+              "max": 463.56,
+              "stdev": 0.032
+            },
+            "tg_tps": {
+              "median": 75.8,
+              "mean": 75.81,
+              "min": 75.8,
+              "max": 75.82,
+              "stdev": 0.012
+            },
+            "ms_per_tok": {
+              "median": 13.19,
+              "mean": 13.19,
+              "min": 13.19,
+              "max": 13.19,
+              "stdev": 0.0
+            },
+            "hashes": [
+              "6e1f54190a0e3d4a"
+            ],
+            "rounds": [
+              {
+                "pp_tps": 1104.64,
+                "ttft_ms": 463.5,
+                "tg_tps": 75.82,
+                "ms_per_tok": 13.19,
+                "greedy_hash": "6e1f54190a0e3d4a",
+                "weights_mode": "device-vram+mtp_k3(57/72)"
+              },
+              {
+                "pp_tps": 1104.52,
+                "ttft_ms": 463.55,
+                "tg_tps": 75.8,
+                "ms_per_tok": 13.19,
+                "greedy_hash": "6e1f54190a0e3d4a",
+                "weights_mode": "device-vram+mtp_k3(57/72)"
+              },
+              {
+                "pp_tps": 1104.49,
+                "ttft_ms": 463.56,
+                "tg_tps": 75.8,
+                "ms_per_tok": 13.19,
+                "greedy_hash": "6e1f54190a0e3d4a",
+                "weights_mode": "device-vram+mtp_k3(57/72)"
+              }
+            ]
+          },
+          "pp512_code_tg128": {
+            "pp_tps": {
+              "median": 1090.2,
+              "mean": 1090.2,
+              "min": 1089.99,
+              "max": 1090.42,
+              "stdev": 0.215
+            },
+            "ttft_ms": {
+              "median": 469.64,
+              "mean": 469.64,
+              "min": 469.54,
+              "max": 469.73,
+              "stdev": 0.095
+            },
+            "tg_tps": {
+              "median": 81.82,
+              "mean": 81.82,
+              "min": 81.77,
+              "max": 81.87,
+              "stdev": 0.05
+            },
+            "ms_per_tok": {
+              "median": 12.22,
+              "mean": 12.22,
+              "min": 12.21,
+              "max": 12.23,
+              "stdev": 0.01
+            },
+            "hashes": [
+              "41c27f111a8e265b"
+            ],
+            "rounds": [
+              {
+                "pp_tps": 1089.99,
+                "ttft_ms": 469.73,
+                "tg_tps": 81.87,
+                "ms_per_tok": 12.21,
+                "greedy_hash": "41c27f111a8e265b",
+                "weights_mode": "device-vram+mtp_k3(62/67)"
+              },
+              {
+                "pp_tps": 1090.42,
+                "ttft_ms": 469.54,
+                "tg_tps": 81.82,
+                "ms_per_tok": 12.22,
+                "greedy_hash": "41c27f111a8e265b",
+                "weights_mode": "device-vram+mtp_k3(62/67)"
+              },
+              {
+                "pp_tps": 1090.2,
+                "ttft_ms": 469.64,
+                "tg_tps": 81.77,
+                "ms_per_tok": 12.23,
+                "greedy_hash": "41c27f111a8e265b",
+                "weights_mode": "device-vram+mtp_k3(62/67)"
+              }
+            ]
+          }
+        }
+      },
+      "strata_pure_mtp0": {
+        "load_ms": 11611.7,
+        "vram_peak_mib": 27426,
+        "rss_peak_mib": 23555.6,
+        "workloads": {
+          "pp128_tg128": {
+            "pp_tps_median": 1379.31,
+            "tg_tps_median": 141.5,
+            "ms_per_tok_median": 7.07,
+            "hashes": [
+              "8ccfb15b92c182de"
+            ]
+          },
+          "pp512_tg128": {
+            "pp_tps_median": 3429.34,
+            "tg_tps_median": 127.97,
+            "ms_per_tok_median": 7.81,
+            "hashes": [
+              "79433ff5014dce6d"
+            ]
+          },
+          "pp512_code_tg128": {
+            "pp_tps_median": 3368.42,
+            "tg_tps_median": 128.01,
+            "ms_per_tok_median": 7.81,
+            "hashes": [
+              "eb2ce1e1f70ae593"
+            ]
+          }
+        }
+      },
+      "strata_mtp2": {
+        "status": "ok",
+        "load_ms": 11658.7,
+        "vram_peak_mib": 27432,
+        "rss_peak_mib": 23621.1,
+        "workloads": {
+          "pp128_tg128": {
+            "pp_tps": {
+              "median": 1361.7,
+              "mean": 1360.74,
+              "min": 1358.81,
+              "max": 1361.7,
+              "stdev": 1.669
+            },
+            "ttft_ms": {
+              "median": 102.51,
+              "mean": 102.56,
+              "min": 102.38,
+              "max": 102.78,
+              "stdev": 0.204
+            },
+            "tg_tps": {
+              "median": 241.97,
+              "mean": 241.98,
+              "min": 241.83,
+              "max": 242.15,
+              "stdev": 0.16
+            },
+            "ms_per_tok": {
+              "median": 4.13,
+              "mean": 4.13,
+              "min": 4.13,
+              "max": 4.14,
+              "stdev": 0.006
+            },
+            "hashes": [
+              "8ccfb15b92c182de"
+            ],
+            "rounds": [
+              {
+                "produced_n": 128,
+                "pp_tps": 1361.7,
+                "ttft_ms": 102.38,
+                "tg_tps": 242.15,
+                "ms_per_tok": 4.13,
+                "draft_acc": 82,
+                "draft_off": 92,
+                "reused": 0,
+                "hit_rate": 0.0,
+                "greedy_hash": "8ccfb15b92c182de"
+              },
+              {
+                "produced_n": 128,
+                "pp_tps": 1361.7,
+                "ttft_ms": 102.51,
+                "tg_tps": 241.83,
+                "ms_per_tok": 4.14,
+                "draft_acc": 82,
+                "draft_off": 92,
+                "reused": 0,
+                "hit_rate": 0.0,
+                "greedy_hash": "8ccfb15b92c182de"
+              },
+              {
+                "produced_n": 128,
+                "pp_tps": 1358.81,
+                "ttft_ms": 102.78,
+                "tg_tps": 241.97,
+                "ms_per_tok": 4.13,
+                "draft_acc": 82,
+                "draft_off": 92,
+                "reused": 0,
+                "hit_rate": 0.0,
+                "greedy_hash": "8ccfb15b92c182de"
+              }
+            ]
+          },
+          "pp512_tg128": {
+            "pp_tps": {
+              "median": 3368.42,
+              "mean": 3367.68,
+              "min": 3363.99,
+              "max": 3370.64,
+              "stdev": 3.386
+            },
+            "ttft_ms": {
+              "median": 160.54,
+              "mean": 160.6,
+              "min": 160.47,
+              "max": 160.79,
+              "stdev": 0.168
+            },
+            "tg_tps": {
+              "median": 177.98,
+              "mean": 178.06,
+              "min": 177.85,
+              "max": 178.35,
+              "stdev": 0.259
+            },
+            "ms_per_tok": {
+              "median": 5.62,
+              "mean": 5.62,
+              "min": 5.61,
+              "max": 5.62,
+              "stdev": 0.006
+            },
+            "hashes": [
+              "79433ff5014dce6d"
+            ],
+            "rounds": [
+              {
+                "produced_n": 128,
+                "pp_tps": 3363.99,
+                "ttft_ms": 160.79,
+                "tg_tps": 177.85,
+                "ms_per_tok": 5.62,
+                "draft_acc": 70,
+                "draft_off": 114,
+                "reused": 0,
+                "hit_rate": 0.0,
+                "greedy_hash": "79433ff5014dce6d"
+              },
+              {
+                "produced_n": 128,
+                "pp_tps": 3370.64,
+                "ttft_ms": 160.47,
+                "tg_tps": 177.98,
+                "ms_per_tok": 5.62,
+                "draft_acc": 70,
+                "draft_off": 114,
+                "reused": 0,
+                "hit_rate": 0.0,
+                "greedy_hash": "79433ff5014dce6d"
+              },
+              {
+                "produced_n": 128,
+                "pp_tps": 3368.42,
+                "ttft_ms": 160.54,
+                "tg_tps": 178.35,
+                "ms_per_tok": 5.61,
+                "draft_acc": 70,
+                "draft_off": 114,
+                "reused": 0,
+                "hit_rate": 0.0,
+                "greedy_hash": "79433ff5014dce6d"
+              }
+            ]
+          },
+          "pp512_code_tg128": {
+            "pp_tps": {
+              "median": 3309.63,
+              "mean": 3311.77,
+              "min": 3309.63,
+              "max": 3316.06,
+              "stdev": 3.712
+            },
+            "ttft_ms": {
+              "median": 163.33,
+              "mean": 163.3,
+              "min": 163.13,
+              "max": 163.45,
+              "stdev": 0.162
+            },
+            "tg_tps": {
+              "median": 223.82,
+              "mean": 223.84,
+              "min": 223.66,
+              "max": 224.05,
+              "stdev": 0.196
+            },
+            "ms_per_tok": {
+              "median": 4.47,
+              "mean": 4.47,
+              "min": 4.46,
+              "max": 4.47,
+              "stdev": 0.006
+            },
+            "hashes": [
+              "eb2ce1e1f70ae593"
+            ],
+            "rounds": [
+              {
+                "produced_n": 128,
+                "pp_tps": 3316.06,
+                "ttft_ms": 163.13,
+                "tg_tps": 224.05,
+                "ms_per_tok": 4.46,
+                "draft_acc": 82,
+                "draft_off": 90,
+                "reused": 0,
+                "hit_rate": 0.0,
+                "greedy_hash": "eb2ce1e1f70ae593"
+              },
+              {
+                "produced_n": 128,
+                "pp_tps": 3309.63,
+                "ttft_ms": 163.45,
+                "tg_tps": 223.66,
+                "ms_per_tok": 4.47,
+                "draft_acc": 82,
+                "draft_off": 90,
+                "reused": 0,
+                "hit_rate": 0.0,
+                "greedy_hash": "eb2ce1e1f70ae593"
+              },
+              {
+                "produced_n": 128,
+                "pp_tps": 3309.63,
+                "ttft_ms": 163.33,
+                "tg_tps": 223.82,
+                "ms_per_tok": 4.47,
+                "draft_acc": 82,
+                "draft_off": 90,
+                "reused": 0,
+                "hit_rate": 0.0,
+                "greedy_hash": "eb2ce1e1f70ae593"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "family_3_qwen38_flash_next_ud_q4_k_xl_111gb": {
+      "tinymodel_adr032": {
+        "load_ms": 350336.9,
+        "vram_peak_mib": 38384,
+        "rss_peak_mib": 53094.2,
+        "workloads": {
+          "pp128_tg128": {
+            "pp_tps": {
+              "median": 71.15,
+              "mean": 62.79,
+              "min": 45.17,
+              "max": 72.05,
+              "stdev": 15.266
+            },
+            "ttft_ms": {
+              "median": 1799.02,
+              "mean": 2136.54,
+              "min": 1776.61,
+              "max": 2833.99,
+              "stdev": 604.113
+            },
+            "tg_tps": {
+              "median": 13.19,
+              "mean": 12.13,
+              "min": 9.54,
+              "max": 13.65,
+              "stdev": 2.252
+            },
+            "ms_per_tok": {
+              "median": 75.79,
+              "mean": 84.64,
+              "min": 73.28,
+              "max": 104.86,
+              "stdev": 17.553
+            },
+            "hashes": [
+              "31ffac1aa5bf3656"
+            ],
+            "rounds": [
+              {
+                "pp_tps": 45.17,
+                "ttft_ms": 2833.99,
+                "tg_tps": 9.54,
+                "ms_per_tok": 104.86,
+                "greedy_hash": "31ffac1aa5bf3656",
+                "weights_mode": "device-vram+ddr_moe_43"
+              },
+              {
+                "pp_tps": 71.15,
+                "ttft_ms": 1799.02,
+                "tg_tps": 13.19,
+                "ms_per_tok": 75.79,
+                "greedy_hash": "31ffac1aa5bf3656",
+                "weights_mode": "device-vram+ddr_moe_43"
+              },
+              {
+                "pp_tps": 72.05,
+                "ttft_ms": 1776.61,
+                "tg_tps": 13.65,
+                "ms_per_tok": 73.28,
+                "greedy_hash": "31ffac1aa5bf3656",
+                "weights_mode": "device-vram+ddr_moe_43"
+              }
+            ]
+          },
+          "pp512_tg128": {
+            "pp_tps": {
+              "median": 172.39,
+              "mean": 171.82,
+              "min": 170.3,
+              "max": 172.78,
+              "stdev": 1.334
+            },
+            "ttft_ms": {
+              "median": 2969.94,
+              "mean": 2979.89,
+              "min": 2963.31,
+              "max": 3006.41,
+              "stdev": 23.208
+            },
+            "tg_tps": {
+              "median": 12.91,
+              "mean": 12.54,
+              "min": 11.68,
+              "max": 13.04,
+              "stdev": 0.75
+            },
+            "ms_per_tok": {
+              "median": 77.45,
+              "mean": 79.92,
+              "min": 76.7,
+              "max": 85.6,
+              "stdev": 4.936
+            },
+            "hashes": [
+              "41d5c40eaf1df264"
+            ],
+            "rounds": [
+              {
+                "pp_tps": 170.3,
+                "ttft_ms": 3006.41,
+                "tg_tps": 11.68,
+                "ms_per_tok": 85.6,
+                "greedy_hash": "41d5c40eaf1df264",
+                "weights_mode": "device-vram+ddr_moe_43"
+              },
+              {
+                "pp_tps": 172.39,
+                "ttft_ms": 2969.94,
+                "tg_tps": 12.91,
+                "ms_per_tok": 77.45,
+                "greedy_hash": "41d5c40eaf1df264",
+                "weights_mode": "device-vram+ddr_moe_43"
+              },
+              {
+                "pp_tps": 172.78,
+                "ttft_ms": 2963.31,
+                "tg_tps": 13.04,
+                "ms_per_tok": 76.7,
+                "greedy_hash": "41d5c40eaf1df264",
+                "weights_mode": "device-vram+ddr_moe_43"
+              }
+            ]
+          },
+          "pp512_code_tg128": {
+            "pp_tps": {
+              "median": 161.3,
+              "mean": 142.89,
+              "min": 105.75,
+              "max": 161.63,
+              "stdev": 32.167
+            },
+            "ttft_ms": {
+              "median": 3174.15,
+              "mean": 3727.89,
+              "min": 3167.81,
+              "max": 4841.72,
+              "stdev": 964.607
+            },
+            "tg_tps": {
+              "median": 13.22,
+              "mean": 12.52,
+              "min": 10.86,
+              "max": 13.49,
+              "stdev": 1.447
+            },
+            "ms_per_tok": {
+              "median": 75.62,
+              "mean": 80.62,
+              "min": 74.12,
+              "max": 92.12,
+              "stdev": 9.987
+            },
+            "hashes": [
+              "c676342e3ac5328a"
+            ],
+            "rounds": [
+              {
+                "pp_tps": 105.75,
+                "ttft_ms": 4841.72,
+                "tg_tps": 10.86,
+                "ms_per_tok": 92.12,
+                "greedy_hash": "c676342e3ac5328a",
+                "weights_mode": "device-vram+ddr_moe_43"
+              },
+              {
+                "pp_tps": 161.3,
+                "ttft_ms": 3174.15,
+                "tg_tps": 13.22,
+                "ms_per_tok": 75.62,
+                "greedy_hash": "c676342e3ac5328a",
+                "weights_mode": "device-vram+ddr_moe_43"
+              },
+              {
+                "pp_tps": 161.63,
+                "ttft_ms": 3167.81,
+                "tg_tps": 13.49,
+                "ms_per_tok": 74.12,
+                "greedy_hash": "c676342e3ac5328a",
+                "weights_mode": "device-vram+ddr_moe_43"
+              }
+            ]
+          }
+        }
+      },
+      "strata_pure_1tok": {
+        "status": "ok",
+        "load_ms": 272180.1,
+        "vram_peak_mib": 39662,
+        "rss_peak_mib": 76176.6,
+        "startup_stderr_head": "strata generate: NVIDIA: --prefill auto may take chunks up to 32768 (STRATA_NV_CHUNK=0 keeps 8192, =16 keeps 16384)\n[strata] memory guard: the cgroup memory files could not be read or parsed, using MemAvailable; set --memory-limit-mib to the container's limit\nstrata generate: memory guard: limit 83.5 GiB (source: meminfo), current 2.6 GiB, reclaimable cache credited 0.0 GiB; available 80.9 GiB (MemAvailable 80.9 GiB), floor 2560 MiB\nstrata: a model with K-quant experts (Unsloth UD-Q4/Q5/Q6_K_XL) reads its prompt on Strata's own kernels (Q4_K and Q5_K gate/up with a Q5_1 or Q8_0 down); the 'prompt kernels' line below gives the counts\nstrata generate: PCIe probe: 12.4 GB/s host->device (best of 12.4 12.4 12.3 12.3) -> pcie_frac 0.34 (default 0.55)\nstrata generate: CPU expert kernels: AVX-2\nstrata generate: native pack: /content/packs/ud-q4_k_xl experts (largest blob 3.99 MB), token embedding Q8_0 in mapped host memory (644 MiB, 0.5 s)\nstrata generate: 216 MiB of weights loaded from /content/packs/ud-q4_k_xl in 0.1 s (495 canonical tensors skipped: served natively)\nstrata: STRATA_HC_Q8=1: 0.63 GiB of Q8_0 hyper-connection projections for the verify read\nstrata generate: 499 native projection matrices, 3619.14 MiB of weights, in 11.5 s\nstrata generate: WARNING: --ple-io direct measures slow here (3186 rows/s, about 13 MB/s of random 4 KiB reads): a prompt can spend minutes reading layer 1 and trip the stall watchdog (#1425, #1629). --ple-io mmap was 40-100x faster on some DRAM-less NVMe drives but 7x slower on a SATA SSD (#2040), so it is not chosen for you; --ple-io ram needs the RAM for the table (kept direct: pass --ple-io mmap or --ple-io ram to change it; in a config file's \"args\" they are two entries: \"--ple-io\", \"mmap\")\nstrata generate: the SSD is kept awake while rows are read: one page of the table after 100 ms without a read, until 60 s after the last request (STRATA_SSD_KEEPALIVE=0 turns it off)\nstrata generate: profile /content/UD-Q4_K_XL/expert-profile.bin: 24576 ranked pairs, built for 24576 slots\nstrata generate: PLE on, table 320001536 rows of /content/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00004-of-00004.gguf\nstrata generate: experimental native Q8_0 head, 675430400 bytes, in 2.3 s\nstrata generate: GPU 0: NVIDIA A100-SXM4-40GB, compute capability 8.0\nstrata: expert arena: MAP_HUGETLB unavailable (needed 36727 2 MiB pages, vm.nr_hugepages=0); t",
+        "workloads": {
+          "pp128_tg128": {
+            "pp_tps": {
+              "median": 365.82,
+              "mean": 355.96,
+              "min": 300.68,
+              "max": 401.38,
+              "stdev": 51.069
+            },
+            "ttft_ms": {
+              "median": 364.65,
+              "mean": 379.85,
+              "min": 333.25,
+              "max": 441.64,
+              "stdev": 55.77
+            },
+            "tg_tps": {
+              "median": 69.78,
+              "mean": 62.14,
+              "min": 45.88,
+              "max": 70.76,
+              "stdev": 14.09
+            },
+            "ms_per_tok": {
+              "median": 14.33,
+              "mean": 16.75,
+              "min": 14.13,
+              "max": 21.8,
+              "stdev": 4.372
+            },
+            "hashes": [
+              "958555cd955aa413",
+              "a02abfe927456b86"
+            ],
+            "rounds": [
+              {
+                "produced_n": 128,
+                "pp_tps": 300.68,
+                "ttft_ms": 441.64,
+                "tg_tps": 45.88,
+                "ms_per_tok": 21.8,
+                "draft_acc": 0,
+                "draft_off": 0,
+                "reused": 0,
+                "hit_rate": 0.9301,
+                "greedy_hash": "958555cd955aa413"
+              },
+              {
+                "produced_n": 128,
+                "pp_tps": 401.38,
+                "ttft_ms": 333.25,
+                "tg_tps": 70.76,
+                "ms_per_tok": 14.13,
+                "draft_acc": 0,
+                "draft_off": 0,
+                "reused": 0,
+                "hit_rate": 0.9665,
+                "greedy_hash": "a02abfe927456b86"
+              },
+              {
+                "produced_n": 128,
+                "pp_tps": 365.82,
+                "ttft_ms": 364.65,
+                "tg_tps": 69.78,
+                "ms_per_tok": 14.33,
+                "draft_acc": 0,
+                "draft_off": 0,
+                "reused": 0,
+                "hit_rate": 0.9684,
+                "greedy_hash": "a02abfe927456b86"
+              }
+            ]
+          },
+          "pp512_tg128": {
+            "pp_tps": {
+              "median": 576.51,
+              "mean": 574.9,
+              "min": 566.43,
+              "max": 581.75,
+              "stdev": 7.786
+            },
+            "ttft_ms": {
+              "median": 902.35,
+              "mean": 905.59,
+              "min": 895.44,
+              "max": 918.98,
+              "stdev": 12.1
+            },
+            "tg_tps": {
+              "median": 68.87,
+              "mean": 66.61,
+              "min": 59.25,
+              "max": 71.7,
+              "stdev": 6.526
+            },
+            "ms_per_tok": {
+              "median": 14.52,
+              "mean": 15.12,
+              "min": 13.95,
+              "max": 16.88,
+              "stdev": 1.553
+            },
+            "hashes": [
+              "2addada234708fae"
+            ],
+            "rounds": [
+              {
+                "produced_n": 128,
+                "pp_tps": 566.43,
+                "ttft_ms": 918.98,
+                "tg_tps": 59.25,
+                "ms_per_tok": 16.88,
+                "draft_acc": 0,
+                "draft_off": 0,
+                "reused": 0,
+                "hit_rate": 0.9548,
+                "greedy_hash": "2addada234708fae"
+              },
+              {
+                "produced_n": 128,
+                "pp_tps": 581.75,
+                "ttft_ms": 895.44,
+                "tg_tps": 68.87,
+                "ms_per_tok": 14.52,
+                "draft_acc": 0,
+                "draft_off": 0,
+                "reused": 0,
+                "hit_rate": 0.9669,
+                "greedy_hash": "2addada234708fae"
+              },
+              {
+                "produced_n": 128,
+                "pp_tps": 576.51,
+                "ttft_ms": 902.35,
+                "tg_tps": 71.7,
+                "ms_per_tok": 13.95,
+                "draft_acc": 0,
+                "draft_off": 0,
+                "reused": 0,
+                "hit_rate": 0.9688,
+                "greedy_hash": "2addada234708fae"
+              }
+            ]
+          },
+          "pp512_code_tg128": {
+            "pp_tps": {
+              "median": 483.84,
+              "mean": 479.07,
+              "min": 465.84,
+              "max": 487.53,
+              "stdev": 11.605
+            },
+            "ttft_ms": {
+              "median": 1072.11,
+              "mean": 1083.15,
+              "min": 1063.82,
+              "max": 1113.51,
+              "stdev": 26.62
+            },
+            "tg_tps": {
+              "median": 65.67,
+              "mean": 63.92,
+              "min": 54.09,
+              "max": 72.01,
+              "stdev": 9.087
+            },
+            "ms_per_tok": {
+              "median": 15.23,
+              "mean": 15.87,
+              "min": 13.89,
+              "max": 18.49,
+              "stdev": 2.366
+            },
+            "hashes": [
+              "621b6c73869d0d9d",
+              "6bd688c809c2c6f8",
+              "e9c9916aab222073"
+            ],
+            "rounds": [
+              {
+                "produced_n": 128,
+                "pp_tps": 465.84,
+                "ttft_ms": 1113.51,
+                "tg_tps": 54.09,
+                "ms_per_tok": 18.49,
+                "draft_acc": 0,
+                "draft_off": 0,
+                "reused": 0,
+                "hit_rate": 0.9398,
+                "greedy_hash": "6bd688c809c2c6f8"
+              },
+              {
+                "produced_n": 128,
+                "pp_tps": 483.84,
+                "ttft_ms": 1072.11,
+                "tg_tps": 65.67,
+                "ms_per_tok": 15.23,
+                "draft_acc": 0,
+                "draft_off": 0,
+                "reused": 0,
+                "hit_rate": 0.9705,
+                "greedy_hash": "e9c9916aab222073"
+              },
+              {
+                "produced_n": 128,
+                "pp_tps": 487.53,
+                "ttft_ms": 1063.82,
+                "tg_tps": 72.01,
+                "ms_per_tok": 13.89,
+                "draft_acc": 0,
+                "draft_off": 0,
+                "reused": 0,
+                "hit_rate": 0.9759,
+                "greedy_hash": "621b6c73869d0d9d"
+              }
+            ]
+          }
+        }
+      },
+      "strata_suffix_spec4": {
+        "status": "ok",
+        "load_ms": 293331.6,
+        "vram_peak_mib": 39836,
+        "rss_peak_mib": 76289.1,
+        "startup_stderr_head": "strata generate: NVIDIA: --prefill auto may take chunks up to 32768 (STRATA_NV_CHUNK=0 keeps 8192, =16 keeps 16384)\n[strata] memory guard: the cgroup memory files could not be read or parsed, using MemAvailable; set --memory-limit-mib to the container's limit\nstrata generate: memory guard: limit 83.5 GiB (source: meminfo), current 2.5 GiB, reclaimable cache credited 0.0 GiB; available 81.0 GiB (MemAvailable 81.0 GiB), floor 2560 MiB\nstrata: a model with K-quant experts (Unsloth UD-Q4/Q5/Q6_K_XL) reads its prompt on Strata's own kernels (Q4_K and Q5_K gate/up with a Q5_1 or Q8_0 down); the 'prompt kernels' line below gives the counts\nstrata generate: PCIe probe: 12.4 GB/s host->device (best of 12.4 12.4 12.3 12.3) -> pcie_frac 0.34 (default 0.55)\nstrata generate: CPU expert kernels: AVX-2\nstrata generate: native pack: /content/packs/ud-q4_k_xl experts (largest blob 3.99 MB), token embedding Q8_0 in mapped host memory (644 MiB, 2.7 s)\nstrata generate: 216 MiB of weights loaded from /content/packs/ud-q4_k_xl in 0.9 s (495 canonical tensors skipped: served natively)\nstrata: STRATA_HC_Q8=1: 0.63 GiB of Q8_0 hyper-connection projections for the verify read\nstrata generate: 499 native projection matrices, 3619.14 MiB of weights, in 13.8 s\nstrata generate: WARNING: --ple-io direct measures slow here (2660 rows/s, about 11 MB/s of random 4 KiB reads): a prompt can spend minutes reading layer 1 and trip the stall watchdog (#1425, #1629). --ple-io mmap was 40-100x faster on some DRAM-less NVMe drives but 7x slower on a SATA SSD (#2040), so it is not chosen for you; --ple-io ram needs the RAM for the table (kept direct: pass --ple-io mmap or --ple-io ram to change it; in a config file's \"args\" they are two entries: \"--ple-io\", \"mmap\")\nstrata generate: the SSD is kept awake while rows are read: one page of the table after 100 ms without a read, until 60 s after the last request (STRATA_SSD_KEEPALIVE=0 turns it off)\nstrata generate: profile /content/UD-Q4_K_XL/expert-profile.bin: 24576 ranked pairs, built for 24576 slots\nstrata generate: PLE on, table 320001536 rows of /content/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00004-of-00004.gguf\nstrata generate: experimental native Q8_0 head, 675430400 bytes, in 2.3 s\nstrata generate: GPU 0: NVIDIA A100-SXM4-40GB, compute capability 8.0\nstrata prefill: warmed the BF16 and FP16 GEMM libraries on GPU 0 in 54940 ms (STRATA_PREFILL_W",
+        "workloads": {
+          "pp128_tg128": {
+            "pp_tps": {
+              "median": 388.7,
+              "mean": 371.06,
+              "min": 326.11,
+              "max": 398.38,
+              "stdev": 39.23
+            },
+            "ttft_ms": {
+              "median": 343.75,
+              "mean": 362.43,
+              "min": 336.63,
+              "max": 406.91,
+              "stdev": 38.685
+            },
+            "tg_tps": {
+              "median": 70.92,
+              "mean": 63.0,
+              "min": 46.41,
+              "max": 71.68,
+              "stdev": 14.375
+            },
+            "ms_per_tok": {
+              "median": 14.1,
+              "mean": 16.53,
+              "min": 13.95,
+              "max": 21.55,
+              "stdev": 4.345
+            },
+            "hashes": [
+              "a02abfe927456b86"
+            ],
+            "rounds": [
+              {
+                "produced_n": 128,
+                "pp_tps": 326.11,
+                "ttft_ms": 406.91,
+                "tg_tps": 46.41,
+                "ms_per_tok": 21.55,
+                "draft_acc": 4,
+                "draft_off": 9,
+                "reused": 0,
+                "hit_rate": 0.9237,
+                "greedy_hash": "a02abfe927456b86"
+              },
+              {
+                "produced_n": 128,
+                "pp_tps": 398.38,
+                "ttft_ms": 336.63,
+                "tg_tps": 70.92,
+                "ms_per_tok": 14.1,
+                "draft_acc": 0,
+                "draft_off": 0,
+                "reused": 0,
+                "hit_rate": 0.9653,
+                "greedy_hash": "a02abfe927456b86"
+              },
+              {
+                "produced_n": 128,
+                "pp_tps": 388.7,
+                "ttft_ms": 343.75,
+                "tg_tps": 71.68,
+                "ms_per_tok": 13.95,
+                "draft_acc": 0,
+                "draft_off": 0,
+                "reused": 0,
+                "hit_rate": 0.9677,
+                "greedy_hash": "a02abfe927456b86"
+              }
+            ]
+          },
+          "pp512_tg128": {
+            "pp_tps": {
+              "median": 615.61,
+              "mean": 610.29,
+              "min": 594.66,
+              "max": 620.61,
+              "stdev": 13.768
+            },
+            "ttft_ms": {
+              "median": 845.97,
+              "mean": 853.49,
+              "min": 838.94,
+              "max": 875.57,
+              "stdev": 19.439
+            },
+            "tg_tps": {
+              "median": 73.51,
+              "mean": 72.04,
+              "min": 63.75,
+              "max": 78.87,
+              "stdev": 7.666
+            },
+            "ms_per_tok": {
+              "median": 13.6,
+              "mean": 13.99,
+              "min": 12.68,
+              "max": 15.69,
+              "stdev": 1.542
+            },
+            "hashes": [
+              "2addada234708fae",
+              "6dd3f896bcc3a218",
+              "cd4eca2349788c04"
+            ],
+            "rounds": [
+              {
+                "produced_n": 128,
+                "pp_tps": 594.66,
+                "ttft_ms": 875.57,
+                "tg_tps": 63.75,
+                "ms_per_tok": 15.69,
+                "draft_acc": 18,
+                "draft_off": 27,
+                "reused": 0,
+                "hit_rate": 0.9496,
+                "greedy_hash": "2addada234708fae"
+              },
+              {
+                "produced_n": 128,
+                "pp_tps": 615.61,
+                "ttft_ms": 845.97,
+                "tg_tps": 73.51,
+                "ms_per_tok": 13.6,
+                "draft_acc": 22,
+                "draft_off": 39,
+                "reused": 0,
+                "hit_rate": 0.9684,
+                "greedy_hash": "6dd3f896bcc3a218"
+              },
+              {
+                "produced_n": 128,
+                "pp_tps": 620.61,
+                "ttft_ms": 838.94,
+                "tg_tps": 78.87,
+                "ms_per_tok": 12.68,
+                "draft_acc": 22,
+                "draft_off": 39,
+                "reused": 0,
+                "hit_rate": 0.9697,
+                "greedy_hash": "cd4eca2349788c04"
+              }
+            ]
+          },
+          "pp512_code_tg128": {
+            "pp_tps": {
+              "median": 475.31,
+              "mean": 477.39,
+              "min": 474.38,
+              "max": 482.47,
+              "stdev": 4.427
+            },
+            "ttft_ms": {
+              "median": 1091.0,
+              "mean": 1086.34,
+              "min": 1074.82,
+              "max": 1093.19,
+              "stdev": 10.034
+            },
+            "tg_tps": {
+              "median": 77.34,
+              "mean": 70.75,
+              "min": 56.4,
+              "max": 78.51,
+              "stdev": 12.441
+            },
+            "ms_per_tok": {
+              "median": 12.93,
+              "mean": 14.47,
+              "min": 12.74,
+              "max": 17.73,
+              "stdev": 2.828
+            },
+            "hashes": [
+              "5892067d47f991f3",
+              "db4d0e3940989892"
+            ],
+            "rounds": [
+              {
+                "produced_n": 128,
+                "pp_tps": 474.38,
+                "ttft_ms": 1093.19,
+                "tg_tps": 56.4,
+                "ms_per_tok": 17.73,
+                "draft_acc": 17,
+                "draft_off": 27,
+                "reused": 0,
+                "hit_rate": 0.9357,
+                "greedy_hash": "db4d0e3940989892"
+              },
+              {
+                "produced_n": 128,
+                "pp_tps": 475.31,
+                "ttft_ms": 1091.0,
+                "tg_tps": 77.34,
+                "ms_per_tok": 12.93,
+                "draft_acc": 17,
+                "draft_off": 27,
+                "reused": 0,
+                "hit_rate": 0.97,
+                "greedy_hash": "5892067d47f991f3"
+              },
+              {
+                "produced_n": 128,
+                "pp_tps": 482.47,
+                "ttft_ms": 1074.82,
+                "tg_tps": 78.51,
+                "ms_per_tok": 12.74,
+                "draft_acc": 17,
+                "draft_off": 27,
+                "reused": 0,
+                "hit_rate": 0.9715,
+                "greedy_hash": "5892067d47f991f3"
+              }
+            ]
+          }
+        }
+      },
+      "tinymodel_adr032_fresh_pagecache_ref": {
+        "weights_mode": "device-vram+ddr_moe_43",
+        "private_dirty_bytes": 44293218304,
+        "pss_anon_bytes": 54620160,
+        "pp128_tg128": {
+          "pp_tps": [
+            67.98,
+            69.1,
+            69.66
+          ],
+          "tg_tps": [
+            11.68,
+            13.6,
+            14.1
+          ],
+          "ms_per_tok": [
+            85.608,
+            73.508,
+            70.898
+          ],
+          "decode_eff_bw_gbs": 89.35,
+          "greedy_hash": "50019db1e14159d8"
+        },
+        "pp512_tg128": {
+          "pp_tps": [
+            166.45,
+            167.26,
+            167.84
+          ],
+          "tg_tps": [
+            12.47,
+            12.95,
+            13.16
+          ],
+          "ms_per_tok": [
+            80.184,
+            77.193,
+            75.96
+          ],
+          "decode_eff_bw_gbs": 83.39,
+          "greedy_hash": "b1692d9110b73f80"
+        },
+        "pp512_code_tg128": {
+          "pp_tps": [
+            167.16,
+            167.98,
+            168.27
+          ],
+          "tg_tps": [
+            11.87,
+            12.8,
+            13.14
+          ],
+          "ms_per_tok": [
+            84.266,
+            78.126,
+            76.117
+          ],
+          "decode_eff_bw_gbs": 83.22,
+          "greedy_hash": "3d5b9773ecd2ca9d"
+        }
+      },
+      "tinymodel_adr033_pure": {
+        "load_ms": 344607.3,
+        "vram_peak_mib": 40172,
+        "rss_peak_mib": 68154.3,
+        "pss_anon_mib": 49.9,
+        "workloads": {
+          "pp128_tg128": {
+            "pp_tps": {
+              "median": 107.99,
+              "mean": 108.18,
+              "min": 105.7,
+              "max": 110.84,
+              "stdev": 2.575
+            },
+            "ttft_ms": {
+              "median": 1185.31,
+              "mean": 1183.69,
+              "min": 1154.83,
+              "max": 1210.92,
+              "stdev": 28.08
+            },
+            "tg_tps": {
+              "median": 35.25,
+              "mean": 34.93,
+              "min": 31.78,
+              "max": 37.75,
+              "stdev": 2.998
+            },
+            "ms_per_tok": {
+              "median": 28.37,
+              "mean": 28.77,
+              "min": 26.49,
+              "max": 31.46,
+              "stdev": 2.509
+            },
+            "hashes": [
+              "31ffac1aa5bf3656"
+            ],
+            "rounds": [
+              {
+                "pp_tps": 105.7,
+                "ttft_ms": 1210.92,
+                "tg_tps": 31.78,
+                "ms_per_tok": 31.46,
+                "greedy_hash": "31ffac1aa5bf3656",
+                "weights_mode": "device-vram+ddr_moe_48"
+              },
+              {
+                "pp_tps": 107.99,
+                "ttft_ms": 1185.31,
+                "tg_tps": 35.25,
+                "ms_per_tok": 28.37,
+                "greedy_hash": "31ffac1aa5bf3656",
+                "weights_mode": "device-vram+ddr_moe_48"
+              },
+              {
+                "pp_tps": 110.84,
+                "ttft_ms": 1154.83,
+                "tg_tps": 37.75,
+                "ms_per_tok": 26.49,
+                "greedy_hash": "31ffac1aa5bf3656",
+                "weights_mode": "device-vram+ddr_moe_48"
+              }
+            ]
+          },
+          "pp512_tg128": {
+            "pp_tps": {
+              "median": 218.18,
+              "mean": 217.87,
+              "min": 213.79,
+              "max": 221.63,
+              "stdev": 3.929
+            },
+            "ttft_ms": {
+              "median": 2346.73,
+              "mean": 2350.58,
+              "min": 2310.13,
+              "max": 2394.89,
+              "stdev": 42.511
+            },
+            "tg_tps": {
+              "median": 36.08,
+              "mean": 35.99,
+              "min": 34.24,
+              "max": 37.65,
+              "stdev": 1.707
+            },
+            "ms_per_tok": {
+              "median": 27.71,
+              "mean": 27.82,
+              "min": 26.56,
+              "max": 29.2,
+              "stdev": 1.324
+            },
+            "hashes": [
+              "41d5c40eaf1df264"
+            ],
+            "rounds": [
+              {
+                "pp_tps": 213.79,
+                "ttft_ms": 2394.89,
+                "tg_tps": 34.24,
+                "ms_per_tok": 29.2,
+                "greedy_hash": "41d5c40eaf1df264",
+                "weights_mode": "device-vram+ddr_moe_48"
+              },
+              {
+                "pp_tps": 218.18,
+                "ttft_ms": 2346.73,
+                "tg_tps": 36.08,
+                "ms_per_tok": 27.71,
+                "greedy_hash": "41d5c40eaf1df264",
+                "weights_mode": "device-vram+ddr_moe_48"
+              },
+              {
+                "pp_tps": 221.63,
+                "ttft_ms": 2310.13,
+                "tg_tps": 37.65,
+                "ms_per_tok": 26.56,
+                "greedy_hash": "41d5c40eaf1df264",
+                "weights_mode": "device-vram+ddr_moe_48"
+              }
+            ]
+          },
+          "pp512_code_tg128": {
+            "pp_tps": {
+              "median": 192.53,
+              "mean": 192.03,
+              "min": 189.07,
+              "max": 194.49,
+              "stdev": 2.744
+            },
+            "ttft_ms": {
+              "median": 2659.3,
+              "mean": 2666.6,
+              "min": 2632.46,
+              "max": 2708.04,
+              "stdev": 38.315
+            },
+            "tg_tps": {
+              "median": 39.47,
+              "mean": 39.22,
+              "min": 37.18,
+              "max": 41.02,
+              "stdev": 1.932
+            },
+            "ms_per_tok": {
+              "median": 25.34,
+              "mean": 25.54,
+              "min": 24.38,
+              "max": 26.89,
+              "stdev": 1.267
+            },
+            "hashes": [
+              "c676342e3ac5328a"
+            ],
+            "rounds": [
+              {
+                "pp_tps": 189.07,
+                "ttft_ms": 2708.04,
+                "tg_tps": 37.18,
+                "ms_per_tok": 26.89,
+                "greedy_hash": "c676342e3ac5328a",
+                "weights_mode": "device-vram+ddr_moe_48"
+              },
+              {
+                "pp_tps": 192.53,
+                "ttft_ms": 2659.3,
+                "tg_tps": 39.47,
+                "ms_per_tok": 25.34,
+                "greedy_hash": "c676342e3ac5328a",
+                "weights_mode": "device-vram+ddr_moe_48"
+              },
+              {
+                "pp_tps": 194.49,
+                "ttft_ms": 2632.46,
+                "tg_tps": 41.02,
+                "ms_per_tok": 24.38,
+                "greedy_hash": "c676342e3ac5328a",
+                "weights_mode": "device-vram+ddr_moe_48"
+              }
+            ]
+          }
+        }
+      },
+      "tinymodel_adr033_suffix": {
+        "load_ms": 348997.7,
+        "vram_peak_mib": 40200,
+        "rss_peak_mib": 68175.1,
+        "pss_anon_mib": 71.6,
+        "workloads": {
+          "pp128_tg128": {
+            "pp_tps": {
+              "median": 108.3,
+              "mean": 108.07,
+              "min": 105.76,
+              "max": 110.14,
+              "stdev": 2.199
+            },
+            "ttft_ms": {
+              "median": 1181.95,
+              "mean": 1184.82,
+              "min": 1162.18,
+              "max": 1210.33,
+              "stdev": 24.203
+            },
+            "tg_tps": {
+              "median": 29.42,
+              "mean": 28.96,
+              "min": 26.4,
+              "max": 31.05,
+              "stdev": 2.359
+            },
+            "ms_per_tok": {
+              "median": 33.99,
+              "mean": 34.69,
+              "min": 32.2,
+              "max": 37.88,
+              "stdev": 2.904
+            },
+            "hashes": [
+              "205e5705834da3ac"
+            ],
+            "rounds": [
+              {
+                "pp_tps": 105.76,
+                "ttft_ms": 1210.33,
+                "tg_tps": 26.4,
+                "ms_per_tok": 37.88,
+                "greedy_hash": "205e5705834da3ac",
+                "weights_mode": "device-vram+ddr_moe_48+suffix_k4(12/29)"
+              },
+              {
+                "pp_tps": 108.3,
+                "ttft_ms": 1181.95,
+                "tg_tps": 29.42,
+                "ms_per_tok": 33.99,
+                "greedy_hash": "205e5705834da3ac",
+                "weights_mode": "device-vram+ddr_moe_48+suffix_k4(12/29)"
+              },
+              {
+                "pp_tps": 110.14,
+                "ttft_ms": 1162.18,
+                "tg_tps": 31.05,
+                "ms_per_tok": 32.2,
+                "greedy_hash": "205e5705834da3ac",
+                "weights_mode": "device-vram+ddr_moe_48+suffix_k4(12/29)"
+              }
+            ]
+          },
+          "pp512_tg128": {
+            "pp_tps": {
+              "median": 217.71,
+              "mean": 217.56,
+              "min": 212.74,
+              "max": 222.22,
+              "stdev": 4.742
+            },
+            "ttft_ms": {
+              "median": 2351.77,
+              "mean": 2354.17,
+              "min": 2304.02,
+              "max": 2406.71,
+              "stdev": 51.387
+            },
+            "tg_tps": {
+              "median": 23.45,
+              "mean": 23.2,
+              "min": 21.77,
+              "max": 24.39,
+              "stdev": 1.327
+            },
+            "ms_per_tok": {
+              "median": 42.64,
+              "mean": 43.19,
+              "min": 41.0,
+              "max": 45.94,
+              "stdev": 2.516
+            },
+            "hashes": [
+              "41d5c40eaf1df264"
+            ],
+            "rounds": [
+              {
+                "pp_tps": 212.74,
+                "ttft_ms": 2406.71,
+                "tg_tps": 21.77,
+                "ms_per_tok": 45.94,
+                "greedy_hash": "41d5c40eaf1df264",
+                "weights_mode": "device-vram+ddr_moe_48+suffix_k4(31/83)"
+              },
+              {
+                "pp_tps": 217.71,
+                "ttft_ms": 2351.77,
+                "tg_tps": 23.45,
+                "ms_per_tok": 42.64,
+                "greedy_hash": "41d5c40eaf1df264",
+                "weights_mode": "device-vram+ddr_moe_48+suffix_k4(31/83)"
+              },
+              {
+                "pp_tps": 222.22,
+                "ttft_ms": 2304.02,
+                "tg_tps": 24.39,
+                "ms_per_tok": 41.0,
+                "greedy_hash": "41d5c40eaf1df264",
+                "weights_mode": "device-vram+ddr_moe_48+suffix_k4(31/83)"
+              }
+            ]
+          },
+          "pp512_code_tg128": {
+            "pp_tps": {
+              "median": 193.83,
+              "mean": 193.71,
+              "min": 189.85,
+              "max": 197.44,
+              "stdev": 3.797
+            },
+            "ttft_ms": {
+              "median": 2641.55,
+              "mean": 2643.88,
+              "min": 2593.18,
+              "max": 2696.92,
+              "stdev": 51.909
+            },
+            "tg_tps": {
+              "median": 22.02,
+              "mean": 21.85,
+              "min": 20.2,
+              "max": 23.34,
+              "stdev": 1.577
+            },
+            "ms_per_tok": {
+              "median": 45.42,
+              "mean": 45.92,
+              "min": 42.84,
+              "max": 49.51,
+              "stdev": 3.363
+            },
+            "hashes": [
+              "7bdeb0efa2f2a392"
+            ],
+            "rounds": [
+              {
+                "pp_tps": 189.85,
+                "ttft_ms": 2696.92,
+                "tg_tps": 20.2,
+                "ms_per_tok": 49.51,
+                "greedy_hash": "7bdeb0efa2f2a392",
+                "weights_mode": "device-vram+ddr_moe_48+suffix_k4(21/78)"
+              },
+              {
+                "pp_tps": 193.83,
+                "ttft_ms": 2641.55,
+                "tg_tps": 22.02,
+                "ms_per_tok": 45.42,
+                "greedy_hash": "7bdeb0efa2f2a392",
+                "weights_mode": "device-vram+ddr_moe_48+suffix_k4(21/78)"
+              },
+              {
+                "pp_tps": 197.44,
+                "ttft_ms": 2593.18,
+                "tg_tps": 23.34,
+                "ms_per_tok": 42.84,
+                "greedy_hash": "7bdeb0efa2f2a392",
+                "weights_mode": "device-vram+ddr_moe_48+suffix_k4(21/78)"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "family_4_hy4_flash_sq64_note": {
+      "status": "skipped_vram_capacity",
+      "reason": "Hy4-Flash SQ-64 requires ~60-64 GiB single-GPU VRAM in Strata and exceeds A100-SXM4-40GB (40 GiB) capacity; previously benchmarked on RTX PRO 6000 Blackwell 96GB in docs/research/16-strata-4families-blackwell-comparison.md"
+    }
+  }
+}

@@ -244,7 +244,7 @@ impl Qwen35CudaRunner {
             needed_bytes,
             &moe_exp_sizes,
             cfg.n_expert,
-            expert_profile.as_deref(),
+            expert_profile.as_ref(),
         ) else {
             return Err(CudaError::OutOfDeviceMemory {
                 needed_mib: needed_bytes as f64 / (1024.0 * 1024.0),
@@ -357,8 +357,8 @@ impl Qwen35CudaRunner {
                     .copied()
                     .unwrap_or((false, None));
                 let pr = expert_profile
-                    .as_deref()
-                    .and_then(|p| p.get(moe_seen * cfg.n_expert..(moe_seen + 1) * cfg.n_expert));
+                    .as_ref()
+                    .and_then(|p| p.layer_scores(moe_seen, cfg.n_expert));
                 moe_seen += 1;
                 (hm, so, pr)
             } else {

@@ -598,6 +598,219 @@ fn l1_parity_q4_1_q8_0_q5_k_q6_k_pow2_bit_exact() {
         );
     }
 
+    // 6. Q4_K vec_dot + dequantize_row_bytes + 7-row gemv (4-row unroll + 2-row + 1-row tail)
+    let x4k: Vec<tm_core::BlockQ4K> = (0..nb256)
+        .map(|_| {
+            let mut scales = [0u8; 12];
+            let mut qs = [0u8; 128];
+            for b in &mut scales {
+                *b = rng.next_u8() & 0x33;
+            }
+            for b in &mut qs {
+                *b = rng.next_u8();
+            }
+            tm_core::BlockQ4K {
+                d: rng.pow2_scale(),
+                dmin: rng.pow2_scale(),
+                scales,
+                qs,
+            }
+        })
+        .collect();
+    let ref_4k = generic::vec_dot_q4_k_q8_k(&x4k, &y8k);
+    // SAFETY: `BlockQ4K` is `#[repr(C)]` POD of size 144 bytes with no padding.
+    let x4k_bytes: &[u8] =
+        unsafe { core::slice::from_raw_parts(x4k.as_ptr() as *const u8, nb256 * 144) };
+    let mut deq_4k = vec![0.0f32; nb256 * 256];
+    dequantize_row_bytes(DType::Q4K, x4k_bytes, &mut deq_4k);
+    let mut deq_dot_4k = 0.0f32;
+    for (ib, by) in y8k.iter().enumerate() {
+        let mut block_sum = 0.0f32;
+        for l in 0..256 {
+            block_sum += deq_4k[ib * 256 + l] * (by.qs[l] as f32) * by.d;
+        }
+        deq_dot_4k += block_sum;
+    }
+    assert_eq!(
+        deq_dot_4k.to_bits(),
+        ref_4k.to_bits(),
+        "Q4_K dequantize_row_bytes vs vec_dot_q4_k_q8_k mismatch: deq={deq_dot_4k} vec_dot={ref_4k}"
+    );
+    let w4k: Vec<tm_core::BlockQ4K> = (0..7 * nb256).map(|i| x4k[i % nb256]).collect();
+    let mut ref_g4k = vec![0.0f32; 7];
+    generic::gemv_q4_k_q8_k(&w4k, &y8k, &mut ref_g4k, 7, nb256);
+    for &isa in &isas {
+        let kt = select_kernels(isa);
+        assert_eq!(
+            (kt.vec_dot_q4_k_q8_k)(&x4k, &y8k).to_bits(),
+            ref_4k.to_bits(),
+            "Q4_K bit mismatch for isa={}",
+            isa.name()
+        );
+        let mut got_g4k = vec![0.0f32; 7];
+        (kt.gemv_q4_k_q8_k)(&w4k, &y8k, &mut got_g4k, 7, nb256);
+        assert_eq!(
+            got_g4k.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            ref_g4k.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            "gemv Q4_K bit mismatch for isa={}",
+            isa.name()
+        );
+    }
+
+    // 7. Multi-token Q4_K / Q5_1 matmul + fused pair + parallel MoE 0-ULP determinism
+    let pool1 = tm_cpu::ThreadPool::new(1);
+    let pool8 = tm_cpu::ThreadPool::new(8);
+    let kt_best = tm_cpu::active_kernels();
+    let kt_gen = select_kernels(Isa::Generic);
+    let cols = nb256 * 256;
+    let rows_m = 130usize; // tests 64-row tiles + 4-row unroll + 2-row tail
+    let n_tok = 5usize;
+    let x_batch: Vec<f32> = (0..n_tok * cols)
+        .map(|i| ((i as f32) * 0.017).sin())
+        .collect();
+    let w4k_m: Vec<tm_core::BlockQ4K> = (0..rows_m * nb256).map(|i| x4k[i % nb256]).collect();
+    let w5k_m: Vec<BlockQ5K> = (0..rows_m * nb256).map(|i| x5k[i % nb256]).collect();
+    let w4k_m_bytes: &[u8] =
+        unsafe { core::slice::from_raw_parts(w4k_m.as_ptr() as *const u8, w4k_m.len() * 144) };
+    let w5k_m_bytes: &[u8] =
+        unsafe { core::slice::from_raw_parts(w5k_m.as_ptr() as *const u8, w5k_m.len() * 176) };
+    let mut sc1 = tm_cpu::MatvecScratch::new(cols);
+    let mut sc8 = tm_cpu::MatvecScratch::new(cols);
+    let mut out_m1 = vec![0.0f32; n_tok * rows_m];
+    let mut out_m8 = vec![0.0f32; n_tok * rows_m];
+    let mut out_b1 = vec![0.0f32; n_tok * rows_m];
+    let mut out_b8 = vec![0.0f32; n_tok * rows_m];
+    for t in 0..n_tok {
+        tm_cpu::matvec_f32(
+            &pool1,
+            kt_gen,
+            DType::Q4K,
+            w4k_m_bytes,
+            &x_batch[t * cols..(t + 1) * cols],
+            &mut sc1,
+            &mut out_m1[t * rows_m..(t + 1) * rows_m],
+            rows_m,
+            cols,
+        );
+        tm_cpu::matvec_f32(
+            &pool1,
+            kt_gen,
+            DType::Q5K,
+            w5k_m_bytes,
+            &x_batch[t * cols..(t + 1) * cols],
+            &mut sc1,
+            &mut out_b1[t * rows_m..(t + 1) * rows_m],
+            rows_m,
+            cols,
+        );
+    }
+    tm_cpu::matmul_pair_f32(
+        &pool8,
+        kt_best,
+        DType::Q4K,
+        w4k_m_bytes,
+        rows_m,
+        &mut out_m8,
+        DType::Q5K,
+        w5k_m_bytes,
+        rows_m,
+        &mut out_b8,
+        &x_batch,
+        &mut sc8,
+        cols,
+        n_tok,
+    );
+    assert_eq!(
+        out_m8.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        out_m1.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        "Q4_K matmul_pair_f32 8T vs 1T Generic 0-ULP mismatch"
+    );
+    assert_eq!(
+        out_b8.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        out_b1.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        "Q5_K matmul_pair_f32 8T vs 1T Generic 0-ULP mismatch"
+    );
+
+    // Verify `eval_moe_slots_parallel` matches sequential per-slot evaluation to 0 ULP!
+    let n_embd = 512usize;
+    let n_ff = 256usize;
+    let eb256 = n_embd / 256;
+    let fb256 = n_ff / 256;
+    let fb32 = n_ff / 32;
+    let g0: Vec<tm_core::BlockQ4K> = (0..n_ff * eb256).map(|i| x4k[i % nb256]).collect();
+    let u0: Vec<BlockQ5K> = (0..n_ff * eb256).map(|i| x5k[i % nb256]).collect();
+    let d0: Vec<BlockQ6K> = (0..n_embd * fb256).map(|i| x6k[i % nb256]).collect();
+    let d1: Vec<tm_core::BlockQ5_1> = (0..n_embd * fb32).map(|i| x51[i % nb32]).collect();
+    let g0_b = unsafe { core::slice::from_raw_parts(g0.as_ptr() as *const u8, g0.len() * 144) };
+    let u0_b = unsafe { core::slice::from_raw_parts(u0.as_ptr() as *const u8, u0.len() * 176) };
+    let d0_b = unsafe { core::slice::from_raw_parts(d0.as_ptr() as *const u8, d0.len() * 210) };
+    let d1_b = unsafe { core::slice::from_raw_parts(d1.as_ptr() as *const u8, d1.len() * 24) };
+    let slots = [
+        tm_cpu::MoeExpertSlot {
+            gate: Some((DType::Q4K, g0_b)),
+            up: (DType::Q5K, u0_b),
+            down: (DType::Q6K, d0_b),
+        },
+        tm_cpu::MoeExpertSlot {
+            gate: Some((DType::Q4K, g0_b)),
+            up: (DType::Q4K, g0_b),
+            down: (DType::Q5_1, d1_b),
+        },
+    ];
+    let xt = &x_batch[..n_embd];
+    let mut seq_out = vec![0.0f32; 2 * n_embd];
+    for (s, sl) in slots.iter().enumerate() {
+        let mut g = vec![0.0f32; n_ff];
+        let mut u = vec![0.0f32; n_ff];
+        tm_cpu::matvec_pair_f32(
+            &pool1,
+            kt_gen,
+            sl.gate.unwrap().0,
+            sl.gate.unwrap().1,
+            n_ff,
+            &mut g,
+            sl.up.0,
+            sl.up.1,
+            n_ff,
+            &mut u,
+            xt,
+            &mut sc1,
+            n_embd,
+        );
+        tm_cpu::swiglu_inplace(&mut g, &u);
+        tm_cpu::matvec_f32(
+            &pool1,
+            kt_gen,
+            sl.down.0,
+            sl.down.1,
+            &g,
+            &mut sc1,
+            &mut seq_out[s * n_embd..(s + 1) * n_embd],
+            n_embd,
+            n_ff,
+        );
+    }
+    let mut par_g = vec![0.0f32; 2 * n_ff];
+    let mut par_u = vec![0.0f32; 2 * n_ff];
+    let mut par_out = vec![0.0f32; 2 * n_embd];
+    assert!(tm_cpu::eval_moe_slots_parallel(
+        &pool8,
+        kt_best,
+        &slots,
+        xt,
+        n_embd,
+        n_ff,
+        &mut sc8,
+        &mut par_g,
+        &mut par_u,
+        &mut par_out,
+    ));
+    assert_eq!(
+        par_out.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        seq_out.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        "eval_moe_slots_parallel 8T vs 1T Generic sequential 0-ULP mismatch"
+    );
+
     // 6. Bit-exact parity for NEON quantize_q8_0, quantize_q8_1, f32_to_f16_slice,
     //    and power-of-two bit-exact parity for dot_f32_f16 & axpy_f32_f16
     let src_f32: Vec<f32> = (0..256).map(|i| ((i - 128) as f32) * 0.03125).collect();

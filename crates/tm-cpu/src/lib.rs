@@ -19,10 +19,10 @@ pub use affinity::{
 };
 pub use isa::{Caps, Isa, best_isa, detect_caps, effective_isa};
 pub use ops::{
-    MAX_CPU_BATCH, MatvecScratch, RopeType, gdn_conv1d_silu_split_parallel,
-    gdn_recurrence_gated_parallel, gdn_recurrence_parallel, geglu_bwd_f32, geglu_inplace,
-    geglu_inplace_parallel, gelu_tanh_bwd_f32, gelu_tanh_f32, gqa_attention_f16_kv,
-    gqa_attention_f16_kv_batch_parallel, gqa_attention_f16_kv_bwd_ext_f32,
+    MAX_CPU_BATCH, MatvecScratch, MoeExpertSlot, RopeType, eval_moe_slots_parallel,
+    gdn_conv1d_silu_split_parallel, gdn_recurrence_gated_parallel, gdn_recurrence_parallel,
+    geglu_bwd_f32, geglu_inplace, geglu_inplace_parallel, gelu_tanh_bwd_f32, gelu_tanh_f32,
+    gqa_attention_f16_kv, gqa_attention_f16_kv_batch_parallel, gqa_attention_f16_kv_bwd_ext_f32,
     gqa_attention_f16_kv_bwd_f32, gqa_attention_f16_kv_bwd_softcap_f32,
     gqa_attention_f16_kv_ext_batch_parallel, gqa_attention_f16_kv_ext_parallel,
     gqa_attention_f16_kv_parallel, gqa_attention_f16_kv_softcap_batch_parallel,

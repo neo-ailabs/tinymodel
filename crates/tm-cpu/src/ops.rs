@@ -6,8 +6,8 @@
 
 use tm_core::{
     BlockIQ2XXS, BlockIQ3XXS, BlockIQ4NL, BlockNvFp4, BlockQ2_0, BlockQ4_0, BlockQ4_0x4, BlockQ4_1,
-    BlockQ5_1, BlockQ5K, BlockQ6K, BlockQ8_0, BlockQ8_1, BlockQ8K, BlockTQ2_0, DType, QK_K,
-    QK_NVFP4, QK2_0, QK4_0, QK4_1, QK4_NL, QK5_1, QK8_0, dequantize_q4_0x4_single_row,
+    BlockQ4K, BlockQ5_1, BlockQ5K, BlockQ6K, BlockQ8_0, BlockQ8_1, BlockQ8K, BlockTQ2_0, DType,
+    QK_K, QK_NVFP4, QK2_0, QK4_0, QK4_1, QK4_NL, QK5_1, QK8_0, dequantize_q4_0x4_single_row,
     dequantize_row_bytes, f16_to_f32,
 };
 
@@ -417,6 +417,33 @@ pub fn matvec_f32(
                 );
             });
         }
+        DType::Q4K => {
+            let cols_blocks = cols / QK_K;
+            let xq = &mut scratch.q8_k[..cols_blocks];
+            (kt.quantize_q8_k)(x, xq);
+            let xq_ref: &[BlockQ8K] = xq;
+            assert!(
+                (w_bytes.as_ptr() as usize).is_multiple_of(core::mem::align_of::<BlockQ4K>()),
+                "Q4K tensor pointer misaligned"
+            );
+            // SAFETY: Length and alignment of `w_bytes` are verified above; `BlockQ4K` is `#[repr(C)]` POD.
+            let w: &[BlockQ4K] = unsafe {
+                core::slice::from_raw_parts(w_bytes.as_ptr() as *const BlockQ4K, rows * cols_blocks)
+            };
+            pool.parallel_for(rows, chunk, |r0, r1| {
+                let len = r1 - r0;
+                // SAFETY: Disjoint `[r0..r1)` output ranges per parallel chunk.
+                let o =
+                    unsafe { core::slice::from_raw_parts_mut((out_ptr as *mut f32).add(r0), len) };
+                (kt.gemv_q4_k_q8_k)(
+                    &w[r0 * cols_blocks..r1 * cols_blocks],
+                    xq_ref,
+                    o,
+                    len,
+                    cols_blocks,
+                );
+            });
+        }
         DType::Q5K => {
             let cols_blocks = cols / QK_K;
             let xq = &mut scratch.q8_k[..cols_blocks];
@@ -711,7 +738,7 @@ pub fn matvec_f32(
                 }
             });
         }
-        DType::Q5_0 | DType::Q3K | DType::Q4K | DType::Iq4Xs => {
+        DType::Q5_0 | DType::Q3K | DType::Iq4Xs => {
             let blk_elems = dtype.block_elements();
             let blk_bytes = dtype.block_bytes();
             let row_bytes = dtype.row_bytes(cols);
@@ -1255,6 +1282,181 @@ pub fn matvec_pair_f32(
         return;
     }
 
+    if matches!(dtype_a, DType::Q4_1 | DType::Q5_1)
+        && matches!(dtype_b, DType::Q4_1 | DType::Q5_1)
+        && cols.is_multiple_of(QK4_1)
+    {
+        let cols_blocks = cols / QK4_1;
+        let xq = &mut scratch.q8_1[..cols_blocks];
+        (kt.quantize_q8_1)(x, xq);
+        let xq_ref: &[BlockQ8_1] = xq;
+        let oa_ptr = out_a.as_mut_ptr() as usize;
+        let ob_ptr = out_b.as_mut_ptr() as usize;
+        let total = rows_a + rows_b;
+        let chunk = dynamic_row_chunk(total, pool.num_threads());
+
+        let run_q1_slice = |dt: DType, wb: &[u8], r0: usize, r1: usize, out_slice_ptr: *mut f32| {
+            let len = r1 - r0;
+            // SAFETY: Caller passes disjoint output sub-slice of length `len`.
+            let o = unsafe { core::slice::from_raw_parts_mut(out_slice_ptr, len) };
+            match dt {
+                DType::Q4_1 => {
+                    assert!(
+                        (wb.as_ptr() as usize).is_multiple_of(core::mem::align_of::<BlockQ4_1>())
+                    );
+                    // SAFETY: Alignment verified; `BlockQ4_1` is `#[repr(C)]` POD.
+                    let w = unsafe {
+                        core::slice::from_raw_parts(
+                            wb.as_ptr() as *const BlockQ4_1,
+                            wb.len() / core::mem::size_of::<BlockQ4_1>(),
+                        )
+                    };
+                    (kt.gemv_q4_1_q8_1)(
+                        &w[r0 * cols_blocks..r1 * cols_blocks],
+                        xq_ref,
+                        o,
+                        len,
+                        cols_blocks,
+                    );
+                }
+                DType::Q5_1 => {
+                    assert!(
+                        (wb.as_ptr() as usize).is_multiple_of(core::mem::align_of::<BlockQ5_1>())
+                    );
+                    // SAFETY: Alignment verified; `BlockQ5_1` is `#[repr(C)]` POD.
+                    let w = unsafe {
+                        core::slice::from_raw_parts(
+                            wb.as_ptr() as *const BlockQ5_1,
+                            wb.len() / core::mem::size_of::<BlockQ5_1>(),
+                        )
+                    };
+                    (kt.gemv_q5_1_q8_1)(
+                        &w[r0 * cols_blocks..r1 * cols_blocks],
+                        xq_ref,
+                        o,
+                        len,
+                        cols_blocks,
+                    );
+                }
+                _ => unreachable!(),
+            }
+        };
+
+        pool.parallel_for(total, chunk, |s, e| {
+            if s < rows_a {
+                let a1 = e.min(rows_a);
+                // SAFETY: Disjoint `[s..a1)` range in `out_a`.
+                let ptr = unsafe { (oa_ptr as *mut f32).add(s) };
+                run_q1_slice(dtype_a, wa_bytes, s, a1, ptr);
+            }
+            if e > rows_a {
+                let b0 = s.saturating_sub(rows_a);
+                let b1 = e - rows_a;
+                // SAFETY: Disjoint `[b0..b1)` range in `out_b`.
+                let ptr = unsafe { (ob_ptr as *mut f32).add(b0) };
+                run_q1_slice(dtype_b, wb_bytes, b0, b1, ptr);
+            }
+        });
+        return;
+    }
+
+    if matches!(dtype_a, DType::Q4K | DType::Q5K | DType::Q6K)
+        && matches!(dtype_b, DType::Q4K | DType::Q5K | DType::Q6K)
+        && cols.is_multiple_of(QK_K)
+    {
+        let cols_blocks = cols / QK_K;
+        let xq = &mut scratch.q8_k[..cols_blocks];
+        (kt.quantize_q8_k)(x, xq);
+        let xq_ref: &[BlockQ8K] = xq;
+        let oa_ptr = out_a.as_mut_ptr() as usize;
+        let ob_ptr = out_b.as_mut_ptr() as usize;
+        let total = rows_a + rows_b;
+        let chunk = dynamic_row_chunk(total, pool.num_threads());
+
+        let run_qk_slice = |dt: DType, wb: &[u8], r0: usize, r1: usize, out_slice_ptr: *mut f32| {
+            let len = r1 - r0;
+            // SAFETY: Caller passes disjoint output sub-slice of length `len`.
+            let o = unsafe { core::slice::from_raw_parts_mut(out_slice_ptr, len) };
+            match dt {
+                DType::Q4K => {
+                    assert!(
+                        (wb.as_ptr() as usize).is_multiple_of(core::mem::align_of::<BlockQ4K>())
+                    );
+                    // SAFETY: Alignment verified; `BlockQ4K` is `#[repr(C)]` POD.
+                    let w = unsafe {
+                        core::slice::from_raw_parts(
+                            wb.as_ptr() as *const BlockQ4K,
+                            wb.len() / core::mem::size_of::<BlockQ4K>(),
+                        )
+                    };
+                    (kt.gemv_q4_k_q8_k)(
+                        &w[r0 * cols_blocks..r1 * cols_blocks],
+                        xq_ref,
+                        o,
+                        len,
+                        cols_blocks,
+                    );
+                }
+                DType::Q5K => {
+                    assert!(
+                        (wb.as_ptr() as usize).is_multiple_of(core::mem::align_of::<BlockQ5K>())
+                    );
+                    // SAFETY: Alignment verified; `BlockQ5K` is `#[repr(C)]` POD.
+                    let w = unsafe {
+                        core::slice::from_raw_parts(
+                            wb.as_ptr() as *const BlockQ5K,
+                            wb.len() / core::mem::size_of::<BlockQ5K>(),
+                        )
+                    };
+                    (kt.gemv_q5_k_q8_k)(
+                        &w[r0 * cols_blocks..r1 * cols_blocks],
+                        xq_ref,
+                        o,
+                        len,
+                        cols_blocks,
+                    );
+                }
+                DType::Q6K => {
+                    assert!(
+                        (wb.as_ptr() as usize).is_multiple_of(core::mem::align_of::<BlockQ6K>())
+                    );
+                    // SAFETY: Alignment verified; `BlockQ6K` is `#[repr(C)]` POD.
+                    let w = unsafe {
+                        core::slice::from_raw_parts(
+                            wb.as_ptr() as *const BlockQ6K,
+                            wb.len() / core::mem::size_of::<BlockQ6K>(),
+                        )
+                    };
+                    (kt.gemv_q6_k_q8_k)(
+                        &w[r0 * cols_blocks..r1 * cols_blocks],
+                        xq_ref,
+                        o,
+                        len,
+                        cols_blocks,
+                    );
+                }
+                _ => unreachable!(),
+            }
+        };
+
+        pool.parallel_for(total, chunk, |s, e| {
+            if s < rows_a {
+                let a1 = e.min(rows_a);
+                // SAFETY: Disjoint `[s..a1)` range in `out_a`.
+                let ptr = unsafe { (oa_ptr as *mut f32).add(s) };
+                run_qk_slice(dtype_a, wa_bytes, s, a1, ptr);
+            }
+            if e > rows_a {
+                let b0 = s.saturating_sub(rows_a);
+                let b1 = e - rows_a;
+                // SAFETY: Disjoint `[b0..b1)` range in `out_b`.
+                let ptr = unsafe { (ob_ptr as *mut f32).add(b0) };
+                run_qk_slice(dtype_b, wb_bytes, b0, b1, ptr);
+            }
+        });
+        return;
+    }
+
     matvec_f32(pool, kt, dtype_a, wa_bytes, x, scratch, out_a, rows_a, cols);
     matvec_f32(pool, kt, dtype_b, wb_bytes, x, scratch, out_b, rows_b, cols);
 }
@@ -1667,6 +1869,68 @@ pub fn matmul_f32(
                 }
             });
         }
+        DType::Q5_1 => {
+            let cols_blocks = cols / QK5_1;
+            let xq = &mut scratch.q8_1[..n_tok * cols_blocks];
+            for t in 0..n_tok {
+                (kt.quantize_q8_1)(
+                    &x[t * cols..(t + 1) * cols],
+                    &mut xq[t * cols_blocks..(t + 1) * cols_blocks],
+                );
+            }
+            let xq_ref: &[BlockQ8_1] = xq;
+            assert!((w_bytes.as_ptr() as usize).is_multiple_of(core::mem::align_of::<BlockQ5_1>()));
+            // SAFETY: Alignment and length verified; `BlockQ5_1` is `#[repr(C)]` POD.
+            let w: &[BlockQ5_1] = unsafe {
+                core::slice::from_raw_parts(
+                    w_bytes.as_ptr() as *const BlockQ5_1,
+                    rows * cols_blocks,
+                )
+            };
+            pool.parallel_for(rows, chunk, |r0, r1| {
+                let mut r = r0;
+                while r + 4 <= r1 {
+                    let w4 = &w[r * cols_blocks..(r + 4) * cols_blocks];
+                    for t in 0..n_tok {
+                        // SAFETY: Disjoint `[t * rows + r .. t * rows + r + 4)` per worker.
+                        let dst = unsafe {
+                            core::slice::from_raw_parts_mut(
+                                (out_ptr as *mut f32).add(t * rows + r),
+                                4,
+                            )
+                        };
+                        (kt.gemv_q5_1_q8_1)(
+                            w4,
+                            &xq_ref[t * cols_blocks..(t + 1) * cols_blocks],
+                            dst,
+                            4,
+                            cols_blocks,
+                        );
+                    }
+                    r += 4;
+                }
+                if r < r1 {
+                    let rem = r1 - r;
+                    let wr = &w[r * cols_blocks..r1 * cols_blocks];
+                    for t in 0..n_tok {
+                        // SAFETY: Disjoint `[t * rows + r .. t * rows + r1)` per worker.
+                        let dst = unsafe {
+                            core::slice::from_raw_parts_mut(
+                                (out_ptr as *mut f32).add(t * rows + r),
+                                rem,
+                            )
+                        };
+                        (kt.gemv_q5_1_q8_1)(
+                            wr,
+                            &xq_ref[t * cols_blocks..(t + 1) * cols_blocks],
+                            dst,
+                            rem,
+                            cols_blocks,
+                        );
+                    }
+                }
+            });
+        }
         DType::Q8_0 => {
             let cols_blocks = cols / QK8_0;
             let xq = &mut scratch.q8_0[..n_tok * cols_blocks];
@@ -1710,6 +1974,65 @@ pub fn matmul_f32(
                         dst.copy_from_slice(&tile[t * b_rows..(t + 1) * b_rows]);
                     }
                     r += b_rows;
+                }
+            });
+        }
+        DType::Q4K => {
+            let cols_blocks = cols / QK_K;
+            let xq = &mut scratch.q8_k[..n_tok * cols_blocks];
+            for t in 0..n_tok {
+                (kt.quantize_q8_k)(
+                    &x[t * cols..(t + 1) * cols],
+                    &mut xq[t * cols_blocks..(t + 1) * cols_blocks],
+                );
+            }
+            let xq_ref: &[BlockQ8K] = xq;
+            assert!((w_bytes.as_ptr() as usize).is_multiple_of(core::mem::align_of::<BlockQ4K>()));
+            // SAFETY: Alignment and length verified; `BlockQ4K` is `#[repr(C)]` POD.
+            let w: &[BlockQ4K] = unsafe {
+                core::slice::from_raw_parts(w_bytes.as_ptr() as *const BlockQ4K, rows * cols_blocks)
+            };
+            pool.parallel_for(rows, chunk, |r0, r1| {
+                let mut r = r0;
+                while r + 4 <= r1 {
+                    let w4 = &w[r * cols_blocks..(r + 4) * cols_blocks];
+                    for t in 0..n_tok {
+                        // SAFETY: Disjoint `[t * rows + r .. t * rows + r + 4)` per worker.
+                        let dst = unsafe {
+                            core::slice::from_raw_parts_mut(
+                                (out_ptr as *mut f32).add(t * rows + r),
+                                4,
+                            )
+                        };
+                        (kt.gemv_q4_k_q8_k)(
+                            w4,
+                            &xq_ref[t * cols_blocks..(t + 1) * cols_blocks],
+                            dst,
+                            4,
+                            cols_blocks,
+                        );
+                    }
+                    r += 4;
+                }
+                if r < r1 {
+                    let rem = r1 - r;
+                    let wr = &w[r * cols_blocks..r1 * cols_blocks];
+                    for t in 0..n_tok {
+                        // SAFETY: Disjoint `[t * rows + r .. t * rows + r1)` per worker.
+                        let dst = unsafe {
+                            core::slice::from_raw_parts_mut(
+                                (out_ptr as *mut f32).add(t * rows + r),
+                                rem,
+                            )
+                        };
+                        (kt.gemv_q4_k_q8_k)(
+                            wr,
+                            &xq_ref[t * cols_blocks..(t + 1) * cols_blocks],
+                            dst,
+                            rem,
+                            cols_blocks,
+                        );
+                    }
                 }
             });
         }
@@ -2958,6 +3281,360 @@ pub fn matmul_pair_f32(
                     }
                     r += b_rows;
                 }
+            }
+        });
+        return;
+    }
+
+    if matches!(dtype_a, DType::Q4_1 | DType::Q5_1)
+        && matches!(dtype_b, DType::Q4_1 | DType::Q5_1)
+        && cols.is_multiple_of(QK4_1)
+    {
+        let cols_blocks = cols / QK4_1;
+        let xq = &mut scratch.q8_1[..n_tok * cols_blocks];
+        for t in 0..n_tok {
+            (kt.quantize_q8_1)(
+                &x[t * cols..(t + 1) * cols],
+                &mut xq[t * cols_blocks..(t + 1) * cols_blocks],
+            );
+        }
+        let xq_ref: &[BlockQ8_1] = xq;
+        let oa_ptr = out_a.as_mut_ptr() as usize;
+        let ob_ptr = out_b.as_mut_ptr() as usize;
+        let total = rows_a + rows_b;
+        let chunk = dynamic_row_chunk(total, pool.num_threads());
+
+        let run_q1_batch =
+            |dt: DType, wb: &[u8], rows_m: usize, r0: usize, r1: usize, base_ptr: usize| {
+                match dt {
+                    DType::Q4_1 => {
+                        assert!(
+                            (wb.as_ptr() as usize)
+                                .is_multiple_of(core::mem::align_of::<BlockQ4_1>())
+                        );
+                        // SAFETY: Alignment checked; `BlockQ4_1` is `#[repr(C)]` POD.
+                        let w = unsafe {
+                            core::slice::from_raw_parts(
+                                wb.as_ptr() as *const BlockQ4_1,
+                                rows_m * cols_blocks,
+                            )
+                        };
+                        let mut r = r0;
+                        while r + 4 <= r1 {
+                            let w4 = &w[r * cols_blocks..(r + 4) * cols_blocks];
+                            for t in 0..n_tok {
+                                // SAFETY: Disjoint `[t * rows_m + r .. + 4)` per worker.
+                                let dst = unsafe {
+                                    core::slice::from_raw_parts_mut(
+                                        (base_ptr as *mut f32).add(t * rows_m + r),
+                                        4,
+                                    )
+                                };
+                                (kt.gemv_q4_1_q8_1)(
+                                    w4,
+                                    &xq_ref[t * cols_blocks..(t + 1) * cols_blocks],
+                                    dst,
+                                    4,
+                                    cols_blocks,
+                                );
+                            }
+                            r += 4;
+                        }
+                        if r < r1 {
+                            let rem = r1 - r;
+                            let wr = &w[r * cols_blocks..r1 * cols_blocks];
+                            for t in 0..n_tok {
+                                // SAFETY: Disjoint `[t * rows_m + r .. + rem)` per worker.
+                                let dst = unsafe {
+                                    core::slice::from_raw_parts_mut(
+                                        (base_ptr as *mut f32).add(t * rows_m + r),
+                                        rem,
+                                    )
+                                };
+                                (kt.gemv_q4_1_q8_1)(
+                                    wr,
+                                    &xq_ref[t * cols_blocks..(t + 1) * cols_blocks],
+                                    dst,
+                                    rem,
+                                    cols_blocks,
+                                );
+                            }
+                        }
+                    }
+                    DType::Q5_1 => {
+                        assert!(
+                            (wb.as_ptr() as usize)
+                                .is_multiple_of(core::mem::align_of::<BlockQ5_1>())
+                        );
+                        // SAFETY: Alignment checked; `BlockQ5_1` is `#[repr(C)]` POD.
+                        let w = unsafe {
+                            core::slice::from_raw_parts(
+                                wb.as_ptr() as *const BlockQ5_1,
+                                rows_m * cols_blocks,
+                            )
+                        };
+                        let mut r = r0;
+                        while r + 4 <= r1 {
+                            let w4 = &w[r * cols_blocks..(r + 4) * cols_blocks];
+                            for t in 0..n_tok {
+                                // SAFETY: Disjoint `[t * rows_m + r .. + 4)` per worker.
+                                let dst = unsafe {
+                                    core::slice::from_raw_parts_mut(
+                                        (base_ptr as *mut f32).add(t * rows_m + r),
+                                        4,
+                                    )
+                                };
+                                (kt.gemv_q5_1_q8_1)(
+                                    w4,
+                                    &xq_ref[t * cols_blocks..(t + 1) * cols_blocks],
+                                    dst,
+                                    4,
+                                    cols_blocks,
+                                );
+                            }
+                            r += 4;
+                        }
+                        if r < r1 {
+                            let rem = r1 - r;
+                            let wr = &w[r * cols_blocks..r1 * cols_blocks];
+                            for t in 0..n_tok {
+                                // SAFETY: Disjoint `[t * rows_m + r .. + rem)` per worker.
+                                let dst = unsafe {
+                                    core::slice::from_raw_parts_mut(
+                                        (base_ptr as *mut f32).add(t * rows_m + r),
+                                        rem,
+                                    )
+                                };
+                                (kt.gemv_q5_1_q8_1)(
+                                    wr,
+                                    &xq_ref[t * cols_blocks..(t + 1) * cols_blocks],
+                                    dst,
+                                    rem,
+                                    cols_blocks,
+                                );
+                            }
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+            };
+
+        pool.parallel_for(total, chunk, |s, e| {
+            if s < rows_a {
+                run_q1_batch(dtype_a, wa_bytes, rows_a, s, e.min(rows_a), oa_ptr);
+            }
+            if e > rows_a {
+                run_q1_batch(
+                    dtype_b,
+                    wb_bytes,
+                    rows_b,
+                    s.saturating_sub(rows_a),
+                    e - rows_a,
+                    ob_ptr,
+                );
+            }
+        });
+        return;
+    }
+
+    if matches!(dtype_a, DType::Q4K | DType::Q5K | DType::Q6K)
+        && matches!(dtype_b, DType::Q4K | DType::Q5K | DType::Q6K)
+        && cols.is_multiple_of(QK_K)
+    {
+        let cols_blocks = cols / QK_K;
+        let xq = &mut scratch.q8_k[..n_tok * cols_blocks];
+        for t in 0..n_tok {
+            (kt.quantize_q8_k)(
+                &x[t * cols..(t + 1) * cols],
+                &mut xq[t * cols_blocks..(t + 1) * cols_blocks],
+            );
+        }
+        let xq_ref: &[BlockQ8K] = xq;
+        let oa_ptr = out_a.as_mut_ptr() as usize;
+        let ob_ptr = out_b.as_mut_ptr() as usize;
+        let total = rows_a + rows_b;
+        let chunk = dynamic_row_chunk(total, pool.num_threads());
+
+        let run_qk_batch =
+            |dt: DType, wb: &[u8], rows_m: usize, r0: usize, r1: usize, base_ptr: usize| {
+                match dt {
+                    DType::Q4K => {
+                        assert!(
+                            (wb.as_ptr() as usize)
+                                .is_multiple_of(core::mem::align_of::<BlockQ4K>())
+                        );
+                        // SAFETY: Alignment checked; `BlockQ4K` is `#[repr(C)]` POD.
+                        let w = unsafe {
+                            core::slice::from_raw_parts(
+                                wb.as_ptr() as *const BlockQ4K,
+                                rows_m * cols_blocks,
+                            )
+                        };
+                        let mut r = r0;
+                        while r + 4 <= r1 {
+                            let w4 = &w[r * cols_blocks..(r + 4) * cols_blocks];
+                            for t in 0..n_tok {
+                                // SAFETY: Disjoint `[t * rows_m + r .. + 4)` per worker.
+                                let dst = unsafe {
+                                    core::slice::from_raw_parts_mut(
+                                        (base_ptr as *mut f32).add(t * rows_m + r),
+                                        4,
+                                    )
+                                };
+                                (kt.gemv_q4_k_q8_k)(
+                                    w4,
+                                    &xq_ref[t * cols_blocks..(t + 1) * cols_blocks],
+                                    dst,
+                                    4,
+                                    cols_blocks,
+                                );
+                            }
+                            r += 4;
+                        }
+                        if r < r1 {
+                            let rem = r1 - r;
+                            let wr = &w[r * cols_blocks..r1 * cols_blocks];
+                            for t in 0..n_tok {
+                                // SAFETY: Disjoint `[t * rows_m + r .. + rem)` per worker.
+                                let dst = unsafe {
+                                    core::slice::from_raw_parts_mut(
+                                        (base_ptr as *mut f32).add(t * rows_m + r),
+                                        rem,
+                                    )
+                                };
+                                (kt.gemv_q4_k_q8_k)(
+                                    wr,
+                                    &xq_ref[t * cols_blocks..(t + 1) * cols_blocks],
+                                    dst,
+                                    rem,
+                                    cols_blocks,
+                                );
+                            }
+                        }
+                    }
+                    DType::Q5K => {
+                        assert!(
+                            (wb.as_ptr() as usize)
+                                .is_multiple_of(core::mem::align_of::<BlockQ5K>())
+                        );
+                        // SAFETY: Alignment checked; `BlockQ5K` is `#[repr(C)]` POD.
+                        let w = unsafe {
+                            core::slice::from_raw_parts(
+                                wb.as_ptr() as *const BlockQ5K,
+                                rows_m * cols_blocks,
+                            )
+                        };
+                        let mut r = r0;
+                        while r + 2 <= r1 {
+                            let w2 = &w[r * cols_blocks..(r + 2) * cols_blocks];
+                            for t in 0..n_tok {
+                                // SAFETY: Disjoint `[t * rows_m + r .. + 2)` per worker.
+                                let dst = unsafe {
+                                    core::slice::from_raw_parts_mut(
+                                        (base_ptr as *mut f32).add(t * rows_m + r),
+                                        2,
+                                    )
+                                };
+                                (kt.gemv_q5_k_q8_k)(
+                                    w2,
+                                    &xq_ref[t * cols_blocks..(t + 1) * cols_blocks],
+                                    dst,
+                                    2,
+                                    cols_blocks,
+                                );
+                            }
+                            r += 2;
+                        }
+                        if r < r1 {
+                            let wr = &w[r * cols_blocks..(r + 1) * cols_blocks];
+                            for t in 0..n_tok {
+                                // SAFETY: Disjoint `[t * rows_m + r .. + 1)` per worker.
+                                let dst = unsafe {
+                                    core::slice::from_raw_parts_mut(
+                                        (base_ptr as *mut f32).add(t * rows_m + r),
+                                        1,
+                                    )
+                                };
+                                (kt.gemv_q5_k_q8_k)(
+                                    wr,
+                                    &xq_ref[t * cols_blocks..(t + 1) * cols_blocks],
+                                    dst,
+                                    1,
+                                    cols_blocks,
+                                );
+                            }
+                        }
+                    }
+                    DType::Q6K => {
+                        assert!(
+                            (wb.as_ptr() as usize)
+                                .is_multiple_of(core::mem::align_of::<BlockQ6K>())
+                        );
+                        // SAFETY: Alignment checked; `BlockQ6K` is `#[repr(C)]` POD.
+                        let w = unsafe {
+                            core::slice::from_raw_parts(
+                                wb.as_ptr() as *const BlockQ6K,
+                                rows_m * cols_blocks,
+                            )
+                        };
+                        let mut r = r0;
+                        while r + 2 <= r1 {
+                            let w2 = &w[r * cols_blocks..(r + 2) * cols_blocks];
+                            for t in 0..n_tok {
+                                // SAFETY: Disjoint `[t * rows_m + r .. + 2)` per worker.
+                                let dst = unsafe {
+                                    core::slice::from_raw_parts_mut(
+                                        (base_ptr as *mut f32).add(t * rows_m + r),
+                                        2,
+                                    )
+                                };
+                                (kt.gemv_q6_k_q8_k)(
+                                    w2,
+                                    &xq_ref[t * cols_blocks..(t + 1) * cols_blocks],
+                                    dst,
+                                    2,
+                                    cols_blocks,
+                                );
+                            }
+                            r += 2;
+                        }
+                        if r < r1 {
+                            let wr = &w[r * cols_blocks..(r + 1) * cols_blocks];
+                            for t in 0..n_tok {
+                                // SAFETY: Disjoint `[t * rows_m + r .. + 1)` per worker.
+                                let dst = unsafe {
+                                    core::slice::from_raw_parts_mut(
+                                        (base_ptr as *mut f32).add(t * rows_m + r),
+                                        1,
+                                    )
+                                };
+                                (kt.gemv_q6_k_q8_k)(
+                                    wr,
+                                    &xq_ref[t * cols_blocks..(t + 1) * cols_blocks],
+                                    dst,
+                                    1,
+                                    cols_blocks,
+                                );
+                            }
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+            };
+
+        pool.parallel_for(total, chunk, |s, e| {
+            if s < rows_a {
+                run_qk_batch(dtype_a, wa_bytes, rows_a, s, e.min(rows_a), oa_ptr);
+            }
+            if e > rows_a {
+                run_qk_batch(
+                    dtype_b,
+                    wb_bytes,
+                    rows_b,
+                    s.saturating_sub(rows_a),
+                    e - rows_a,
+                    ob_ptr,
+                );
             }
         });
         return;
@@ -4234,4 +4911,496 @@ pub fn mamba2_scan_parallel(
             }
         }
     });
+}
+
+/// Weight slices for a single active MoE expert slot passed to [`eval_moe_slots_parallel`].
+#[derive(Clone, Copy)]
+pub struct MoeExpertSlot<'a> {
+    pub gate: Option<(DType, &'a [u8])>,
+    pub up: (DType, &'a [u8]),
+    pub down: (DType, &'a [u8]),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MoeActQuant {
+    None,
+    Q8_0,
+    Q8_1,
+    Q8K,
+}
+
+#[inline]
+fn moe_act_quant_for(dt: DType, rows: usize, cols: usize, w_bytes: &[u8]) -> Option<MoeActQuant> {
+    if w_bytes.len() != rows * dt.row_bytes(cols) {
+        return None;
+    }
+    let ptr = w_bytes.as_ptr() as usize;
+    match dt {
+        DType::Q4_0 => (cols.is_multiple_of(QK4_0)
+            && ptr.is_multiple_of(core::mem::align_of::<BlockQ4_0>()))
+        .then_some(MoeActQuant::Q8_0),
+        DType::Q4_0x4 => (rows.is_multiple_of(4)
+            && cols.is_multiple_of(QK4_0)
+            && ptr.is_multiple_of(core::mem::align_of::<BlockQ4_0x4>()))
+        .then_some(MoeActQuant::Q8_0),
+        DType::Q4_1 => (cols.is_multiple_of(QK4_1)
+            && ptr.is_multiple_of(core::mem::align_of::<BlockQ4_1>()))
+        .then_some(MoeActQuant::Q8_1),
+        DType::Q5_1 => (cols.is_multiple_of(QK5_1)
+            && ptr.is_multiple_of(core::mem::align_of::<BlockQ5_1>()))
+        .then_some(MoeActQuant::Q8_1),
+        DType::Q8_0 => (cols.is_multiple_of(QK8_0)
+            && ptr.is_multiple_of(core::mem::align_of::<BlockQ8_0>()))
+        .then_some(MoeActQuant::Q8_0),
+        DType::Q4K => (cols.is_multiple_of(QK_K)
+            && ptr.is_multiple_of(core::mem::align_of::<BlockQ4K>()))
+        .then_some(MoeActQuant::Q8K),
+        DType::Q5K => (cols.is_multiple_of(QK_K)
+            && ptr.is_multiple_of(core::mem::align_of::<BlockQ5K>()))
+        .then_some(MoeActQuant::Q8K),
+        DType::Q6K => (cols.is_multiple_of(QK_K)
+            && ptr.is_multiple_of(core::mem::align_of::<BlockQ6K>()))
+        .then_some(MoeActQuant::Q8K),
+        DType::Q2_0 => (rows.is_multiple_of(16)
+            && cols.is_multiple_of(QK2_0)
+            && ptr.is_multiple_of(core::mem::align_of::<BlockQ2_0>()))
+        .then_some(MoeActQuant::Q8_0),
+        DType::TQ2_0 => (rows.is_multiple_of(16)
+            && cols.is_multiple_of(QK_K)
+            && ptr.is_multiple_of(core::mem::align_of::<BlockTQ2_0>()))
+        .then_some(MoeActQuant::Q8K),
+        DType::Iq2Xxs => (cols.is_multiple_of(QK_K)
+            && ptr.is_multiple_of(core::mem::align_of::<BlockIQ2XXS>()))
+        .then_some(MoeActQuant::Q8K),
+        DType::Iq3Xxs => (cols.is_multiple_of(QK_K)
+            && ptr.is_multiple_of(core::mem::align_of::<BlockIQ3XXS>()))
+        .then_some(MoeActQuant::Q8K),
+        DType::Iq4Nl => (cols.is_multiple_of(QK4_NL)
+            && ptr.is_multiple_of(core::mem::align_of::<BlockIQ4NL>()))
+        .then_some(MoeActQuant::Q8_0),
+        DType::NvFp4 => (cols.is_multiple_of(QK8_0)
+            && ptr.is_multiple_of(core::mem::align_of::<BlockNvFp4>()))
+        .then_some(MoeActQuant::Q8_0),
+        DType::F32 => ptr
+            .is_multiple_of(core::mem::align_of::<f32>())
+            .then_some(MoeActQuant::None),
+        DType::F16 | DType::BF16 => ptr
+            .is_multiple_of(core::mem::align_of::<u16>())
+            .then_some(MoeActQuant::None),
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn gemv_slice_prequant(
+    kt: &KernelTable,
+    dt: DType,
+    w_bytes: &[u8],
+    rows: usize,
+    cols: usize,
+    r0: usize,
+    r1: usize,
+    x_f32: &[f32],
+    x_q8_0: &[BlockQ8_0],
+    x_q8_1: &[BlockQ8_1],
+    x_q8_k: &[BlockQ8K],
+    out_slice: &mut [f32],
+) {
+    let len = r1 - r0;
+    if len == 0 {
+        return;
+    }
+    match dt {
+        DType::Q4_0 => {
+            let cb = cols / QK4_0;
+            // SAFETY: Validated in `moe_act_quant_for`; `BlockQ4_0` is `#[repr(C)]` POD.
+            let w = unsafe {
+                core::slice::from_raw_parts(w_bytes.as_ptr() as *const BlockQ4_0, rows * cb)
+            };
+            (kt.gemv_q4_0_q8_0)(&w[r0 * cb..r1 * cb], x_q8_0, out_slice, len, cb);
+        }
+        DType::Q4_0x4 => {
+            let cb = cols / QK4_0;
+            let g0 = r0 / 4;
+            let g1 = r1 / 4;
+            // SAFETY: Validated in `moe_act_quant_for`; `r0` and `r1` are multiples of 4.
+            let w = unsafe {
+                core::slice::from_raw_parts(w_bytes.as_ptr() as *const BlockQ4_0x4, (rows / 4) * cb)
+            };
+            (kt.gemv_q4_0x4_q8_0)(&w[g0 * cb..g1 * cb], x_q8_0, out_slice, len, cb);
+        }
+        DType::Q4_1 => {
+            let cb = cols / QK4_1;
+            // SAFETY: Validated in `moe_act_quant_for`; `BlockQ4_1` is `#[repr(C)]` POD.
+            let w = unsafe {
+                core::slice::from_raw_parts(w_bytes.as_ptr() as *const BlockQ4_1, rows * cb)
+            };
+            (kt.gemv_q4_1_q8_1)(&w[r0 * cb..r1 * cb], x_q8_1, out_slice, len, cb);
+        }
+        DType::Q5_1 => {
+            let cb = cols / QK5_1;
+            // SAFETY: Validated in `moe_act_quant_for`; `BlockQ5_1` is `#[repr(C)]` POD.
+            let w = unsafe {
+                core::slice::from_raw_parts(w_bytes.as_ptr() as *const BlockQ5_1, rows * cb)
+            };
+            (kt.gemv_q5_1_q8_1)(&w[r0 * cb..r1 * cb], x_q8_1, out_slice, len, cb);
+        }
+        DType::Q8_0 => {
+            let cb = cols / QK8_0;
+            // SAFETY: Validated in `moe_act_quant_for`; `BlockQ8_0` is `#[repr(C)]` POD.
+            let w = unsafe {
+                core::slice::from_raw_parts(w_bytes.as_ptr() as *const BlockQ8_0, rows * cb)
+            };
+            (kt.gemv_q8_0_q8_0)(&w[r0 * cb..r1 * cb], x_q8_0, out_slice, len, cb);
+        }
+        DType::Q4K => {
+            let cb = cols / QK_K;
+            // SAFETY: Validated in `moe_act_quant_for`; `BlockQ4K` is `#[repr(C)]` POD.
+            let w = unsafe {
+                core::slice::from_raw_parts(w_bytes.as_ptr() as *const BlockQ4K, rows * cb)
+            };
+            (kt.gemv_q4_k_q8_k)(&w[r0 * cb..r1 * cb], x_q8_k, out_slice, len, cb);
+        }
+        DType::Q5K => {
+            let cb = cols / QK_K;
+            // SAFETY: Validated in `moe_act_quant_for`; `BlockQ5K` is `#[repr(C)]` POD.
+            let w = unsafe {
+                core::slice::from_raw_parts(w_bytes.as_ptr() as *const BlockQ5K, rows * cb)
+            };
+            (kt.gemv_q5_k_q8_k)(&w[r0 * cb..r1 * cb], x_q8_k, out_slice, len, cb);
+        }
+        DType::Q6K => {
+            let cb = cols / QK_K;
+            // SAFETY: Validated in `moe_act_quant_for`; `BlockQ6K` is `#[repr(C)]` POD.
+            let w = unsafe {
+                core::slice::from_raw_parts(w_bytes.as_ptr() as *const BlockQ6K, rows * cb)
+            };
+            (kt.gemv_q6_k_q8_k)(&w[r0 * cb..r1 * cb], x_q8_k, out_slice, len, cb);
+        }
+        DType::Q2_0 => {
+            let cb = cols / QK2_0;
+            // SAFETY: Validated in `moe_act_quant_for`; `r0` and `r1` are multiples of 16.
+            let w = unsafe {
+                core::slice::from_raw_parts(w_bytes.as_ptr() as *const BlockQ2_0, rows * cb)
+            };
+            (kt.gemv_q2_0_q8_0)(&w[r0 * cb..r1 * cb], x_q8_0, out_slice, len, cb);
+        }
+        DType::TQ2_0 => {
+            let cb = cols / QK_K;
+            // SAFETY: Validated in `moe_act_quant_for`; `r0` and `r1` are multiples of 16.
+            let w = unsafe {
+                core::slice::from_raw_parts(w_bytes.as_ptr() as *const BlockTQ2_0, rows * cb)
+            };
+            (kt.gemv_tq2_0_q8_k)(&w[r0 * cb..r1 * cb], x_q8_k, out_slice, len, cb);
+        }
+        DType::Iq2Xxs => {
+            let cb = cols / QK_K;
+            // SAFETY: Validated in `moe_act_quant_for`; `BlockIQ2XXS` is `#[repr(C)]` POD.
+            let w = unsafe {
+                core::slice::from_raw_parts(w_bytes.as_ptr() as *const BlockIQ2XXS, rows * cb)
+            };
+            (kt.gemv_iq2_xxs_q8_k)(&w[r0 * cb..r1 * cb], x_q8_k, out_slice, len, cb);
+        }
+        DType::Iq3Xxs => {
+            let cb = cols / QK_K;
+            // SAFETY: Validated in `moe_act_quant_for`; `BlockIQ3XXS` is `#[repr(C)]` POD.
+            let w = unsafe {
+                core::slice::from_raw_parts(w_bytes.as_ptr() as *const BlockIQ3XXS, rows * cb)
+            };
+            (kt.gemv_iq3_xxs_q8_k)(&w[r0 * cb..r1 * cb], x_q8_k, out_slice, len, cb);
+        }
+        DType::Iq4Nl => {
+            let cb = cols / QK4_NL;
+            // SAFETY: Validated in `moe_act_quant_for`; `BlockIQ4NL` is `#[repr(C)]` POD.
+            let w = unsafe {
+                core::slice::from_raw_parts(w_bytes.as_ptr() as *const BlockIQ4NL, rows * cb)
+            };
+            (kt.gemv_iq4_nl_q8_0)(&w[r0 * cb..r1 * cb], x_q8_0, out_slice, len, cb);
+        }
+        DType::NvFp4 => {
+            let cb = cols / QK_NVFP4;
+            // SAFETY: Validated in `moe_act_quant_for`; `BlockNvFp4` is `#[repr(C)]` POD.
+            let w = unsafe {
+                core::slice::from_raw_parts(w_bytes.as_ptr() as *const BlockNvFp4, rows * cb)
+            };
+            (kt.gemv_nvfp4_q8_0)(&w[r0 * cb..r1 * cb], x_q8_0, out_slice, len, cb);
+        }
+        DType::F32 => {
+            // SAFETY: Validated in `moe_act_quant_for`.
+            let w =
+                unsafe { core::slice::from_raw_parts(w_bytes.as_ptr() as *const f32, rows * cols) };
+            for (i, y) in out_slice.iter_mut().enumerate() {
+                *y = generic::vec_dot_f32(&w[(r0 + i) * cols..(r0 + i + 1) * cols], x_f32);
+            }
+        }
+        DType::F16 => {
+            // SAFETY: Validated in `moe_act_quant_for`.
+            let w =
+                unsafe { core::slice::from_raw_parts(w_bytes.as_ptr() as *const u16, rows * cols) };
+            for (i, y) in out_slice.iter_mut().enumerate() {
+                *y = (kt.dot_f32_f16)(x_f32, &w[(r0 + i) * cols..(r0 + i + 1) * cols]);
+            }
+        }
+        DType::BF16 => {
+            // SAFETY: Validated in `moe_act_quant_for`.
+            let w =
+                unsafe { core::slice::from_raw_parts(w_bytes.as_ptr() as *const u16, rows * cols) };
+            for (i, y) in out_slice.iter_mut().enumerate() {
+                *y = (kt.dot_f32_bf16)(x_f32, &w[(r0 + i) * cols..(r0 + i + 1) * cols]);
+            }
+        }
+        _ => unreachable!(),
+    }
+}
+
+/// Evaluates all `k` (`slots.len()`) active MoE experts for a single token `xt[..n_embd]`
+/// in **two dynamic-chunked `ThreadPool` barriers** instead of `3 * k` sequential barriers:
+/// 1. Pre-quantizes `xt` **once** across all `k` experts (`Q8_0` / `Q8_1` / `Q8_K` as needed).
+/// 2. Barrier 1: evaluates all `k` experts' `gate` and `up` projections in `64`-row dynamic tiles
+///    across all worker threads (preserving full load balance on both homogeneous and big.LITTLE CPUs).
+/// 3. Applies SwiGLU / SiLU and quantizes each expert's intermediate vector (`[n_ff_exp]`).
+/// 4. Barrier 2: evaluates all `k` experts' `down` projections into `exp_out_all[..k * n_embd]`
+///    in `64`-row dynamic tiles (`0-ULP` bit-exact with sequential `matvec_f32`).
+///
+/// Returns `false` without mutating any output buffer if any tensor dtype or scratch capacity
+/// cannot be handled by the fastpath, allowing the caller to fall back cleanly.
+#[allow(clippy::too_many_arguments)]
+pub fn eval_moe_slots_parallel(
+    pool: &ThreadPool,
+    kt: &KernelTable,
+    slots: &[MoeExpertSlot<'_>],
+    xt: &[f32],
+    n_embd: usize,
+    n_ff_exp: usize,
+    scratch: &mut MatvecScratch,
+    exp_gate_all: &mut [f32],
+    exp_up_all: &mut [f32],
+    exp_out_all: &mut [f32],
+) -> bool {
+    let k = slots.len();
+    if k == 0 || n_embd == 0 || n_ff_exp == 0 || xt.len() < n_embd {
+        return false;
+    }
+    if exp_gate_all.len() < k * n_ff_exp
+        || exp_up_all.len() < k * n_ff_exp
+        || exp_out_all.len() < k * n_embd
+    {
+        return false;
+    }
+
+    let mut need_in_q8_0 = false;
+    let mut need_in_q8_1 = false;
+    let mut need_in_q8_k = false;
+    let mut need_ff_q8_0 = false;
+    let mut need_ff_q8_1 = false;
+    let mut need_ff_q8_k = false;
+
+    for s in slots {
+        if let Some((g_dt, g_b)) = s.gate {
+            match moe_act_quant_for(g_dt, n_ff_exp, n_embd, g_b) {
+                Some(MoeActQuant::Q8_0) => need_in_q8_0 = true,
+                Some(MoeActQuant::Q8_1) => need_in_q8_1 = true,
+                Some(MoeActQuant::Q8K) => need_in_q8_k = true,
+                Some(MoeActQuant::None) => {}
+                None => return false,
+            }
+        }
+        match moe_act_quant_for(s.up.0, n_ff_exp, n_embd, s.up.1) {
+            Some(MoeActQuant::Q8_0) => need_in_q8_0 = true,
+            Some(MoeActQuant::Q8_1) => need_in_q8_1 = true,
+            Some(MoeActQuant::Q8K) => need_in_q8_k = true,
+            Some(MoeActQuant::None) => {}
+            None => return false,
+        }
+        match moe_act_quant_for(s.down.0, n_embd, n_ff_exp, s.down.1) {
+            Some(MoeActQuant::Q8_0) => need_ff_q8_0 = true,
+            Some(MoeActQuant::Q8_1) => need_ff_q8_1 = true,
+            Some(MoeActQuant::Q8K) => need_ff_q8_k = true,
+            Some(MoeActQuant::None) => {}
+            None => return false,
+        }
+    }
+
+    let in_b32 = if need_in_q8_0 || need_in_q8_1 {
+        n_embd / QK8_0
+    } else {
+        0
+    };
+    let in_b256 = if need_in_q8_k { n_embd / QK_K } else { 0 };
+    let ff_b32 = if need_ff_q8_0 || need_ff_q8_1 {
+        n_ff_exp / QK8_0
+    } else {
+        0
+    };
+    let ff_b256 = if need_ff_q8_k { n_ff_exp / QK_K } else { 0 };
+
+    let need_total_q8_0 =
+        (if need_in_q8_0 { in_b32 } else { 0 }) + (if need_ff_q8_0 { k * ff_b32 } else { 0 });
+    let need_total_q8_1 =
+        (if need_in_q8_1 { in_b32 } else { 0 }) + (if need_ff_q8_1 { k * ff_b32 } else { 0 });
+    let need_total_q8_k =
+        (if need_in_q8_k { in_b256 } else { 0 }) + (if need_ff_q8_k { k * ff_b256 } else { 0 });
+
+    if scratch.q8_0.len() < need_total_q8_0
+        || scratch.q8_1.len() < need_total_q8_1
+        || scratch.q8_k.len() < need_total_q8_k
+    {
+        return false;
+    }
+
+    let xt = &xt[..n_embd];
+    let in_off_0 = if need_in_q8_0 { in_b32 } else { 0 };
+    let in_off_1 = if need_in_q8_1 { in_b32 } else { 0 };
+    let in_off_k = if need_in_q8_k { in_b256 } else { 0 };
+
+    let (in_q8_0_mut, rest_q8_0) = scratch.q8_0.split_at_mut(in_off_0);
+    let (in_q8_1_mut, rest_q8_1) = scratch.q8_1.split_at_mut(in_off_1);
+    let (in_q8_k_mut, rest_q8_k) = scratch.q8_k.split_at_mut(in_off_k);
+
+    if need_in_q8_0 {
+        (kt.quantize_q8_0)(xt, in_q8_0_mut);
+    }
+    if need_in_q8_1 {
+        (kt.quantize_q8_1)(xt, in_q8_1_mut);
+    }
+    if need_in_q8_k {
+        (kt.quantize_q8_k)(xt, in_q8_k_mut);
+    }
+
+    let in_q8_0: &[BlockQ8_0] = in_q8_0_mut;
+    let in_q8_1: &[BlockQ8_1] = in_q8_1_mut;
+    let in_q8_k: &[BlockQ8K] = in_q8_k_mut;
+
+    const TILE_ROWS: usize = 64;
+    let tiles_ff = n_ff_exp.div_ceil(TILE_ROWS);
+    let total_gu_tiles = k * 2 * tiles_ff;
+    let gate_ptr = exp_gate_all.as_mut_ptr() as usize;
+    let up_ptr = exp_up_all.as_mut_ptr() as usize;
+
+    // Barrier 1: all `k` experts' `gate` + `up` projections in 64-row tiles
+    pool.parallel_for(total_gu_tiles, 1, |idx0, idx1| {
+        for idx in idx0..idx1 {
+            let pair_idx = idx / 2;
+            let is_up = (idx & 1) != 0;
+            let s = pair_idx / tiles_ff;
+            let t = pair_idx % tiles_ff;
+            let r0 = t * TILE_ROWS;
+            let r1 = ((t + 1) * TILE_ROWS).min(n_ff_exp);
+            let len = r1 - r0;
+            let slot = &slots[s];
+            if !is_up {
+                if let Some((g_dt, g_b)) = slot.gate {
+                    // SAFETY: Disjoint `[s * n_ff_exp + r0 .. + len)` in `exp_gate_all`.
+                    let dst = unsafe {
+                        core::slice::from_raw_parts_mut(
+                            (gate_ptr as *mut f32).add(s * n_ff_exp + r0),
+                            len,
+                        )
+                    };
+                    gemv_slice_prequant(
+                        kt, g_dt, g_b, n_ff_exp, n_embd, r0, r1, xt, in_q8_0, in_q8_1, in_q8_k, dst,
+                    );
+                }
+            } else {
+                let target_base = if slot.gate.is_some() {
+                    up_ptr
+                } else {
+                    gate_ptr
+                };
+                // SAFETY: Disjoint `[s * n_ff_exp + r0 .. + len)` in `exp_up_all` (or `exp_gate_all` when `gate` is `None`).
+                let dst = unsafe {
+                    core::slice::from_raw_parts_mut(
+                        (target_base as *mut f32).add(s * n_ff_exp + r0),
+                        len,
+                    )
+                };
+                gemv_slice_prequant(
+                    kt, slot.up.0, slot.up.1, n_ff_exp, n_embd, r0, r1, xt, in_q8_0, in_q8_1,
+                    in_q8_k, dst,
+                );
+            }
+        }
+    });
+
+    // Activation + per-slot `down` input quantization
+    for (s, slot) in slots.iter().enumerate() {
+        let g_slice = &mut exp_gate_all[s * n_ff_exp..(s + 1) * n_ff_exp];
+        if slot.gate.is_some() {
+            let u_slice = &exp_up_all[s * n_ff_exp..(s + 1) * n_ff_exp];
+            swiglu_inplace(g_slice, u_slice);
+        } else {
+            for v in g_slice.iter_mut() {
+                let x = *v;
+                *v = x / (1.0 + (-x).exp());
+            }
+        }
+        match moe_act_quant_for(slot.down.0, n_embd, n_ff_exp, slot.down.1) {
+            Some(MoeActQuant::Q8_0) => {
+                (kt.quantize_q8_0)(g_slice, &mut rest_q8_0[s * ff_b32..(s + 1) * ff_b32]);
+            }
+            Some(MoeActQuant::Q8_1) => {
+                (kt.quantize_q8_1)(g_slice, &mut rest_q8_1[s * ff_b32..(s + 1) * ff_b32]);
+            }
+            Some(MoeActQuant::Q8K) => {
+                (kt.quantize_q8_k)(g_slice, &mut rest_q8_k[s * ff_b256..(s + 1) * ff_b256]);
+            }
+            Some(MoeActQuant::None) | None => {}
+        }
+    }
+
+    let ff_q8_0_ref: &[BlockQ8_0] = rest_q8_0;
+    let ff_q8_1_ref: &[BlockQ8_1] = rest_q8_1;
+    let ff_q8_k_ref: &[BlockQ8K] = rest_q8_k;
+    let exp_gate_ref: &[f32] = &exp_gate_all[..k * n_ff_exp];
+    let out_ptr = exp_out_all.as_mut_ptr() as usize;
+    let tiles_out = n_embd.div_ceil(TILE_ROWS);
+    let total_down_tiles = k * tiles_out;
+
+    // Barrier 2: all `k` experts' `down` projections in 64-row tiles
+    pool.parallel_for(total_down_tiles, 1, |idx0, idx1| {
+        for idx in idx0..idx1 {
+            let s = idx / tiles_out;
+            let t = idx % tiles_out;
+            let r0 = t * TILE_ROWS;
+            let r1 = ((t + 1) * TILE_ROWS).min(n_embd);
+            let len = r1 - r0;
+            let slot = &slots[s];
+            // SAFETY: Disjoint `[s * n_embd + r0 .. + len)` in `exp_out_all`.
+            let dst = unsafe {
+                core::slice::from_raw_parts_mut((out_ptr as *mut f32).add(s * n_embd + r0), len)
+            };
+            let s_q8_0 = if need_ff_q8_0 {
+                &ff_q8_0_ref[s * ff_b32..(s + 1) * ff_b32]
+            } else {
+                &[]
+            };
+            let s_q8_1 = if need_ff_q8_1 {
+                &ff_q8_1_ref[s * ff_b32..(s + 1) * ff_b32]
+            } else {
+                &[]
+            };
+            let s_q8_k = if need_ff_q8_k {
+                &ff_q8_k_ref[s * ff_b256..(s + 1) * ff_b256]
+            } else {
+                &[]
+            };
+            gemv_slice_prequant(
+                kt,
+                slot.down.0,
+                slot.down.1,
+                n_embd,
+                n_ff_exp,
+                r0,
+                r1,
+                &exp_gate_ref[s * n_ff_exp..(s + 1) * n_ff_exp],
+                s_q8_0,
+                s_q8_1,
+                s_q8_k,
+                dst,
+            );
+        }
+    });
+
+    true
 }

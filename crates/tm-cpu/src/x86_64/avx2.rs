@@ -17,8 +17,8 @@
 
 use core::arch::x86_64::*;
 use tm_core::{
-    BlockNvFp4, BlockQ4_0, BlockQ4_0x4, BlockQ5_1, BlockQ5K, BlockQ8_0, BlockQ8_1, BlockQ8K, QK8_0,
-    UE4M3_TO_F32_LUT, f16_to_f32, unpack_q5k_scales_mins,
+    BlockNvFp4, BlockQ4_0, BlockQ4_0x4, BlockQ4K, BlockQ5_1, BlockQ5K, BlockQ8_0, BlockQ8_1,
+    BlockQ8K, QK8_0, UE4M3_TO_F32_LUT, f16_to_f32, unpack_q5k_scales_mins,
 };
 
 use crate::generic;
@@ -1986,6 +1986,202 @@ pub unsafe fn gemm_nvfp4_q8_0(
                 rows,
                 cols_blocks,
             );
+        }
+    }
+}
+
+/// `AVX2` `vec_dot_q4_k_q8_k` (`0-ULP` bit-exact with `generic::vec_dot_q4_k_q8_k`).
+///
+/// # Safety
+/// Caller must ensure `avx2` CPU feature is supported.
+#[target_feature(enable = "avx2")]
+pub unsafe fn vec_dot_q4_k_q8_k(x: &[BlockQ4K], y: &[BlockQ8K]) -> f32 {
+    debug_assert_eq!(x.len(), y.len());
+    let mut sumf = 0.0f32;
+    let m0f = _mm256_set1_epi8(0x0F);
+    let ones16 = _mm256_set1_epi16(1);
+
+    // SAFETY: `BlockQ4K.qs` is 128B, `BlockQ8K.qs` is 256B, `bsums` is 32B.
+    unsafe {
+        for (bx, by) in x.iter().zip(y.iter()) {
+            let (sc, mins) = unpack_q5k_scales_mins(&bx.scales);
+            let bsums = _mm256_loadu_si256(by.bsums.as_ptr().cast::<__m256i>());
+            let mins16 = _mm256_set_epi16(
+                mins[7] as i16,
+                mins[7] as i16,
+                mins[6] as i16,
+                mins[6] as i16,
+                mins[5] as i16,
+                mins[5] as i16,
+                mins[4] as i16,
+                mins[4] as i16,
+                mins[3] as i16,
+                mins[3] as i16,
+                mins[2] as i16,
+                mins[2] as i16,
+                mins[1] as i16,
+                mins[1] as i16,
+                mins[0] as i16,
+                mins[0] as i16,
+            );
+            let sumi_mins = hsum_epi32_avx2(_mm256_madd_epi16(bsums, mins16));
+
+            let mut sumi: i32 = 0;
+            for chunk in 0..4usize {
+                let ql = _mm256_loadu_si256(bx.qs.as_ptr().add(chunk * 32).cast::<__m256i>());
+                let q8_lo = _mm256_loadu_si256(by.qs.as_ptr().add(chunk * 64).cast::<__m256i>());
+                let q8_hi =
+                    _mm256_loadu_si256(by.qs.as_ptr().add(chunk * 64 + 32).cast::<__m256i>());
+
+                let q4_lo = _mm256_and_si256(ql, m0f);
+                let q4_hi = _mm256_and_si256(_mm256_srli_epi16::<4>(ql), m0f);
+
+                let dot_lo = hsum_epi32_avx2(_mm256_madd_epi16(
+                    _mm256_maddubs_epi16(q4_lo, q8_lo),
+                    ones16,
+                ));
+                let dot_hi = hsum_epi32_avx2(_mm256_madd_epi16(
+                    _mm256_maddubs_epi16(q4_hi, q8_hi),
+                    ones16,
+                ));
+                sumi += (sc[2 * chunk] as i32) * dot_lo + (sc[2 * chunk + 1] as i32) * dot_hi;
+            }
+
+            let d = f16_to_f32(bx.d) * by.d;
+            let dmin = f16_to_f32(bx.dmin) * by.d;
+            sumf += d * (sumi as f32) - dmin * (sumi_mins as f32);
+        }
+    }
+    sumf
+}
+
+/// 4-row unrolled `AVX2` `gemv_q4_k_q8_k` (`0-ULP` bit-exact with `generic::gemv_q4_k_q8_k`).
+///
+/// # Safety
+/// Caller must ensure `avx2` CPU feature is supported.
+#[target_feature(enable = "avx2")]
+pub unsafe fn gemv_q4_k_q8_k(
+    w: &[BlockQ4K],
+    x: &[BlockQ8K],
+    out: &mut [f32],
+    rows: usize,
+    cols_blocks: usize,
+) {
+    assert_eq!(w.len(), rows * cols_blocks);
+    assert_eq!(x.len(), cols_blocks);
+    assert_eq!(out.len(), rows);
+    let m0f = _mm256_set1_epi8(0x0F);
+    let ones16 = _mm256_set1_epi16(1);
+
+    // SAFETY: `avx2` guaranteed by caller; all row and block slices are bounded above.
+    unsafe {
+        let mut r = 0usize;
+        while r + 4 <= rows {
+            let w0 = &w[r * cols_blocks..(r + 1) * cols_blocks];
+            let w1 = &w[(r + 1) * cols_blocks..(r + 2) * cols_blocks];
+            let w2 = &w[(r + 2) * cols_blocks..(r + 3) * cols_blocks];
+            let w3 = &w[(r + 3) * cols_blocks..(r + 4) * cols_blocks];
+            let mut sum0 = 0.0f32;
+            let mut sum1 = 0.0f32;
+            let mut sum2 = 0.0f32;
+            let mut sum3 = 0.0f32;
+
+            for ib in 0..cols_blocks {
+                let by = x.get_unchecked(ib);
+                let bsums = _mm256_loadu_si256(by.bsums.as_ptr().cast::<__m256i>());
+
+                macro_rules! eval_row_sb {
+                    ($bx:expr) => {{
+                        let (sc, mins) = unpack_q5k_scales_mins(&$bx.scales);
+                        let mins16 = _mm256_set_epi16(
+                            mins[7] as i16,
+                            mins[7] as i16,
+                            mins[6] as i16,
+                            mins[6] as i16,
+                            mins[5] as i16,
+                            mins[5] as i16,
+                            mins[4] as i16,
+                            mins[4] as i16,
+                            mins[3] as i16,
+                            mins[3] as i16,
+                            mins[2] as i16,
+                            mins[2] as i16,
+                            mins[1] as i16,
+                            mins[1] as i16,
+                            mins[0] as i16,
+                            mins[0] as i16,
+                        );
+                        (sc, hsum_epi32_avx2(_mm256_madd_epi16(bsums, mins16)))
+                    }};
+                }
+
+                let bx0 = w0.get_unchecked(ib);
+                let bx1 = w1.get_unchecked(ib);
+                let bx2 = w2.get_unchecked(ib);
+                let bx3 = w3.get_unchecked(ib);
+                let (sc0, mins_sum0) = eval_row_sb!(bx0);
+                let (sc1, mins_sum1) = eval_row_sb!(bx1);
+                let (sc2, mins_sum2) = eval_row_sb!(bx2);
+                let (sc3, mins_sum3) = eval_row_sb!(bx3);
+
+                let mut sumi0 = 0i32;
+                let mut sumi1 = 0i32;
+                let mut sumi2 = 0i32;
+                let mut sumi3 = 0i32;
+
+                for chunk in 0..4usize {
+                    let q8_lo =
+                        _mm256_loadu_si256(by.qs.as_ptr().add(chunk * 64).cast::<__m256i>());
+                    let q8_hi =
+                        _mm256_loadu_si256(by.qs.as_ptr().add(chunk * 64 + 32).cast::<__m256i>());
+
+                    macro_rules! step_q4k_avx2 {
+                        ($bx:expr, $sc:expr, $sumi:expr) => {{
+                            let ql = _mm256_loadu_si256(
+                                $bx.qs.as_ptr().add(chunk * 32).cast::<__m256i>(),
+                            );
+                            let q4_lo = _mm256_and_si256(ql, m0f);
+                            let q4_hi = _mm256_and_si256(_mm256_srli_epi16::<4>(ql), m0f);
+                            let dot_lo = hsum_epi32_avx2(_mm256_madd_epi16(
+                                _mm256_maddubs_epi16(q4_lo, q8_lo),
+                                ones16,
+                            ));
+                            let dot_hi = hsum_epi32_avx2(_mm256_madd_epi16(
+                                _mm256_maddubs_epi16(q4_hi, q8_hi),
+                                ones16,
+                            ));
+                            $sumi += ($sc[2 * chunk] as i32) * dot_lo
+                                + ($sc[2 * chunk + 1] as i32) * dot_hi;
+                        }};
+                    }
+
+                    step_q4k_avx2!(bx0, sc0, sumi0);
+                    step_q4k_avx2!(bx1, sc1, sumi1);
+                    step_q4k_avx2!(bx2, sc2, sumi2);
+                    step_q4k_avx2!(bx3, sc3, sumi3);
+                }
+
+                sum0 += (f16_to_f32(bx0.d) * by.d) * (sumi0 as f32)
+                    - (f16_to_f32(bx0.dmin) * by.d) * (mins_sum0 as f32);
+                sum1 += (f16_to_f32(bx1.d) * by.d) * (sumi1 as f32)
+                    - (f16_to_f32(bx1.dmin) * by.d) * (mins_sum1 as f32);
+                sum2 += (f16_to_f32(bx2.d) * by.d) * (sumi2 as f32)
+                    - (f16_to_f32(bx2.dmin) * by.d) * (mins_sum2 as f32);
+                sum3 += (f16_to_f32(bx3.d) * by.d) * (sumi3 as f32)
+                    - (f16_to_f32(bx3.dmin) * by.d) * (mins_sum3 as f32);
+            }
+
+            *out.get_unchecked_mut(r) = sum0;
+            *out.get_unchecked_mut(r + 1) = sum1;
+            *out.get_unchecked_mut(r + 2) = sum2;
+            *out.get_unchecked_mut(r + 3) = sum3;
+            r += 4;
+        }
+
+        while r < rows {
+            *out.get_unchecked_mut(r) =
+                vec_dot_q4_k_q8_k(&w[r * cols_blocks..(r + 1) * cols_blocks], x);
+            r += 1;
         }
     }
 }

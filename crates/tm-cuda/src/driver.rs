@@ -96,6 +96,7 @@ type FnCuFuncSetAttribute = unsafe extern "C" fn(CUfunction, c_int, c_int) -> CU
 type FnCuStreamCreate = unsafe extern "C" fn(*mut CUstream, c_uint) -> CUresult;
 type FnCuStreamDestroyV2 = unsafe extern "C" fn(CUstream) -> CUresult;
 type FnCuStreamSynchronize = unsafe extern "C" fn(CUstream) -> CUresult;
+type FnCuStreamWaitEvent = unsafe extern "C" fn(CUstream, CUevent, c_uint) -> CUresult;
 type FnCuStreamSetAttribute =
     unsafe extern "C" fn(CUstream, c_int, *const CuAccessPolicyWindowAttr) -> CUresult;
 type FnCuEventCreate = unsafe extern "C" fn(*mut CUevent, c_uint) -> CUresult;
@@ -163,6 +164,7 @@ pub(crate) struct CudaDriver {
     pub cu_stream_create: FnCuStreamCreate,
     pub cu_stream_destroy: FnCuStreamDestroyV2,
     pub cu_stream_synchronize: FnCuStreamSynchronize,
+    pub cu_stream_wait_event: Option<FnCuStreamWaitEvent>,
     pub cu_stream_set_attribute: Option<FnCuStreamSetAttribute>,
     pub cu_event_create: FnCuEventCreate,
     pub cu_event_destroy: FnCuEventDestroyV2,
@@ -258,6 +260,7 @@ impl CudaDriver {
                 cu_stream_create: load_sym(&lib, b"cuStreamCreate\0")?,
                 cu_stream_destroy: load_sym(&lib, b"cuStreamDestroy_v2\0")?,
                 cu_stream_synchronize: load_sym(&lib, b"cuStreamSynchronize\0")?,
+                cu_stream_wait_event: load_sym(&lib, b"cuStreamWaitEvent\0").ok(),
                 cu_stream_set_attribute: load_sym(&lib, b"cuStreamSetAttribute\0").ok(),
                 cu_event_create: load_sym(&lib, b"cuEventCreate\0")?,
                 cu_event_destroy: load_sym(&lib, b"cuEventDestroy_v2\0")?,
@@ -361,6 +364,9 @@ struct CudaInner {
     ctx: CUcontext,
     module: CUmodule,
     stream: CUstream,
+    aux_stream: CUstream,
+    fork_event: CUevent,
+    join_event: CUevent,
     info: CudaDeviceInfo,
 }
 
@@ -372,9 +378,19 @@ unsafe impl Sync for CudaInner {}
 
 impl Drop for CudaInner {
     fn drop(&mut self) {
-        // SAFETY: Releases stream, PTX module, and primary context refcount in reverse order.
+        // SAFETY: Releases events, streams, PTX module, and primary context refcount in reverse order.
         unsafe {
             let _ = (self.drv.cu_ctx_set_current)(self.ctx);
+            if !self.fork_event.is_null() {
+                let _ = (self.drv.cu_event_destroy)(self.fork_event);
+            }
+            if !self.join_event.is_null() {
+                let _ = (self.drv.cu_event_destroy)(self.join_event);
+            }
+            if !self.aux_stream.is_null() {
+                let _ = (self.drv.cu_stream_synchronize)(self.aux_stream);
+                let _ = (self.drv.cu_stream_destroy)(self.aux_stream);
+            }
             if !self.stream.is_null() {
                 let _ = (self.drv.cu_stream_synchronize)(self.stream);
                 let _ = (self.drv.cu_stream_destroy)(self.stream);
@@ -391,7 +407,13 @@ impl Drop for CudaInner {
 #[derive(Clone)]
 pub struct CudaContext {
     inner: Arc<CudaInner>,
+    stream_override: CUstream,
 }
+
+// SAFETY: `CudaContext` wraps thread-safe `Arc<CudaInner>` and an opaque driver `CUstream` handle.
+unsafe impl Send for CudaContext {}
+// SAFETY: Driver stream/event operations bind `CUcontext` before dispatching to thread-safe CUDA Driver APIs.
+unsafe impl Sync for CudaContext {}
 
 const EMBEDDED_PTX_SM75: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/cuda_ops.ptx"));
 const EMBEDDED_PTX_SM80: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/cuda_ops_sm80.ptx"));
@@ -531,12 +553,31 @@ impl CudaContext {
         }
 
         let mut stream: CUstream = ptr::null_mut();
-        // SAFETY: Context is current; `CU_STREAM_DEFAULT = 0` guarantees stream ordering with `cuMemsetD8_v2`.
+        let mut aux_stream: CUstream = ptr::null_mut();
+        let mut fork_event: CUevent = ptr::null_mut();
+        let mut join_event: CUevent = ptr::null_mut();
+        // SAFETY: Context is current; `CU_STREAM_NON_BLOCKING = 1` + `CU_EVENT_DISABLE_TIMING = 2`
+        // enable low-overhead CUDA Graph multi-stream fork-join capture.
         unsafe {
             if let Err(e) = drv.check("cuStreamCreate", (drv.cu_stream_create)(&mut stream, 0)) {
                 let _ = (drv.cu_module_unload)(module);
                 let _ = (drv.cu_device_primary_ctx_release)(dev);
                 return Err(e);
+            }
+            if drv.cu_stream_wait_event.is_some() {
+                let s_ok = (drv.cu_stream_create)(&mut aux_stream, 1) == CUDA_SUCCESS;
+                let f_ok = s_ok && (drv.cu_event_create)(&mut fork_event, 2) == CUDA_SUCCESS;
+                let j_ok = f_ok && (drv.cu_event_create)(&mut join_event, 2) == CUDA_SUCCESS;
+                if !j_ok {
+                    if !fork_event.is_null() {
+                        let _ = (drv.cu_event_destroy)(fork_event);
+                        fork_event = ptr::null_mut();
+                    }
+                    if !aux_stream.is_null() {
+                        let _ = (drv.cu_stream_destroy)(aux_stream);
+                        aux_stream = ptr::null_mut();
+                    }
+                }
             }
         }
 
@@ -564,8 +605,12 @@ impl CudaContext {
                 ctx,
                 module,
                 stream,
+                aux_stream,
+                fork_event,
+                join_event,
                 info,
             }),
+            stream_override: ptr::null_mut(),
         })
     }
 
@@ -973,10 +1018,69 @@ impl CudaContext {
 
     #[inline]
     pub fn stream(&self) -> CUstream {
-        self.inner.stream
+        if self.stream_override.is_null() {
+            self.inner.stream
+        } else {
+            self.stream_override
+        }
     }
 
-    /// Validates block size & shared memory limits and launches `func` on the context's stream.
+    /// Forks execution from the primary stream onto `aux_stream` using a capture-safe CUDA event
+    /// (`cuEventRecord` + `cuStreamWaitEvent`), returning an `aux_stream`-bound [`CudaContext`]
+    /// so independent HBM2e work (e.g. `SharedExpert`) runs concurrently with PCIe-bound MoE work.
+    pub fn fork_aux_stream(&self) -> Result<Option<Self>, CudaError> {
+        if !self.stream_override.is_null()
+            || self.inner.aux_stream.is_null()
+            || self.inner.fork_event.is_null()
+            || self.inner.join_event.is_null()
+        {
+            return Ok(None);
+        }
+        let Some(wait_fn) = self.inner.drv.cu_stream_wait_event else {
+            return Ok(None);
+        };
+        self.bind_current()?;
+        // SAFETY: Valid context, streams, and `CU_EVENT_DISABLE_TIMING` event handles.
+        unsafe {
+            self.inner.drv.check(
+                "cuEventRecord(fork)",
+                (self.inner.drv.cu_event_record)(self.inner.fork_event, self.inner.stream),
+            )?;
+            self.inner.drv.check(
+                "cuStreamWaitEvent(fork)",
+                wait_fn(self.inner.aux_stream, self.inner.fork_event, 0),
+            )?;
+        }
+        Ok(Some(Self {
+            inner: self.inner.clone(),
+            stream_override: self.inner.aux_stream,
+        }))
+    }
+
+    /// Joins `aux_stream` back into the primary stream (`cuEventRecord` on `aux_stream` +
+    /// `cuStreamWaitEvent` on `stream`), satisfying CUDA Graph's single-origin/single-sink rule.
+    pub fn join_aux_stream(&self) -> Result<(), CudaError> {
+        if self.inner.aux_stream.is_null() || self.inner.join_event.is_null() {
+            return Ok(());
+        }
+        let Some(wait_fn) = self.inner.drv.cu_stream_wait_event else {
+            return Ok(());
+        };
+        self.bind_current()?;
+        // SAFETY: Valid context, streams, and `CU_EVENT_DISABLE_TIMING` event handles.
+        unsafe {
+            self.inner.drv.check(
+                "cuEventRecord(join)",
+                (self.inner.drv.cu_event_record)(self.inner.join_event, self.inner.aux_stream),
+            )?;
+            self.inner.drv.check(
+                "cuStreamWaitEvent(join)",
+                wait_fn(self.inner.stream, self.inner.join_event, 0),
+            )
+        }
+    }
+
+    /// Validates block size & shared memory limits and launches `func` on the context's active stream.
     ///
     /// # Safety
     /// `func` must belong to `self`'s loaded PTX module and `params` must point to live argument
@@ -1010,6 +1114,7 @@ impl CudaContext {
             });
         }
         self.bind_current()?;
+        let target_stream = self.stream();
         // SAFETY: Caller guarantees `params` points to valid kernel argument storage matching `func`'s PTX signature.
         unsafe {
             self.inner.drv.check(
@@ -1023,7 +1128,7 @@ impl CudaContext {
                     block.1,
                     block.2,
                     shared_mem_bytes,
-                    self.inner.stream,
+                    target_stream,
                     params.as_mut_ptr(),
                     ptr::null_mut(),
                 ),
