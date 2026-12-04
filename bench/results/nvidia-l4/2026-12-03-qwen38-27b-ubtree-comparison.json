@@ -1,0 +1,3431 @@
+{
+  "environment": {
+    "date": "2026-12-03",
+    "gpu": "NVIDIA L4, 580.82.07, 23034 MiB, 16.91 W",
+    "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+    "cpu_threads": 12,
+    "max_ctx": 2048,
+    "n_predict": 128,
+    "runs": 3,
+    "models": {
+      "target": {
+        "file": "Qwen3.8-27B-Q4_0.gguf",
+        "bytes": 16056478688
+      },
+      "ubtree_q8_0": {
+        "file": "Qwen3.8-27B-UBTree-dflash-q8_0.gguf",
+        "bytes": 1960899744
+      },
+      "ubtree_q4_0": {
+        "file": "Qwen3.8-27B-UBTree-dflash-q4_0.gguf",
+        "bytes": 1108931744
+      }
+    },
+    "strata_0_1_72_check": "UNSUPPORTED: strata generate: --native requires --ple-gguf (the PLE key is native too), and no shard of the model holds per_layer_token_embd.weight"
+  },
+  "workloads": {
+    "bench512": {
+      "n_tokens": 512
+    },
+    "p_code": {
+      "n_tokens": 107
+    },
+    "p_math": {
+      "n_tokens": 100
+    },
+    "p_json": {
+      "n_tokens": 234
+    }
+  },
+  "configs": {
+    "tinymodel_pure": {
+      "engine": "tinymodel",
+      "config": "tinymodel_pure",
+      "spec_mode": "off",
+      "draft_max": 1,
+      "draft_gguf": null,
+      "load_s": 4.48,
+      "wall_s": 131.4,
+      "gpu": {
+        "vram_peak_mib": 16606.0,
+        "vram_median_mib": 16606.0,
+        "power_avg_w": 69.75,
+        "power_peak_w": 77.43,
+        "temp_max_c": 69.0,
+        "sm_mhz_avg": 1539.1,
+        "gpu_util_avg": 95.7,
+        "n_samples": 456
+      },
+      "workloads": {
+        "bench512": {
+          "n_pp": 512,
+          "n_gen": 128,
+          "pp_tps_median": 232.53,
+          "pp_tps_min": 232.25,
+          "pp_tps_max": 233.34,
+          "pp_ms_median": 2201.91,
+          "tg_tps_median": 13.3,
+          "tg_tps_min": 13.28,
+          "tg_tps_max": 13.31,
+          "tg_ms_per_tok_median": 75.19,
+          "draft_n_median": 0,
+          "draft_accepted_median": 0,
+          "accept_rate_pct": 0.0,
+          "mean_tokens_per_step_est": 1.0,
+          "greedy_hashes": [
+            "3950783980ea4daa"
+          ],
+          "runs": [
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 2204.48,
+              "pp_tps": 232.25,
+              "tg_ms": 9616.44,
+              "tg_tps": 13.31,
+              "draft_n": 0,
+              "draft_accepted": 0,
+              "greedy_hash": "3950783980ea4daa",
+              "weights_mode": "device-vram"
+            },
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 2194.22,
+              "pp_tps": 233.34,
+              "tg_ms": 9625.89,
+              "tg_tps": 13.3,
+              "draft_n": 0,
+              "draft_accepted": 0,
+              "greedy_hash": "3950783980ea4daa",
+              "weights_mode": "device-vram"
+            },
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 2201.91,
+              "pp_tps": 232.53,
+              "tg_ms": 9637.97,
+              "tg_tps": 13.28,
+              "draft_n": 0,
+              "draft_accepted": 0,
+              "greedy_hash": "3950783980ea4daa",
+              "weights_mode": "device-vram"
+            }
+          ]
+        },
+        "p_code": {
+          "n_pp": 107,
+          "n_gen": 128,
+          "pp_tps_median": 190.55,
+          "pp_tps_min": 187.75,
+          "pp_tps_max": 192.3,
+          "pp_ms_median": 561.55,
+          "tg_tps_median": 14.45,
+          "tg_tps_min": 14.44,
+          "tg_tps_max": 14.45,
+          "tg_ms_per_tok_median": 69.2,
+          "draft_n_median": 0,
+          "draft_accepted_median": 0,
+          "accept_rate_pct": 0.0,
+          "mean_tokens_per_step_est": 1.0,
+          "greedy_hashes": [
+            "e4cdc7b19b9f9976"
+          ],
+          "runs": [
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 569.9,
+              "pp_tps": 187.75,
+              "tg_ms": 8856.97,
+              "tg_tps": 14.45,
+              "draft_n": 0,
+              "draft_accepted": 0,
+              "greedy_hash": "e4cdc7b19b9f9976",
+              "weights_mode": "device-vram"
+            },
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 556.41,
+              "pp_tps": 192.3,
+              "tg_ms": 8858.1,
+              "tg_tps": 14.45,
+              "draft_n": 0,
+              "draft_accepted": 0,
+              "greedy_hash": "e4cdc7b19b9f9976",
+              "weights_mode": "device-vram"
+            },
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 561.55,
+              "pp_tps": 190.55,
+              "tg_ms": 8861.54,
+              "tg_tps": 14.44,
+              "draft_n": 0,
+              "draft_accepted": 0,
+              "greedy_hash": "e4cdc7b19b9f9976",
+              "weights_mode": "device-vram"
+            }
+          ]
+        },
+        "p_math": {
+          "n_pp": 100,
+          "n_gen": 128,
+          "pp_tps_median": 178.81,
+          "pp_tps_min": 174.63,
+          "pp_tps_max": 181.73,
+          "pp_ms_median": 559.26,
+          "tg_tps_median": 14.45,
+          "tg_tps_min": 14.45,
+          "tg_tps_max": 14.46,
+          "tg_ms_per_tok_median": 69.2,
+          "draft_n_median": 0,
+          "draft_accepted_median": 0,
+          "accept_rate_pct": 0.0,
+          "mean_tokens_per_step_est": 1.0,
+          "greedy_hashes": [
+            "c4be55fe9fc658ce"
+          ],
+          "runs": [
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 572.64,
+              "pp_tps": 174.63,
+              "tg_ms": 8853.19,
+              "tg_tps": 14.46,
+              "draft_n": 0,
+              "draft_accepted": 0,
+              "greedy_hash": "c4be55fe9fc658ce",
+              "weights_mode": "device-vram"
+            },
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 559.26,
+              "pp_tps": 178.81,
+              "tg_ms": 8855.69,
+              "tg_tps": 14.45,
+              "draft_n": 0,
+              "draft_accepted": 0,
+              "greedy_hash": "c4be55fe9fc658ce",
+              "weights_mode": "device-vram"
+            },
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 550.25,
+              "pp_tps": 181.73,
+              "tg_ms": 8858.73,
+              "tg_tps": 14.45,
+              "draft_n": 0,
+              "draft_accepted": 0,
+              "greedy_hash": "c4be55fe9fc658ce",
+              "weights_mode": "device-vram"
+            }
+          ]
+        },
+        "p_json": {
+          "n_pp": 234,
+          "n_gen": 128,
+          "pp_tps_median": 212.33,
+          "pp_tps_min": 209.4,
+          "pp_tps_max": 212.78,
+          "pp_ms_median": 1102.04,
+          "tg_tps_median": 14.02,
+          "tg_tps_min": 14.01,
+          "tg_tps_max": 14.02,
+          "tg_ms_per_tok_median": 71.33,
+          "draft_n_median": 0,
+          "draft_accepted_median": 0,
+          "accept_rate_pct": 0.0,
+          "mean_tokens_per_step_est": 1.0,
+          "greedy_hashes": [
+            "dbef2f92de64075d"
+          ],
+          "runs": [
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 1117.48,
+              "pp_tps": 209.4,
+              "tg_ms": 9129.6,
+              "tg_tps": 14.02,
+              "draft_n": 0,
+              "draft_accepted": 0,
+              "greedy_hash": "dbef2f92de64075d",
+              "weights_mode": "device-vram"
+            },
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 1099.74,
+              "pp_tps": 212.78,
+              "tg_ms": 9130.82,
+              "tg_tps": 14.02,
+              "draft_n": 0,
+              "draft_accepted": 0,
+              "greedy_hash": "dbef2f92de64075d",
+              "weights_mode": "device-vram"
+            },
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 1102.04,
+              "pp_tps": 212.33,
+              "tg_ms": 9135.18,
+              "tg_tps": 14.01,
+              "draft_n": 0,
+              "draft_accepted": 0,
+              "greedy_hash": "dbef2f92de64075d",
+              "weights_mode": "device-vram"
+            }
+          ]
+        }
+      }
+    },
+    "tinymodel_mtp_k1": {
+      "engine": "tinymodel",
+      "config": "tinymodel_mtp_k1",
+      "spec_mode": "mtp",
+      "draft_max": 1,
+      "draft_gguf": null,
+      "load_s": 4.47,
+      "wall_s": 171.1,
+      "gpu": {
+        "vram_peak_mib": 16636.0,
+        "vram_median_mib": 16616.0,
+        "power_avg_w": 69.91,
+        "power_peak_w": 77.48,
+        "temp_max_c": 75.0,
+        "sm_mhz_avg": 1373.6,
+        "gpu_util_avg": 95.4,
+        "n_samples": 604
+      },
+      "workloads": {
+        "bench512": {
+          "n_pp": 512,
+          "n_gen": 128,
+          "pp_tps_median": 227.96,
+          "pp_tps_min": 226.55,
+          "pp_tps_max": 228.49,
+          "pp_ms_median": 2245.99,
+          "tg_tps_median": 18.16,
+          "tg_tps_min": 18.14,
+          "tg_tps_max": 18.16,
+          "tg_ms_per_tok_median": 55.07,
+          "draft_n_median": 68,
+          "draft_accepted_median": 59,
+          "accept_rate_pct": 86.76,
+          "mean_tokens_per_step_est": 1.86,
+          "greedy_hashes": [
+            "d2c8969146916f70"
+          ],
+          "runs": [
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 2260.03,
+              "pp_tps": 226.55,
+              "tg_ms": 7048.72,
+              "tg_tps": 18.16,
+              "draft_n": 68,
+              "draft_accepted": 59,
+              "greedy_hash": "d2c8969146916f70",
+              "weights_mode": "device-vram+mtp_k1(59/68)"
+            },
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 2245.99,
+              "pp_tps": 227.96,
+              "tg_ms": 7049.18,
+              "tg_tps": 18.16,
+              "draft_n": 68,
+              "draft_accepted": 59,
+              "greedy_hash": "d2c8969146916f70",
+              "weights_mode": "device-vram+mtp_k1(59/68)"
+            },
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 2240.8,
+              "pp_tps": 228.49,
+              "tg_ms": 7057.58,
+              "tg_tps": 18.14,
+              "draft_n": 68,
+              "draft_accepted": 59,
+              "greedy_hash": "d2c8969146916f70",
+              "weights_mode": "device-vram+mtp_k1(59/68)"
+            }
+          ]
+        },
+        "p_code": {
+          "n_pp": 107,
+          "n_gen": 128,
+          "pp_tps_median": 187.25,
+          "pp_tps_min": 182.73,
+          "pp_tps_max": 188.1,
+          "pp_ms_median": 571.44,
+          "tg_tps_median": 19.92,
+          "tg_tps_min": 19.92,
+          "tg_tps_max": 19.92,
+          "tg_ms_per_tok_median": 50.2,
+          "draft_n_median": 66,
+          "draft_accepted_median": 61,
+          "accept_rate_pct": 92.42,
+          "mean_tokens_per_step_est": 1.91,
+          "greedy_hashes": [
+            "e4cdc7b19b9f9976"
+          ],
+          "runs": [
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 585.56,
+              "pp_tps": 182.73,
+              "tg_ms": 6426.84,
+              "tg_tps": 19.92,
+              "draft_n": 66,
+              "draft_accepted": 61,
+              "greedy_hash": "e4cdc7b19b9f9976",
+              "weights_mode": "device-vram+mtp_k1(61/66)"
+            },
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 568.86,
+              "pp_tps": 188.1,
+              "tg_ms": 6425.12,
+              "tg_tps": 19.92,
+              "draft_n": 66,
+              "draft_accepted": 61,
+              "greedy_hash": "e4cdc7b19b9f9976",
+              "weights_mode": "device-vram+mtp_k1(61/66)"
+            },
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 571.44,
+              "pp_tps": 187.25,
+              "tg_ms": 6425.29,
+              "tg_tps": 19.92,
+              "draft_n": 66,
+              "draft_accepted": 61,
+              "greedy_hash": "e4cdc7b19b9f9976",
+              "weights_mode": "device-vram+mtp_k1(61/66)"
+            }
+          ]
+        },
+        "p_math": {
+          "n_pp": 100,
+          "n_gen": 128,
+          "pp_tps_median": 177.51,
+          "pp_tps_min": 172.44,
+          "pp_tps_max": 178.11,
+          "pp_ms_median": 563.35,
+          "tg_tps_median": 20.6,
+          "tg_tps_min": 20.6,
+          "tg_tps_max": 20.61,
+          "tg_ms_per_tok_median": 48.54,
+          "draft_n_median": 64,
+          "draft_accepted_median": 63,
+          "accept_rate_pct": 98.44,
+          "mean_tokens_per_step_est": 1.97,
+          "greedy_hashes": [
+            "33a0541f735b1a75"
+          ],
+          "runs": [
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 579.92,
+              "pp_tps": 172.44,
+              "tg_ms": 6214.23,
+              "tg_tps": 20.6,
+              "draft_n": 64,
+              "draft_accepted": 63,
+              "greedy_hash": "33a0541f735b1a75",
+              "weights_mode": "device-vram+mtp_k1(63/64)"
+            },
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 563.35,
+              "pp_tps": 177.51,
+              "tg_ms": 6211.61,
+              "tg_tps": 20.61,
+              "draft_n": 64,
+              "draft_accepted": 63,
+              "greedy_hash": "33a0541f735b1a75",
+              "weights_mode": "device-vram+mtp_k1(63/64)"
+            },
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 561.45,
+              "pp_tps": 178.11,
+              "tg_ms": 6213.88,
+              "tg_tps": 20.6,
+              "draft_n": 64,
+              "draft_accepted": 63,
+              "greedy_hash": "33a0541f735b1a75",
+              "weights_mode": "device-vram+mtp_k1(63/64)"
+            }
+          ]
+        },
+        "p_json": {
+          "n_pp": 234,
+          "n_gen": 128,
+          "pp_tps_median": 209.42,
+          "pp_tps_min": 207.97,
+          "pp_tps_max": 210.29,
+          "pp_ms_median": 1117.38,
+          "tg_tps_median": 20.06,
+          "tg_tps_min": 20.05,
+          "tg_tps_max": 20.06,
+          "tg_ms_per_tok_median": 49.85,
+          "draft_n_median": 65,
+          "draft_accepted_median": 63,
+          "accept_rate_pct": 96.92,
+          "mean_tokens_per_step_est": 1.97,
+          "greedy_hashes": [
+            "dbef2f92de64075d"
+          ],
+          "runs": [
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 1125.16,
+              "pp_tps": 207.97,
+              "tg_ms": 6381.69,
+              "tg_tps": 20.06,
+              "draft_n": 65,
+              "draft_accepted": 63,
+              "greedy_hash": "dbef2f92de64075d",
+              "weights_mode": "device-vram+mtp_k1(63/65)"
+            },
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 1112.73,
+              "pp_tps": 210.29,
+              "tg_ms": 6380.98,
+              "tg_tps": 20.06,
+              "draft_n": 65,
+              "draft_accepted": 63,
+              "greedy_hash": "dbef2f92de64075d",
+              "weights_mode": "device-vram+mtp_k1(63/65)"
+            },
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 1117.38,
+              "pp_tps": 209.42,
+              "tg_ms": 6384.51,
+              "tg_tps": 20.05,
+              "draft_n": 65,
+              "draft_accepted": 63,
+              "greedy_hash": "dbef2f92de64075d",
+              "weights_mode": "device-vram+mtp_k1(63/65)"
+            }
+          ]
+        }
+      }
+    },
+    "tinymodel_mtp_k3": {
+      "engine": "tinymodel",
+      "config": "tinymodel_mtp_k3",
+      "spec_mode": "mtp",
+      "draft_max": 3,
+      "draft_gguf": null,
+      "load_s": 4.47,
+      "wall_s": 171.1,
+      "gpu": {
+        "vram_peak_mib": 16636.0,
+        "vram_median_mib": 16616.0,
+        "power_avg_w": 69.91,
+        "power_peak_w": 77.48,
+        "temp_max_c": 75.0,
+        "sm_mhz_avg": 1373.6,
+        "gpu_util_avg": 95.4,
+        "n_samples": 604
+      },
+      "workloads": {
+        "bench512": {
+          "n_pp": 512,
+          "n_gen": 128,
+          "pp_tps_median": 224.83,
+          "pp_tps_min": 223.26,
+          "pp_tps_max": 225.45,
+          "pp_ms_median": 2277.28,
+          "tg_tps_median": 22.83,
+          "tg_tps_min": 22.79,
+          "tg_tps_max": 22.84,
+          "tg_ms_per_tok_median": 43.8,
+          "draft_n_median": 97,
+          "draft_accepted_median": 77,
+          "accept_rate_pct": 79.38,
+          "mean_tokens_per_step_est": 2.51,
+          "greedy_hashes": [
+            "d2c8969146916f70"
+          ],
+          "runs": [
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 2293.32,
+              "pp_tps": 223.26,
+              "tg_ms": 5615.63,
+              "tg_tps": 22.79,
+              "draft_n": 97,
+              "draft_accepted": 77,
+              "greedy_hash": "d2c8969146916f70",
+              "weights_mode": "device-vram+mtp_k3(77/97)"
+            },
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 2270.96,
+              "pp_tps": 225.45,
+              "tg_ms": 5606.84,
+              "tg_tps": 22.83,
+              "draft_n": 97,
+              "draft_accepted": 77,
+              "greedy_hash": "d2c8969146916f70",
+              "weights_mode": "device-vram+mtp_k3(77/97)"
+            },
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 2277.28,
+              "pp_tps": 224.83,
+              "tg_ms": 5603.2,
+              "tg_tps": 22.84,
+              "draft_n": 97,
+              "draft_accepted": 77,
+              "greedy_hash": "d2c8969146916f70",
+              "weights_mode": "device-vram+mtp_k3(77/97)"
+            }
+          ]
+        },
+        "p_code": {
+          "n_pp": 107,
+          "n_gen": 128,
+          "pp_tps_median": 186.28,
+          "pp_tps_min": 181.17,
+          "pp_tps_max": 187.41,
+          "pp_ms_median": 574.42,
+          "tg_tps_median": 28.93,
+          "tg_tps_min": 28.91,
+          "tg_tps_max": 28.93,
+          "tg_ms_per_tok_median": 34.57,
+          "draft_n_median": 103,
+          "draft_accepted_median": 87,
+          "accept_rate_pct": 84.47,
+          "mean_tokens_per_step_est": 3.12,
+          "greedy_hashes": [
+            "e4cdc7b19b9f9976"
+          ],
+          "runs": [
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 590.62,
+              "pp_tps": 181.17,
+              "tg_ms": 4424.09,
+              "tg_tps": 28.93,
+              "draft_n": 103,
+              "draft_accepted": 87,
+              "greedy_hash": "e4cdc7b19b9f9976",
+              "weights_mode": "device-vram+mtp_k3(87/103)"
+            },
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 570.94,
+              "pp_tps": 187.41,
+              "tg_ms": 4427.1,
+              "tg_tps": 28.91,
+              "draft_n": 103,
+              "draft_accepted": 87,
+              "greedy_hash": "e4cdc7b19b9f9976",
+              "weights_mode": "device-vram+mtp_k3(87/103)"
+            },
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 574.42,
+              "pp_tps": 186.28,
+              "tg_ms": 4425.08,
+              "tg_tps": 28.93,
+              "draft_n": 103,
+              "draft_accepted": 87,
+              "greedy_hash": "e4cdc7b19b9f9976",
+              "weights_mode": "device-vram+mtp_k3(87/103)"
+            }
+          ]
+        },
+        "p_math": {
+          "n_pp": 100,
+          "n_gen": 128,
+          "pp_tps_median": 175.87,
+          "pp_tps_min": 171.16,
+          "pp_tps_max": 176.19,
+          "pp_ms_median": 568.61,
+          "tg_tps_median": 31.84,
+          "tg_tps_min": 31.83,
+          "tg_tps_max": 31.85,
+          "tg_ms_per_tok_median": 31.41,
+          "draft_n_median": 103,
+          "draft_accepted_median": 91,
+          "accept_rate_pct": 88.35,
+          "mean_tokens_per_step_est": 3.46,
+          "greedy_hashes": [
+            "33a0541f735b1a75"
+          ],
+          "runs": [
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 584.26,
+              "pp_tps": 171.16,
+              "tg_ms": 4018.96,
+              "tg_tps": 31.85,
+              "draft_n": 103,
+              "draft_accepted": 91,
+              "greedy_hash": "33a0541f735b1a75",
+              "weights_mode": "device-vram+mtp_k3(91/103)"
+            },
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 568.61,
+              "pp_tps": 175.87,
+              "tg_ms": 4020.86,
+              "tg_tps": 31.83,
+              "draft_n": 103,
+              "draft_accepted": 91,
+              "greedy_hash": "33a0541f735b1a75",
+              "weights_mode": "device-vram+mtp_k3(91/103)"
+            },
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 567.55,
+              "pp_tps": 176.19,
+              "tg_ms": 4020.58,
+              "tg_tps": 31.84,
+              "draft_n": 103,
+              "draft_accepted": 91,
+              "greedy_hash": "33a0541f735b1a75",
+              "weights_mode": "device-vram+mtp_k3(91/103)"
+            }
+          ]
+        },
+        "p_json": {
+          "n_pp": 234,
+          "n_gen": 128,
+          "pp_tps_median": 208.92,
+          "pp_tps_min": 205.37,
+          "pp_tps_max": 209.12,
+          "pp_ms_median": 1120.06,
+          "tg_tps_median": 32.87,
+          "tg_tps_min": 32.85,
+          "tg_tps_max": 32.87,
+          "tg_ms_per_tok_median": 30.42,
+          "draft_n_median": 99,
+          "draft_accepted_median": 93,
+          "accept_rate_pct": 93.94,
+          "mean_tokens_per_step_est": 3.66,
+          "greedy_hashes": [
+            "dbef2f92de64075d"
+          ],
+          "runs": [
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 1139.41,
+              "pp_tps": 205.37,
+              "tg_ms": 3894.08,
+              "tg_tps": 32.87,
+              "draft_n": 99,
+              "draft_accepted": 93,
+              "greedy_hash": "dbef2f92de64075d",
+              "weights_mode": "device-vram+mtp_k3(93/99)"
+            },
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 1120.06,
+              "pp_tps": 208.92,
+              "tg_ms": 3896.09,
+              "tg_tps": 32.85,
+              "draft_n": 99,
+              "draft_accepted": 93,
+              "greedy_hash": "dbef2f92de64075d",
+              "weights_mode": "device-vram+mtp_k3(93/99)"
+            },
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 1118.96,
+              "pp_tps": 209.12,
+              "tg_ms": 3894.32,
+              "tg_tps": 32.87,
+              "draft_n": 99,
+              "draft_accepted": 93,
+              "greedy_hash": "dbef2f92de64075d",
+              "weights_mode": "device-vram+mtp_k3(93/99)"
+            }
+          ]
+        }
+      }
+    },
+    "tinymodel_ubtree_q8_k6": {
+      "engine": "tinymodel",
+      "config": "tinymodel_ubtree_q8_k6",
+      "spec_mode": "mtp",
+      "draft_max": 6,
+      "draft_gguf": "Qwen3.8-27B-UBTree-dflash-q8_0.gguf",
+      "load_s": 5.01,
+      "wall_s": 322.1,
+      "gpu": {
+        "vram_peak_mib": 18422.0,
+        "vram_median_mib": 18422.0,
+        "power_avg_w": 70.57,
+        "power_peak_w": 74.78,
+        "temp_max_c": 78.0,
+        "sm_mhz_avg": 1383.6,
+        "gpu_util_avg": 97.0,
+        "n_samples": 1151
+      },
+      "workloads": {
+        "bench512": {
+          "n_pp": 512,
+          "n_gen": 128,
+          "pp_tps_median": 227.71,
+          "pp_tps_min": 226.62,
+          "pp_tps_max": 227.74,
+          "pp_ms_median": 2248.47,
+          "tg_tps_median": 17.73,
+          "tg_tps_min": 17.7,
+          "tg_tps_max": 17.74,
+          "tg_ms_per_tok_median": 56.4,
+          "draft_n_median": 275,
+          "draft_accepted_median": 80,
+          "accept_rate_pct": 29.09,
+          "mean_tokens_per_step_est": 2.67,
+          "greedy_hashes": [
+            "d2c8969146916f70"
+          ],
+          "runs": [
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 2259.29,
+              "pp_tps": 226.62,
+              "tg_ms": 7231.4,
+              "tg_tps": 17.7,
+              "draft_n": 275,
+              "draft_accepted": 80,
+              "greedy_hash": "d2c8969146916f70",
+              "weights_mode": "device-vram+dflash_k6(80/275)"
+            },
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 2248.47,
+              "pp_tps": 227.71,
+              "tg_ms": 7215.08,
+              "tg_tps": 17.74,
+              "draft_n": 275,
+              "draft_accepted": 80,
+              "greedy_hash": "d2c8969146916f70",
+              "weights_mode": "device-vram+dflash_k6(80/275)"
+            },
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 2248.17,
+              "pp_tps": 227.74,
+              "tg_ms": 7219.96,
+              "tg_tps": 17.73,
+              "draft_n": 275,
+              "draft_accepted": 80,
+              "greedy_hash": "d2c8969146916f70",
+              "weights_mode": "device-vram+dflash_k6(80/275)"
+            }
+          ]
+        },
+        "p_code": {
+          "n_pp": 107,
+          "n_gen": 128,
+          "pp_tps_median": 187.04,
+          "pp_tps_min": 184.31,
+          "pp_tps_max": 187.08,
+          "pp_ms_median": 572.07,
+          "tg_tps_median": 28.66,
+          "tg_tps_min": 28.65,
+          "tg_tps_max": 28.72,
+          "tg_ms_per_tok_median": 34.89,
+          "draft_n_median": 175,
+          "draft_accepted_median": 97,
+          "accept_rate_pct": 55.43,
+          "mean_tokens_per_step_est": 4.13,
+          "greedy_hashes": [
+            "e4cdc7b19b9f9976"
+          ],
+          "runs": [
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 580.54,
+              "pp_tps": 184.31,
+              "tg_ms": 4466.79,
+              "tg_tps": 28.66,
+              "draft_n": 175,
+              "draft_accepted": 97,
+              "greedy_hash": "e4cdc7b19b9f9976",
+              "weights_mode": "device-vram+dflash_k6(97/175)"
+            },
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 572.07,
+              "pp_tps": 187.04,
+              "tg_ms": 4468.36,
+              "tg_tps": 28.65,
+              "draft_n": 175,
+              "draft_accepted": 97,
+              "greedy_hash": "e4cdc7b19b9f9976",
+              "weights_mode": "device-vram+dflash_k6(97/175)"
+            },
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 571.94,
+              "pp_tps": 187.08,
+              "tg_ms": 4457.17,
+              "tg_tps": 28.72,
+              "draft_n": 175,
+              "draft_accepted": 97,
+              "greedy_hash": "e4cdc7b19b9f9976",
+              "weights_mode": "device-vram+dflash_k6(97/175)"
+            }
+          ]
+        },
+        "p_math": {
+          "n_pp": 100,
+          "n_gen": 128,
+          "pp_tps_median": 176.05,
+          "pp_tps_min": 173.88,
+          "pp_tps_max": 176.13,
+          "pp_ms_median": 568.02,
+          "tg_tps_median": 28.57,
+          "tg_tps_min": 28.51,
+          "tg_tps_max": 28.57,
+          "tg_ms_per_tok_median": 35.0,
+          "draft_n_median": 176,
+          "draft_accepted_median": 97,
+          "accept_rate_pct": 55.11,
+          "mean_tokens_per_step_est": 4.13,
+          "greedy_hashes": [
+            "33a0541f735b1a75"
+          ],
+          "runs": [
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 575.12,
+              "pp_tps": 173.88,
+              "tg_ms": 4490.32,
+              "tg_tps": 28.51,
+              "draft_n": 176,
+              "draft_accepted": 97,
+              "greedy_hash": "33a0541f735b1a75",
+              "weights_mode": "device-vram+dflash_k6(97/176)"
+            },
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 567.77,
+              "pp_tps": 176.13,
+              "tg_ms": 4479.6,
+              "tg_tps": 28.57,
+              "draft_n": 176,
+              "draft_accepted": 97,
+              "greedy_hash": "33a0541f735b1a75",
+              "weights_mode": "device-vram+dflash_k6(97/176)"
+            },
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 568.02,
+              "pp_tps": 176.05,
+              "tg_ms": 4479.57,
+              "tg_tps": 28.57,
+              "draft_n": 176,
+              "draft_accepted": 97,
+              "greedy_hash": "33a0541f735b1a75",
+              "weights_mode": "device-vram+dflash_k6(97/176)"
+            }
+          ]
+        },
+        "p_json": {
+          "n_pp": 234,
+          "n_gen": 128,
+          "pp_tps_median": 210.43,
+          "pp_tps_min": 208.41,
+          "pp_tps_max": 210.48,
+          "pp_ms_median": 1112.02,
+          "tg_tps_median": 35.95,
+          "tg_tps_min": 35.83,
+          "tg_tps_max": 36.0,
+          "tg_ms_per_tok_median": 27.82,
+          "draft_n_median": 143,
+          "draft_accepted_median": 104,
+          "accept_rate_pct": 72.73,
+          "mean_tokens_per_step_est": 5.33,
+          "greedy_hashes": [
+            "dbef2f92de64075d"
+          ],
+          "runs": [
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 1122.77,
+              "pp_tps": 208.41,
+              "tg_ms": 3572.26,
+              "tg_tps": 35.83,
+              "draft_n": 143,
+              "draft_accepted": 104,
+              "greedy_hash": "dbef2f92de64075d",
+              "weights_mode": "device-vram+dflash_k6(104/143)"
+            },
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 1111.74,
+              "pp_tps": 210.48,
+              "tg_ms": 3555.35,
+              "tg_tps": 36.0,
+              "draft_n": 143,
+              "draft_accepted": 104,
+              "greedy_hash": "dbef2f92de64075d",
+              "weights_mode": "device-vram+dflash_k6(104/143)"
+            },
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 1112.02,
+              "pp_tps": 210.43,
+              "tg_ms": 3560.22,
+              "tg_tps": 35.95,
+              "draft_n": 143,
+              "draft_accepted": 104,
+              "greedy_hash": "dbef2f92de64075d",
+              "weights_mode": "device-vram+dflash_k6(104/143)"
+            }
+          ]
+        }
+      }
+    },
+    "tinymodel_ubtree_q8_k8": {
+      "engine": "tinymodel",
+      "config": "tinymodel_ubtree_q8_k8",
+      "spec_mode": "mtp",
+      "draft_max": 8,
+      "draft_gguf": "Qwen3.8-27B-UBTree-dflash-q8_0.gguf",
+      "load_s": 5.01,
+      "wall_s": 322.1,
+      "gpu": {
+        "vram_peak_mib": 18422.0,
+        "vram_median_mib": 18422.0,
+        "power_avg_w": 70.57,
+        "power_peak_w": 74.78,
+        "temp_max_c": 78.0,
+        "sm_mhz_avg": 1383.6,
+        "gpu_util_avg": 97.0,
+        "n_samples": 1151
+      },
+      "workloads": {
+        "bench512": {
+          "n_pp": 512,
+          "n_gen": 128,
+          "pp_tps_median": 226.32,
+          "pp_tps_min": 225.46,
+          "pp_tps_max": 227.18,
+          "pp_ms_median": 2262.31,
+          "tg_tps_median": 9.86,
+          "tg_tps_min": 9.85,
+          "tg_tps_max": 9.87,
+          "tg_ms_per_tok_median": 101.42,
+          "draft_n_median": 317,
+          "draft_accepted_median": 86,
+          "accept_rate_pct": 27.13,
+          "mean_tokens_per_step_est": 3.05,
+          "greedy_hashes": [
+            "b4138f92915a6586"
+          ],
+          "runs": [
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 2270.87,
+              "pp_tps": 225.46,
+              "tg_ms": 12991.53,
+              "tg_tps": 9.85,
+              "draft_n": 317,
+              "draft_accepted": 86,
+              "greedy_hash": "b4138f92915a6586",
+              "weights_mode": "device-vram+dflash_k8(86/317)"
+            },
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 2253.68,
+              "pp_tps": 227.18,
+              "tg_ms": 12974.15,
+              "tg_tps": 9.87,
+              "draft_n": 317,
+              "draft_accepted": 86,
+              "greedy_hash": "b4138f92915a6586",
+              "weights_mode": "device-vram+dflash_k8(86/317)"
+            },
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 2262.31,
+              "pp_tps": 226.32,
+              "tg_ms": 12987.67,
+              "tg_tps": 9.86,
+              "draft_n": 317,
+              "draft_accepted": 86,
+              "greedy_hash": "b4138f92915a6586",
+              "weights_mode": "device-vram+dflash_k8(86/317)"
+            }
+          ]
+        },
+        "p_code": {
+          "n_pp": 107,
+          "n_gen": 128,
+          "pp_tps_median": 186.62,
+          "pp_tps_min": 184.28,
+          "pp_tps_max": 186.87,
+          "pp_ms_median": 573.35,
+          "tg_tps_median": 15.9,
+          "tg_tps_min": 15.9,
+          "tg_tps_max": 15.92,
+          "tg_ms_per_tok_median": 62.89,
+          "draft_n_median": 199,
+          "draft_accepted_median": 101,
+          "accept_rate_pct": 50.75,
+          "mean_tokens_per_step_est": 4.74,
+          "greedy_hashes": [
+            "e4cdc7b19b9f9976"
+          ],
+          "runs": [
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 580.62,
+              "pp_tps": 184.28,
+              "tg_ms": 8048.01,
+              "tg_tps": 15.9,
+              "draft_n": 199,
+              "draft_accepted": 101,
+              "greedy_hash": "e4cdc7b19b9f9976",
+              "weights_mode": "device-vram+dflash_k8(101/199)"
+            },
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 573.35,
+              "pp_tps": 186.62,
+              "tg_ms": 8041.07,
+              "tg_tps": 15.92,
+              "draft_n": 199,
+              "draft_accepted": 101,
+              "greedy_hash": "e4cdc7b19b9f9976",
+              "weights_mode": "device-vram+dflash_k8(101/199)"
+            },
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 572.59,
+              "pp_tps": 186.87,
+              "tg_ms": 8052.0,
+              "tg_tps": 15.9,
+              "draft_n": 199,
+              "draft_accepted": 101,
+              "greedy_hash": "e4cdc7b19b9f9976",
+              "weights_mode": "device-vram+dflash_k8(101/199)"
+            }
+          ]
+        },
+        "p_math": {
+          "n_pp": 100,
+          "n_gen": 128,
+          "pp_tps_median": 175.3,
+          "pp_tps_min": 172.83,
+          "pp_tps_max": 176.32,
+          "pp_ms_median": 570.45,
+          "tg_tps_median": 15.5,
+          "tg_tps_min": 15.5,
+          "tg_tps_max": 15.54,
+          "tg_ms_per_tok_median": 64.52,
+          "draft_n_median": 201,
+          "draft_accepted_median": 101,
+          "accept_rate_pct": 50.25,
+          "mean_tokens_per_step_est": 4.74,
+          "greedy_hashes": [
+            "33a0541f735b1a75"
+          ],
+          "runs": [
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 578.59,
+              "pp_tps": 172.83,
+              "tg_ms": 8238.62,
+              "tg_tps": 15.54,
+              "draft_n": 201,
+              "draft_accepted": 101,
+              "greedy_hash": "33a0541f735b1a75",
+              "weights_mode": "device-vram+dflash_k8(101/201)"
+            },
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 570.45,
+              "pp_tps": 175.3,
+              "tg_ms": 8257.04,
+              "tg_tps": 15.5,
+              "draft_n": 201,
+              "draft_accepted": 101,
+              "greedy_hash": "33a0541f735b1a75",
+              "weights_mode": "device-vram+dflash_k8(101/201)"
+            },
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 567.14,
+              "pp_tps": 176.32,
+              "tg_ms": 8255.58,
+              "tg_tps": 15.5,
+              "draft_n": 201,
+              "draft_accepted": 101,
+              "greedy_hash": "33a0541f735b1a75",
+              "weights_mode": "device-vram+dflash_k8(101/201)"
+            }
+          ]
+        },
+        "p_json": {
+          "n_pp": 234,
+          "n_gen": 128,
+          "pp_tps_median": 209.79,
+          "pp_tps_min": 207.92,
+          "pp_tps_max": 209.88,
+          "pp_ms_median": 1115.39,
+          "tg_tps_median": 17.63,
+          "tg_tps_min": 17.62,
+          "tg_tps_max": 17.64,
+          "tg_ms_per_tok_median": 56.72,
+          "draft_n_median": 177,
+          "draft_accepted_median": 105,
+          "accept_rate_pct": 59.32,
+          "mean_tokens_per_step_est": 5.57,
+          "greedy_hashes": [
+            "dbef2f92de64075d"
+          ],
+          "runs": [
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 1125.44,
+              "pp_tps": 207.92,
+              "tg_ms": 7264.6,
+              "tg_tps": 17.62,
+              "draft_n": 177,
+              "draft_accepted": 105,
+              "greedy_hash": "dbef2f92de64075d",
+              "weights_mode": "device-vram+dflash_k8(105/177)"
+            },
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 1114.93,
+              "pp_tps": 209.88,
+              "tg_ms": 7259.72,
+              "tg_tps": 17.63,
+              "draft_n": 177,
+              "draft_accepted": 105,
+              "greedy_hash": "dbef2f92de64075d",
+              "weights_mode": "device-vram+dflash_k8(105/177)"
+            },
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 1115.39,
+              "pp_tps": 209.79,
+              "tg_ms": 7255.96,
+              "tg_tps": 17.64,
+              "draft_n": 177,
+              "draft_accepted": 105,
+              "greedy_hash": "dbef2f92de64075d",
+              "weights_mode": "device-vram+dflash_k8(105/177)"
+            }
+          ]
+        }
+      }
+    },
+    "tinymodel_ubtree_q8_auto8": {
+      "engine": "tinymodel",
+      "config": "tinymodel_ubtree_q8_auto8",
+      "spec_mode": "auto",
+      "draft_max": 8,
+      "draft_gguf": "Qwen3.8-27B-UBTree-dflash-q8_0.gguf",
+      "load_s": 5.01,
+      "wall_s": 322.1,
+      "gpu": {
+        "vram_peak_mib": 18422.0,
+        "vram_median_mib": 18422.0,
+        "power_avg_w": 70.57,
+        "power_peak_w": 74.78,
+        "temp_max_c": 78.0,
+        "sm_mhz_avg": 1383.6,
+        "gpu_util_avg": 97.0,
+        "n_samples": 1151
+      },
+      "workloads": {
+        "bench512": {
+          "n_pp": 512,
+          "n_gen": 128,
+          "pp_tps_median": 225.6,
+          "pp_tps_min": 224.33,
+          "pp_tps_max": 226.09,
+          "pp_ms_median": 2269.48,
+          "tg_tps_median": 13.32,
+          "tg_tps_min": 13.31,
+          "tg_tps_max": 13.32,
+          "tg_ms_per_tok_median": 75.08,
+          "draft_n_median": 111,
+          "draft_accepted_median": 49,
+          "accept_rate_pct": 44.14,
+          "mean_tokens_per_step_est": 1.62,
+          "greedy_hashes": [
+            "b4138f92915a6586"
+          ],
+          "runs": [
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 2282.33,
+              "pp_tps": 224.33,
+              "tg_ms": 9616.66,
+              "tg_tps": 13.31,
+              "draft_n": 111,
+              "draft_accepted": 49,
+              "greedy_hash": "b4138f92915a6586",
+              "weights_mode": "device-vram+dflash_k8(49/111)"
+            },
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 2264.59,
+              "pp_tps": 226.09,
+              "tg_ms": 9613.01,
+              "tg_tps": 13.32,
+              "draft_n": 111,
+              "draft_accepted": 49,
+              "greedy_hash": "b4138f92915a6586",
+              "weights_mode": "device-vram+dflash_k8(49/111)"
+            },
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 2269.48,
+              "pp_tps": 225.6,
+              "tg_ms": 9608.3,
+              "tg_tps": 13.32,
+              "draft_n": 111,
+              "draft_accepted": 49,
+              "greedy_hash": "b4138f92915a6586",
+              "weights_mode": "device-vram+dflash_k8(49/111)"
+            }
+          ]
+        },
+        "p_code": {
+          "n_pp": 107,
+          "n_gen": 128,
+          "pp_tps_median": 186.36,
+          "pp_tps_min": 183.42,
+          "pp_tps_max": 186.45,
+          "pp_ms_median": 574.16,
+          "tg_tps_median": 17.03,
+          "tg_tps_min": 17.01,
+          "tg_tps_max": 17.06,
+          "tg_ms_per_tok_median": 58.72,
+          "draft_n_median": 172,
+          "draft_accepted_median": 96,
+          "accept_rate_pct": 55.81,
+          "mean_tokens_per_step_est": 4.0,
+          "greedy_hashes": [
+            "e4cdc7b19b9f9976"
+          ],
+          "runs": [
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 583.36,
+              "pp_tps": 183.42,
+              "tg_ms": 7502.24,
+              "tg_tps": 17.06,
+              "draft_n": 172,
+              "draft_accepted": 96,
+              "greedy_hash": "e4cdc7b19b9f9976",
+              "weights_mode": "device-vram+dflash_k8(96/172)"
+            },
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 574.16,
+              "pp_tps": 186.36,
+              "tg_ms": 7514.25,
+              "tg_tps": 17.03,
+              "draft_n": 172,
+              "draft_accepted": 96,
+              "greedy_hash": "e4cdc7b19b9f9976",
+              "weights_mode": "device-vram+dflash_k8(96/172)"
+            },
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 573.89,
+              "pp_tps": 186.45,
+              "tg_ms": 7524.46,
+              "tg_tps": 17.01,
+              "draft_n": 172,
+              "draft_accepted": 96,
+              "greedy_hash": "e4cdc7b19b9f9976",
+              "weights_mode": "device-vram+dflash_k8(96/172)"
+            }
+          ]
+        },
+        "p_math": {
+          "n_pp": 100,
+          "n_gen": 128,
+          "pp_tps_median": 174.75,
+          "pp_tps_min": 172.51,
+          "pp_tps_max": 174.88,
+          "pp_ms_median": 572.26,
+          "tg_tps_median": 15.47,
+          "tg_tps_min": 15.43,
+          "tg_tps_max": 15.49,
+          "tg_ms_per_tok_median": 64.64,
+          "draft_n_median": 170,
+          "draft_accepted_median": 87,
+          "accept_rate_pct": 51.18,
+          "mean_tokens_per_step_est": 3.12,
+          "greedy_hashes": [
+            "33a0541f735b1a75"
+          ],
+          "runs": [
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 579.67,
+              "pp_tps": 172.51,
+              "tg_ms": 8264.97,
+              "tg_tps": 15.49,
+              "draft_n": 170,
+              "draft_accepted": 87,
+              "greedy_hash": "33a0541f735b1a75",
+              "weights_mode": "device-vram+dflash_k8(87/170)"
+            },
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 571.83,
+              "pp_tps": 174.88,
+              "tg_ms": 8272.6,
+              "tg_tps": 15.47,
+              "draft_n": 170,
+              "draft_accepted": 87,
+              "greedy_hash": "33a0541f735b1a75",
+              "weights_mode": "device-vram+dflash_k8(87/170)"
+            },
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 572.26,
+              "pp_tps": 174.75,
+              "tg_ms": 8294.84,
+              "tg_tps": 15.43,
+              "draft_n": 170,
+              "draft_accepted": 87,
+              "greedy_hash": "33a0541f735b1a75",
+              "weights_mode": "device-vram+dflash_k8(87/170)"
+            }
+          ]
+        },
+        "p_json": {
+          "n_pp": 234,
+          "n_gen": 128,
+          "pp_tps_median": 209.63,
+          "pp_tps_min": 207.39,
+          "pp_tps_max": 210.91,
+          "pp_ms_median": 1116.23,
+          "tg_tps_median": 18.48,
+          "tg_tps_min": 18.45,
+          "tg_tps_max": 18.49,
+          "tg_ms_per_tok_median": 54.11,
+          "draft_n_median": 165,
+          "draft_accepted_median": 104,
+          "accept_rate_pct": 63.03,
+          "mean_tokens_per_step_est": 5.33,
+          "greedy_hashes": [
+            "dbef2f92de64075d"
+          ],
+          "runs": [
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 1128.28,
+              "pp_tps": 207.39,
+              "tg_ms": 6937.67,
+              "tg_tps": 18.45,
+              "draft_n": 165,
+              "draft_accepted": 104,
+              "greedy_hash": "dbef2f92de64075d",
+              "weights_mode": "device-vram+dflash_k8(104/165)"
+            },
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 1109.46,
+              "pp_tps": 210.91,
+              "tg_ms": 6923.55,
+              "tg_tps": 18.49,
+              "draft_n": 166,
+              "draft_accepted": 104,
+              "greedy_hash": "dbef2f92de64075d",
+              "weights_mode": "device-vram+dflash_k8(104/166)"
+            },
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 1116.23,
+              "pp_tps": 209.63,
+              "tg_ms": 6925.24,
+              "tg_tps": 18.48,
+              "draft_n": 165,
+              "draft_accepted": 104,
+              "greedy_hash": "dbef2f92de64075d",
+              "weights_mode": "device-vram+dflash_k8(104/165)"
+            }
+          ]
+        }
+      }
+    },
+    "tinymodel_ubtree_q4_k6": {
+      "engine": "tinymodel",
+      "config": "tinymodel_ubtree_q4_k6",
+      "spec_mode": "mtp",
+      "draft_max": 6,
+      "draft_gguf": "Qwen3.8-27B-UBTree-dflash-q4_0.gguf",
+      "load_s": 8.51,
+      "wall_s": 213.0,
+      "gpu": {
+        "vram_peak_mib": 17602.0,
+        "vram_median_mib": 17602.0,
+        "power_avg_w": 69.59,
+        "power_peak_w": 75.23,
+        "temp_max_c": 77.0,
+        "sm_mhz_avg": 1364.1,
+        "gpu_util_avg": 94.5,
+        "n_samples": 764
+      },
+      "workloads": {
+        "bench512": {
+          "n_pp": 512,
+          "n_gen": 128,
+          "pp_tps_median": 226.54,
+          "pp_tps_min": 225.35,
+          "pp_tps_max": 226.72,
+          "pp_ms_median": 2260.11,
+          "tg_tps_median": 17.75,
+          "tg_tps_min": 17.73,
+          "tg_tps_max": 17.77,
+          "tg_ms_per_tok_median": 56.34,
+          "draft_n_median": 284,
+          "draft_accepted_median": 79,
+          "accept_rate_pct": 27.82,
+          "mean_tokens_per_step_est": 2.61,
+          "greedy_hashes": [
+            "d2c8969146916f70"
+          ],
+          "runs": [
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 2272.02,
+              "pp_tps": 225.35,
+              "tg_ms": 7212.92,
+              "tg_tps": 17.75,
+              "draft_n": 284,
+              "draft_accepted": 79,
+              "greedy_hash": "d2c8969146916f70",
+              "weights_mode": "device-vram+dflash_k6(79/284)"
+            },
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 2258.31,
+              "pp_tps": 226.72,
+              "tg_ms": 7201.48,
+              "tg_tps": 17.77,
+              "draft_n": 284,
+              "draft_accepted": 79,
+              "greedy_hash": "d2c8969146916f70",
+              "weights_mode": "device-vram+dflash_k6(79/284)"
+            },
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 2260.11,
+              "pp_tps": 226.54,
+              "tg_ms": 7219.75,
+              "tg_tps": 17.73,
+              "draft_n": 284,
+              "draft_accepted": 79,
+              "greedy_hash": "d2c8969146916f70",
+              "weights_mode": "device-vram+dflash_k6(79/284)"
+            }
+          ]
+        },
+        "p_code": {
+          "n_pp": 107,
+          "n_gen": 128,
+          "pp_tps_median": 186.37,
+          "pp_tps_min": 184.5,
+          "pp_tps_max": 186.89,
+          "pp_ms_median": 574.13,
+          "tg_tps_median": 29.49,
+          "tg_tps_min": 29.42,
+          "tg_tps_max": 29.55,
+          "tg_ms_per_tok_median": 33.91,
+          "draft_n_median": 175,
+          "draft_accepted_median": 97,
+          "accept_rate_pct": 55.43,
+          "mean_tokens_per_step_est": 4.13,
+          "greedy_hashes": [
+            "e4cdc7b19b9f9976"
+          ],
+          "runs": [
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 579.95,
+              "pp_tps": 184.5,
+              "tg_ms": 4350.17,
+              "tg_tps": 29.42,
+              "draft_n": 175,
+              "draft_accepted": 97,
+              "greedy_hash": "e4cdc7b19b9f9976",
+              "weights_mode": "device-vram+dflash_k6(97/175)"
+            },
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 574.13,
+              "pp_tps": 186.37,
+              "tg_ms": 4340.37,
+              "tg_tps": 29.49,
+              "draft_n": 175,
+              "draft_accepted": 97,
+              "greedy_hash": "e4cdc7b19b9f9976",
+              "weights_mode": "device-vram+dflash_k6(97/175)"
+            },
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 572.54,
+              "pp_tps": 186.89,
+              "tg_ms": 4332.0,
+              "tg_tps": 29.55,
+              "draft_n": 175,
+              "draft_accepted": 97,
+              "greedy_hash": "e4cdc7b19b9f9976",
+              "weights_mode": "device-vram+dflash_k6(97/175)"
+            }
+          ]
+        },
+        "p_math": {
+          "n_pp": 100,
+          "n_gen": 128,
+          "pp_tps_median": 176.07,
+          "pp_tps_min": 173.18,
+          "pp_tps_max": 176.71,
+          "pp_ms_median": 567.94,
+          "tg_tps_median": 29.33,
+          "tg_tps_min": 29.32,
+          "tg_tps_max": 29.5,
+          "tg_ms_per_tok_median": 34.09,
+          "draft_n_median": 176,
+          "draft_accepted_median": 97,
+          "accept_rate_pct": 55.11,
+          "mean_tokens_per_step_est": 4.13,
+          "greedy_hashes": [
+            "33a0541f735b1a75"
+          ],
+          "runs": [
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 577.45,
+              "pp_tps": 173.18,
+              "tg_ms": 4365.31,
+              "tg_tps": 29.32,
+              "draft_n": 176,
+              "draft_accepted": 97,
+              "greedy_hash": "33a0541f735b1a75",
+              "weights_mode": "device-vram+dflash_k6(97/176)"
+            },
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 567.94,
+              "pp_tps": 176.07,
+              "tg_ms": 4364.55,
+              "tg_tps": 29.33,
+              "draft_n": 176,
+              "draft_accepted": 97,
+              "greedy_hash": "33a0541f735b1a75",
+              "weights_mode": "device-vram+dflash_k6(97/176)"
+            },
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 565.91,
+              "pp_tps": 176.71,
+              "tg_ms": 4338.51,
+              "tg_tps": 29.5,
+              "draft_n": 176,
+              "draft_accepted": 97,
+              "greedy_hash": "33a0541f735b1a75",
+              "weights_mode": "device-vram+dflash_k6(97/176)"
+            }
+          ]
+        },
+        "p_json": {
+          "n_pp": 234,
+          "n_gen": 128,
+          "pp_tps_median": 209.3,
+          "pp_tps_min": 207.43,
+          "pp_tps_max": 209.92,
+          "pp_ms_median": 1118.02,
+          "tg_tps_median": 31.64,
+          "tg_tps_min": 31.53,
+          "tg_tps_max": 31.66,
+          "tg_ms_per_tok_median": 31.61,
+          "draft_n_median": 167,
+          "draft_accepted_median": 100,
+          "accept_rate_pct": 59.88,
+          "mean_tokens_per_step_est": 4.57,
+          "greedy_hashes": [
+            "dbef2f92de64075d"
+          ],
+          "runs": [
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 1128.08,
+              "pp_tps": 207.43,
+              "tg_ms": 4059.33,
+              "tg_tps": 31.53,
+              "draft_n": 167,
+              "draft_accepted": 100,
+              "greedy_hash": "dbef2f92de64075d",
+              "weights_mode": "device-vram+dflash_k6(100/167)"
+            },
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 1118.02,
+              "pp_tps": 209.3,
+              "tg_ms": 4044.91,
+              "tg_tps": 31.64,
+              "draft_n": 167,
+              "draft_accepted": 100,
+              "greedy_hash": "dbef2f92de64075d",
+              "weights_mode": "device-vram+dflash_k6(100/167)"
+            },
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 1114.71,
+              "pp_tps": 209.92,
+              "tg_ms": 4043.36,
+              "tg_tps": 31.66,
+              "draft_n": 167,
+              "draft_accepted": 100,
+              "greedy_hash": "dbef2f92de64075d",
+              "weights_mode": "device-vram+dflash_k6(100/167)"
+            }
+          ]
+        }
+      }
+    },
+    "tinymodel_ubtree_q4_k8": {
+      "engine": "tinymodel",
+      "config": "tinymodel_ubtree_q4_k8",
+      "spec_mode": "mtp",
+      "draft_max": 8,
+      "draft_gguf": "Qwen3.8-27B-UBTree-dflash-q4_0.gguf",
+      "load_s": 8.51,
+      "wall_s": 213.0,
+      "gpu": {
+        "vram_peak_mib": 17602.0,
+        "vram_median_mib": 17602.0,
+        "power_avg_w": 69.59,
+        "power_peak_w": 75.23,
+        "temp_max_c": 77.0,
+        "sm_mhz_avg": 1364.1,
+        "gpu_util_avg": 94.5,
+        "n_samples": 764
+      },
+      "workloads": {
+        "bench512": {
+          "n_pp": 512,
+          "n_gen": 128,
+          "pp_tps_median": 225.68,
+          "pp_tps_min": 224.85,
+          "pp_tps_max": 225.96,
+          "pp_ms_median": 2268.72,
+          "tg_tps_median": 10.55,
+          "tg_tps_min": 10.54,
+          "tg_tps_max": 10.56,
+          "tg_ms_per_tok_median": 94.79,
+          "draft_n_median": 301,
+          "draft_accepted_median": 88,
+          "accept_rate_pct": 29.24,
+          "mean_tokens_per_step_est": 3.2,
+          "greedy_hashes": [
+            "b4138f92915a6586"
+          ],
+          "runs": [
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 2277.06,
+              "pp_tps": 224.85,
+              "tg_ms": 12126.81,
+              "tg_tps": 10.56,
+              "draft_n": 301,
+              "draft_accepted": 88,
+              "greedy_hash": "b4138f92915a6586",
+              "weights_mode": "device-vram+dflash_k8(88/301)"
+            },
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 2265.87,
+              "pp_tps": 225.96,
+              "tg_ms": 12144.13,
+              "tg_tps": 10.54,
+              "draft_n": 301,
+              "draft_accepted": 88,
+              "greedy_hash": "b4138f92915a6586",
+              "weights_mode": "device-vram+dflash_k8(88/301)"
+            },
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 2268.72,
+              "pp_tps": 225.68,
+              "tg_ms": 12133.11,
+              "tg_tps": 10.55,
+              "draft_n": 301,
+              "draft_accepted": 88,
+              "greedy_hash": "b4138f92915a6586",
+              "weights_mode": "device-vram+dflash_k8(88/301)"
+            }
+          ]
+        },
+        "p_code": {
+          "n_pp": 107,
+          "n_gen": 128,
+          "pp_tps_median": 186.15,
+          "pp_tps_min": 183.59,
+          "pp_tps_max": 186.33,
+          "pp_ms_median": 574.8,
+          "tg_tps_median": 14.88,
+          "tg_tps_min": 14.88,
+          "tg_tps_max": 14.89,
+          "tg_ms_per_tok_median": 67.2,
+          "draft_n_median": 215,
+          "draft_accepted_median": 99,
+          "accept_rate_pct": 46.05,
+          "mean_tokens_per_step_est": 4.41,
+          "greedy_hashes": [
+            "e4cdc7b19b9f9976"
+          ],
+          "runs": [
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 582.83,
+              "pp_tps": 183.59,
+              "tg_ms": 8596.86,
+              "tg_tps": 14.89,
+              "draft_n": 215,
+              "draft_accepted": 99,
+              "greedy_hash": "e4cdc7b19b9f9976",
+              "weights_mode": "device-vram+dflash_k8(99/215)"
+            },
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 574.26,
+              "pp_tps": 186.33,
+              "tg_ms": 8600.6,
+              "tg_tps": 14.88,
+              "draft_n": 215,
+              "draft_accepted": 99,
+              "greedy_hash": "e4cdc7b19b9f9976",
+              "weights_mode": "device-vram+dflash_k8(99/215)"
+            },
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 574.8,
+              "pp_tps": 186.15,
+              "tg_ms": 8601.34,
+              "tg_tps": 14.88,
+              "draft_n": 215,
+              "draft_accepted": 99,
+              "greedy_hash": "e4cdc7b19b9f9976",
+              "weights_mode": "device-vram+dflash_k8(99/215)"
+            }
+          ]
+        },
+        "p_math": {
+          "n_pp": 100,
+          "n_gen": 128,
+          "pp_tps_median": 175.47,
+          "pp_tps_min": 172.46,
+          "pp_tps_max": 175.8,
+          "pp_ms_median": 569.89,
+          "tg_tps_median": 15.68,
+          "tg_tps_min": 15.67,
+          "tg_tps_max": 15.71,
+          "tg_ms_per_tok_median": 63.78,
+          "draft_n_median": 201,
+          "draft_accepted_median": 101,
+          "accept_rate_pct": 50.25,
+          "mean_tokens_per_step_est": 4.74,
+          "greedy_hashes": [
+            "33a0541f735b1a75"
+          ],
+          "runs": [
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 579.84,
+              "pp_tps": 172.46,
+              "tg_ms": 8162.22,
+              "tg_tps": 15.68,
+              "draft_n": 201,
+              "draft_accepted": 101,
+              "greedy_hash": "33a0541f735b1a75",
+              "weights_mode": "device-vram+dflash_k8(101/201)"
+            },
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 568.84,
+              "pp_tps": 175.8,
+              "tg_ms": 8168.66,
+              "tg_tps": 15.67,
+              "draft_n": 201,
+              "draft_accepted": 101,
+              "greedy_hash": "33a0541f735b1a75",
+              "weights_mode": "device-vram+dflash_k8(101/201)"
+            },
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 569.89,
+              "pp_tps": 175.47,
+              "tg_ms": 8148.53,
+              "tg_tps": 15.71,
+              "draft_n": 201,
+              "draft_accepted": 101,
+              "greedy_hash": "33a0541f735b1a75",
+              "weights_mode": "device-vram+dflash_k8(101/201)"
+            }
+          ]
+        },
+        "p_json": {
+          "n_pp": 234,
+          "n_gen": 128,
+          "pp_tps_median": 208.43,
+          "pp_tps_min": 207.54,
+          "pp_tps_max": 209.63,
+          "pp_ms_median": 1122.65,
+          "tg_tps_median": 16.48,
+          "tg_tps_min": 16.46,
+          "tg_tps_max": 16.48,
+          "tg_ms_per_tok_median": 60.68,
+          "draft_n_median": 193,
+          "draft_accepted_median": 103,
+          "accept_rate_pct": 53.37,
+          "mean_tokens_per_step_est": 5.12,
+          "greedy_hashes": [
+            "dbef2f92de64075d"
+          ],
+          "runs": [
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 1127.5,
+              "pp_tps": 207.54,
+              "tg_ms": 7767.29,
+              "tg_tps": 16.48,
+              "draft_n": 193,
+              "draft_accepted": 103,
+              "greedy_hash": "dbef2f92de64075d",
+              "weights_mode": "device-vram+dflash_k8(103/193)"
+            },
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 1122.65,
+              "pp_tps": 208.43,
+              "tg_ms": 7775.63,
+              "tg_tps": 16.46,
+              "draft_n": 193,
+              "draft_accepted": 103,
+              "greedy_hash": "dbef2f92de64075d",
+              "weights_mode": "device-vram+dflash_k8(103/193)"
+            },
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 1116.26,
+              "pp_tps": 209.63,
+              "tg_ms": 7769.14,
+              "tg_tps": 16.48,
+              "draft_n": 193,
+              "draft_accepted": 103,
+              "greedy_hash": "dbef2f92de64075d",
+              "weights_mode": "device-vram+dflash_k8(103/193)"
+            }
+          ]
+        }
+      }
+    },
+    "llamacpp_pure": {
+      "engine": "llama.cpp-b12937",
+      "config": "llamacpp_pure",
+      "extra_args": [],
+      "load_s": 5.85,
+      "gpu": {
+        "vram_peak_mib": 15068.0,
+        "vram_median_mib": 15068.0,
+        "power_avg_w": 71.77,
+        "power_peak_w": 76.4,
+        "temp_max_c": 75.0,
+        "sm_mhz_avg": 1344.1,
+        "gpu_util_avg": 97.9,
+        "n_samples": 361
+      },
+      "workloads": {
+        "bench512": {
+          "n_pp": 512,
+          "n_gen": 128,
+          "pp_tps_median": 707.0,
+          "pp_tps_min": 705.37,
+          "pp_tps_max": 719.86,
+          "pp_ms_median": 724.18,
+          "tg_tps_median": 15.28,
+          "tg_tps_min": 15.28,
+          "tg_tps_max": 15.28,
+          "tg_ms_per_tok_median": 65.45,
+          "draft_n_median": 0,
+          "draft_accepted_median": 0,
+          "accept_rate_pct": 0.0,
+          "mean_tokens_per_step_est": 1.0,
+          "greedy_hashes": [],
+          "runs": [
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 711.25,
+              "pp_tps": 719.86,
+              "tg_ms": 8313.97,
+              "tg_tps": 15.28,
+              "draft_n": 0,
+              "draft_accepted": 0,
+              "sample_text": " then\n\nHere is the continuation of the technical analysis, focusing on the interplay between bandwidth arithmetic intens"
+            },
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 724.18,
+              "pp_tps": 707.0,
+              "tg_ms": 8309.4,
+              "tg_tps": 15.28,
+              "draft_n": 0,
+              "draft_accepted": 0,
+              "sample_text": " then\n\nHere is the continuation of the technical analysis, focusing on the interplay between bandwidth arithmetic intens"
+            },
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 725.86,
+              "pp_tps": 705.37,
+              "tg_ms": 8314.1,
+              "tg_tps": 15.28,
+              "draft_n": 0,
+              "draft_accepted": 0,
+              "sample_text": " then\n\nHere is the continuation of the technical analysis, focusing on the interplay between bandwidth arithmetic intens"
+            }
+          ]
+        },
+        "p_code": {
+          "n_pp": 107,
+          "n_gen": 128,
+          "pp_tps_median": 364.01,
+          "pp_tps_min": 358.49,
+          "pp_tps_max": 369.82,
+          "pp_ms_median": 293.95,
+          "tg_tps_median": 15.31,
+          "tg_tps_min": 15.31,
+          "tg_tps_max": 15.32,
+          "tg_ms_per_tok_median": 65.32,
+          "draft_n_median": 0,
+          "draft_accepted_median": 0,
+          "accept_rate_pct": 0.0,
+          "mean_tokens_per_step_est": 1.0,
+          "greedy_hashes": [],
+          "runs": [
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 293.95,
+              "pp_tps": 364.01,
+              "tg_ms": 8294.96,
+              "tg_tps": 15.31,
+              "draft_n": 0,
+              "draft_accepted": 0,
+              "sample_text": "The user wants a production-quality lock-free SPSC bounded ring buffer in Rust. Let me think through the requirements ca"
+            },
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 289.33,
+              "pp_tps": 369.82,
+              "tg_ms": 8289.47,
+              "tg_tps": 15.32,
+              "draft_n": 0,
+              "draft_accepted": 0,
+              "sample_text": "The user wants a production-quality lock-free SPSC bounded ring buffer in Rust. Let me think through the requirements ca"
+            },
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 298.47,
+              "pp_tps": 358.49,
+              "tg_ms": 8293.15,
+              "tg_tps": 15.31,
+              "draft_n": 0,
+              "draft_accepted": 0,
+              "sample_text": "The user wants a production-quality lock-free SPSC bounded ring buffer in Rust. Let me think through the requirements ca"
+            }
+          ]
+        },
+        "p_math": {
+          "n_pp": 100,
+          "n_gen": 128,
+          "pp_tps_median": 347.74,
+          "pp_tps_min": 344.45,
+          "pp_tps_max": 359.18,
+          "pp_ms_median": 287.57,
+          "tg_tps_median": 15.31,
+          "tg_tps_min": 15.31,
+          "tg_tps_max": 15.32,
+          "tg_ms_per_tok_median": 65.32,
+          "draft_n_median": 0,
+          "draft_accepted_median": 0,
+          "accept_rate_pct": 0.0,
+          "mean_tokens_per_step_est": 1.0,
+          "greedy_hashes": [],
+          "runs": [
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 287.57,
+              "pp_tps": 347.74,
+              "tg_ms": 8293.74,
+              "tg_tps": 15.31,
+              "draft_n": 0,
+              "draft_accepted": 0,
+              "sample_text": "We need to solve a system of congruences and then compute n^2026 mod 1001.\n\n**Step 1: Solve the system of congruences**\n"
+            },
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 278.42,
+              "pp_tps": 359.18,
+              "tg_ms": 8289.61,
+              "tg_tps": 15.32,
+              "draft_n": 0,
+              "draft_accepted": 0,
+              "sample_text": "We need to solve a system of congruences and then compute n^2026 mod 1001.\n\n**Step 1: Solve the system of congruences**\n"
+            },
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 290.32,
+              "pp_tps": 344.45,
+              "tg_ms": 8293.63,
+              "tg_tps": 15.31,
+              "draft_n": 0,
+              "draft_accepted": 0,
+              "sample_text": "We need to solve a system of congruences and then compute n^2026 mod 1001.\n\n**Step 1: Solve the system of congruences**\n"
+            }
+          ]
+        },
+        "p_json": {
+          "n_pp": 234,
+          "n_gen": 128,
+          "pp_tps_median": 525.3,
+          "pp_tps_min": 524.4,
+          "pp_tps_max": 531.29,
+          "pp_ms_median": 445.46,
+          "tg_tps_median": 15.29,
+          "tg_tps_min": 15.28,
+          "tg_tps_max": 15.29,
+          "tg_ms_per_tok_median": 65.4,
+          "draft_n_median": 0,
+          "draft_accepted_median": 0,
+          "accept_rate_pct": 0.0,
+          "mean_tokens_per_step_est": 1.0,
+          "greedy_hashes": [],
+          "runs": [
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 440.44,
+              "pp_tps": 531.29,
+              "tg_ms": 8308.83,
+              "tg_tps": 15.28,
+              "draft_n": 0,
+              "draft_accepted": 0,
+              "sample_text": "The user wants me to convert deployment telemetry into a strict JSON object with specific keys. Let me parse the informa"
+            },
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 445.46,
+              "pp_tps": 525.3,
+              "tg_ms": 8305.93,
+              "tg_tps": 15.29,
+              "draft_n": 0,
+              "draft_accepted": 0,
+              "sample_text": "The user wants me to convert deployment telemetry into a strict JSON object with specific keys. Let me parse the informa"
+            },
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 446.22,
+              "pp_tps": 524.4,
+              "tg_ms": 8305.98,
+              "tg_tps": 15.29,
+              "draft_n": 0,
+              "draft_accepted": 0,
+              "sample_text": "The user wants me to convert deployment telemetry into a strict JSON object with specific keys. Let me parse the informa"
+            }
+          ]
+        }
+      }
+    },
+    "llamacpp_mtp_k3": {
+      "engine": "llama.cpp-b12937",
+      "config": "llamacpp_mtp_k3",
+      "extra_args": [
+        "--spec-type",
+        "draft-mtp",
+        "--spec-draft-n-max",
+        "3"
+      ],
+      "load_s": 6.27,
+      "gpu": {
+        "vram_peak_mib": 15536.0,
+        "vram_median_mib": 15536.0,
+        "power_avg_w": 70.88,
+        "power_peak_w": 74.72,
+        "temp_max_c": 75.0,
+        "sm_mhz_avg": 1203.7,
+        "gpu_util_avg": 93.6,
+        "n_samples": 160
+      },
+      "workloads": {
+        "bench512": {
+          "n_pp": 512,
+          "n_gen": 128,
+          "pp_tps_median": 692.24,
+          "pp_tps_min": 687.73,
+          "pp_tps_max": 698.0,
+          "pp_ms_median": 739.62,
+          "tg_tps_median": 30.61,
+          "tg_tps_min": 30.59,
+          "tg_tps_max": 30.61,
+          "tg_ms_per_tok_median": 32.67,
+          "draft_n_median": 137,
+          "draft_accepted_median": 81,
+          "accept_rate_pct": 59.12,
+          "mean_tokens_per_step_est": 2.72,
+          "greedy_hashes": [],
+          "runs": [
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 733.53,
+              "pp_tps": 698.0,
+              "tg_ms": 4152.08,
+              "tg_tps": 30.59,
+              "draft_n": 137,
+              "draft_accepted": 81,
+              "sample_text": " then\n\nHere is the continuation of the technical analysis, focusing on the interplay between bandwidth arithmetic intens"
+            },
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 744.48,
+              "pp_tps": 687.73,
+              "tg_ms": 4148.63,
+              "tg_tps": 30.61,
+              "draft_n": 137,
+              "draft_accepted": 81,
+              "sample_text": " then\n\nHere is the continuation of the technical analysis, focusing on the interplay between bandwidth arithmetic intens"
+            },
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 739.62,
+              "pp_tps": 692.24,
+              "tg_ms": 4149.07,
+              "tg_tps": 30.61,
+              "draft_n": 137,
+              "draft_accepted": 81,
+              "sample_text": " then\n\nHere is the continuation of the technical analysis, focusing on the interplay between bandwidth arithmetic intens"
+            }
+          ]
+        },
+        "p_code": {
+          "n_pp": 107,
+          "n_gen": 128,
+          "pp_tps_median": 347.11,
+          "pp_tps_min": 346.21,
+          "pp_tps_max": 353.77,
+          "pp_ms_median": 308.26,
+          "tg_tps_median": 39.05,
+          "tg_tps_min": 39.05,
+          "tg_tps_max": 39.06,
+          "tg_ms_per_tok_median": 25.61,
+          "draft_n_median": 107,
+          "draft_accepted_median": 91,
+          "accept_rate_pct": 85.05,
+          "mean_tokens_per_step_est": 3.46,
+          "greedy_hashes": [],
+          "runs": [
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 309.06,
+              "pp_tps": 346.21,
+              "tg_ms": 3252.46,
+              "tg_tps": 39.05,
+              "draft_n": 107,
+              "draft_accepted": 91,
+              "sample_text": "The user wants a production-quality lock-free SPSC bounded ring buffer in Rust. Let me think through the requirements ca"
+            },
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 302.45,
+              "pp_tps": 353.77,
+              "tg_ms": 3252.06,
+              "tg_tps": 39.05,
+              "draft_n": 107,
+              "draft_accepted": 91,
+              "sample_text": "The user wants a production-quality lock-free SPSC bounded ring buffer in Rust. Let me think through the requirements ca"
+            },
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 308.26,
+              "pp_tps": 347.11,
+              "tg_ms": 3251.6,
+              "tg_tps": 39.06,
+              "draft_n": 107,
+              "draft_accepted": 91,
+              "sample_text": "The user wants a production-quality lock-free SPSC bounded ring buffer in Rust. Let me think through the requirements ca"
+            }
+          ]
+        },
+        "p_math": {
+          "n_pp": 100,
+          "n_gen": 128,
+          "pp_tps_median": 335.1,
+          "pp_tps_min": 333.61,
+          "pp_tps_max": 346.18,
+          "pp_ms_median": 298.42,
+          "tg_tps_median": 41.27,
+          "tg_tps_min": 41.22,
+          "tg_tps_max": 41.33,
+          "tg_ms_per_tok_median": 24.23,
+          "draft_n_median": 101,
+          "draft_accepted_median": 93,
+          "accept_rate_pct": 92.08,
+          "mean_tokens_per_step_est": 3.66,
+          "greedy_hashes": [],
+          "runs": [
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 299.75,
+              "pp_tps": 333.61,
+              "tg_ms": 3081.12,
+              "tg_tps": 41.22,
+              "draft_n": 101,
+              "draft_accepted": 93,
+              "sample_text": "We need to solve a system of congruences and then compute n^2026 mod 1001.\n\n**Step 1: Solve the system of congruences**\n"
+            },
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 288.87,
+              "pp_tps": 346.18,
+              "tg_ms": 3077.34,
+              "tg_tps": 41.27,
+              "draft_n": 101,
+              "draft_accepted": 93,
+              "sample_text": "We need to solve a system of congruences and then compute n^2026 mod 1001.\n\n**Step 1: Solve the system of congruences**\n"
+            },
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 298.42,
+              "pp_tps": 335.1,
+              "tg_ms": 3072.98,
+              "tg_tps": 41.33,
+              "draft_n": 101,
+              "draft_accepted": 93,
+              "sample_text": "We need to solve a system of congruences and then compute n^2026 mod 1001.\n\n**Step 1: Solve the system of congruences**\n"
+            }
+          ]
+        },
+        "p_json": {
+          "n_pp": 234,
+          "n_gen": 128,
+          "pp_tps_median": 507.83,
+          "pp_tps_min": 506.17,
+          "pp_tps_max": 511.49,
+          "pp_ms_median": 460.78,
+          "tg_tps_median": 41.04,
+          "tg_tps_min": 41.04,
+          "tg_tps_max": 41.07,
+          "tg_ms_per_tok_median": 24.37,
+          "draft_n_median": 101,
+          "draft_accepted_median": 93,
+          "accept_rate_pct": 92.08,
+          "mean_tokens_per_step_est": 3.66,
+          "greedy_hashes": [],
+          "runs": [
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 462.3,
+              "pp_tps": 506.17,
+              "tg_ms": 3094.46,
+              "tg_tps": 41.04,
+              "draft_n": 101,
+              "draft_accepted": 93,
+              "sample_text": "The user wants me to convert deployment telemetry into a strict JSON object with specific keys. Let me parse the informa"
+            },
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 460.78,
+              "pp_tps": 507.83,
+              "tg_ms": 3094.28,
+              "tg_tps": 41.04,
+              "draft_n": 101,
+              "draft_accepted": 93,
+              "sample_text": "The user wants me to convert deployment telemetry into a strict JSON object with specific keys. Let me parse the informa"
+            },
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 457.48,
+              "pp_tps": 511.49,
+              "tg_ms": 3092.63,
+              "tg_tps": 41.07,
+              "draft_n": 101,
+              "draft_accepted": 93,
+              "sample_text": "The user wants me to convert deployment telemetry into a strict JSON object with specific keys. Let me parse the informa"
+            }
+          ]
+        }
+      }
+    },
+    "llamacpp_ubtree_q8_k6": {
+      "engine": "llama.cpp-b12937",
+      "config": "llamacpp_ubtree_q8_k6",
+      "extra_args": [
+        "-md",
+        "/content/bench_ubtree/models/Qwen3.8-27B-UBTree-dflash-q8_0.gguf",
+        "-ngld",
+        "99",
+        "--spec-type",
+        "draft-dflash",
+        "--spec-draft-n-max",
+        "6"
+      ],
+      "load_s": 7.27,
+      "gpu": {
+        "vram_peak_mib": 18244.0,
+        "vram_median_mib": 18244.0,
+        "power_avg_w": 69.37,
+        "power_peak_w": 78.55,
+        "temp_max_c": 75.0,
+        "sm_mhz_avg": 971.6,
+        "gpu_util_avg": 93.4,
+        "n_samples": 167
+      },
+      "workloads": {
+        "bench512": {
+          "n_pp": 512,
+          "n_gen": 128,
+          "pp_tps_median": 696.87,
+          "pp_tps_min": 692.71,
+          "pp_tps_max": 706.16,
+          "pp_ms_median": 734.71,
+          "tg_tps_median": 22.05,
+          "tg_tps_min": 22.05,
+          "tg_tps_max": 22.17,
+          "tg_ms_per_tok_median": 45.35,
+          "draft_n_median": 341,
+          "draft_accepted_median": 68,
+          "accept_rate_pct": 19.94,
+          "mean_tokens_per_step_est": 2.13,
+          "greedy_hashes": [],
+          "runs": [
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 725.05,
+              "pp_tps": 706.16,
+              "tg_ms": 5760.15,
+              "tg_tps": 22.05,
+              "draft_n": 341,
+              "draft_accepted": 68,
+              "sample_text": " then\n\nHere is the continuation of the technical analysis, focusing on the interplay between bandwidth arithmetic intens"
+            },
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 739.12,
+              "pp_tps": 692.71,
+              "tg_ms": 5727.65,
+              "tg_tps": 22.17,
+              "draft_n": 341,
+              "draft_accepted": 68,
+              "sample_text": " then\n\nHere is the continuation of the technical analysis, focusing on the interplay between bandwidth arithmetic intens"
+            },
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 734.71,
+              "pp_tps": 696.87,
+              "tg_ms": 5760.58,
+              "tg_tps": 22.05,
+              "draft_n": 341,
+              "draft_accepted": 68,
+              "sample_text": " then\n\nHere is the continuation of the technical analysis, focusing on the interplay between bandwidth arithmetic intens"
+            }
+          ]
+        },
+        "p_code": {
+          "n_pp": 107,
+          "n_gen": 128,
+          "pp_tps_median": 344.83,
+          "pp_tps_min": 339.44,
+          "pp_tps_max": 352.31,
+          "pp_ms_median": 310.3,
+          "tg_tps_median": 45.04,
+          "tg_tps_min": 44.38,
+          "tg_tps_max": 45.29,
+          "tg_ms_per_tok_median": 22.2,
+          "draft_n_median": 166,
+          "draft_accepted_median": 98,
+          "accept_rate_pct": 59.04,
+          "mean_tokens_per_step_est": 4.27,
+          "greedy_hashes": [],
+          "runs": [
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 310.3,
+              "pp_tps": 344.83,
+              "tg_ms": 2819.9,
+              "tg_tps": 45.04,
+              "draft_n": 166,
+              "draft_accepted": 98,
+              "sample_text": "The user wants a complete, production-quality lock-free SPSC bounded ring buffer in Rust. Let me think through the requi"
+            },
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 303.71,
+              "pp_tps": 352.31,
+              "tg_ms": 2804.23,
+              "tg_tps": 45.29,
+              "draft_n": 166,
+              "draft_accepted": 98,
+              "sample_text": "The user wants a complete, production-quality lock-free SPSC bounded ring buffer in Rust. Let me think through the requi"
+            },
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 315.22,
+              "pp_tps": 339.44,
+              "tg_ms": 2861.55,
+              "tg_tps": 44.38,
+              "draft_n": 166,
+              "draft_accepted": 98,
+              "sample_text": "The user wants a complete, production-quality lock-free SPSC bounded ring buffer in Rust. Let me think through the requi"
+            }
+          ]
+        },
+        "p_math": {
+          "n_pp": 100,
+          "n_gen": 128,
+          "pp_tps_median": 335.84,
+          "pp_tps_min": 332.77,
+          "pp_tps_max": 344.39,
+          "pp_ms_median": 297.76,
+          "tg_tps_median": 43.5,
+          "tg_tps_min": 43.39,
+          "tg_tps_max": 43.58,
+          "tg_ms_per_tok_median": 22.99,
+          "draft_n_median": 171,
+          "draft_accepted_median": 97,
+          "accept_rate_pct": 56.73,
+          "mean_tokens_per_step_est": 4.13,
+          "greedy_hashes": [],
+          "runs": [
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 300.5,
+              "pp_tps": 332.77,
+              "tg_ms": 2926.69,
+              "tg_tps": 43.39,
+              "draft_n": 171,
+              "draft_accepted": 97,
+              "sample_text": "We need to solve a system of congruences and then compute n^2026 mod 1001.\n\n**Step 1: Solve the system of congruences**\n"
+            },
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 290.37,
+              "pp_tps": 344.39,
+              "tg_ms": 2919.21,
+              "tg_tps": 43.5,
+              "draft_n": 171,
+              "draft_accepted": 97,
+              "sample_text": "We need to solve a system of congruences and then compute n^2026 mod 1001.\n\n**Step 1: Solve the system of congruences**\n"
+            },
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 297.76,
+              "pp_tps": 335.84,
+              "tg_ms": 2914.22,
+              "tg_tps": 43.58,
+              "draft_n": 171,
+              "draft_accepted": 97,
+              "sample_text": "We need to solve a system of congruences and then compute n^2026 mod 1001.\n\n**Step 1: Solve the system of congruences**\n"
+            }
+          ]
+        },
+        "p_json": {
+          "n_pp": 234,
+          "n_gen": 128,
+          "pp_tps_median": 513.03,
+          "pp_tps_min": 511.81,
+          "pp_tps_max": 514.51,
+          "pp_ms_median": 456.12,
+          "tg_tps_median": 53.47,
+          "tg_tps_min": 53.33,
+          "tg_tps_max": 53.65,
+          "tg_ms_per_tok_median": 18.7,
+          "draft_n_median": 142,
+          "draft_accepted_median": 103,
+          "accept_rate_pct": 72.54,
+          "mean_tokens_per_step_est": 5.12,
+          "greedy_hashes": [],
+          "runs": [
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 457.2,
+              "pp_tps": 511.81,
+              "tg_ms": 2375.28,
+              "tg_tps": 53.47,
+              "draft_n": 142,
+              "draft_accepted": 103,
+              "sample_text": "The user wants me to convert deployment telemetry into a strict JSON object with specific keys. Let me parse the informa"
+            },
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 456.12,
+              "pp_tps": 513.03,
+              "tg_ms": 2381.23,
+              "tg_tps": 53.33,
+              "draft_n": 142,
+              "draft_accepted": 103,
+              "sample_text": "The user wants me to convert deployment telemetry into a strict JSON object with specific keys. Let me parse the informa"
+            },
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 454.8,
+              "pp_tps": 514.51,
+              "tg_ms": 2367.32,
+              "tg_tps": 53.65,
+              "draft_n": 142,
+              "draft_accepted": 103,
+              "sample_text": "The user wants me to convert deployment telemetry into a strict JSON object with specific keys. Let me parse the informa"
+            }
+          ]
+        }
+      }
+    },
+    "llamacpp_ubtree_q8_k8": {
+      "engine": "llama.cpp-b12937",
+      "config": "llamacpp_ubtree_q8_k8",
+      "extra_args": [
+        "-md",
+        "/content/bench_ubtree/models/Qwen3.8-27B-UBTree-dflash-q8_0.gguf",
+        "-ngld",
+        "99",
+        "--spec-type",
+        "draft-dflash",
+        "--spec-draft-n-max",
+        "8"
+      ],
+      "load_s": 7.3,
+      "gpu": {
+        "vram_peak_mib": 18252.0,
+        "vram_median_mib": 18252.0,
+        "power_avg_w": 70.65,
+        "power_peak_w": 76.84,
+        "temp_max_c": 74.0,
+        "sm_mhz_avg": 1300.8,
+        "gpu_util_avg": 93.5,
+        "n_samples": 157
+      },
+      "workloads": {
+        "bench512": {
+          "n_pp": 512,
+          "n_gen": 128,
+          "pp_tps_median": 691.98,
+          "pp_tps_min": 686.1,
+          "pp_tps_max": 700.49,
+          "pp_ms_median": 739.9,
+          "tg_tps_median": 24.63,
+          "tg_tps_min": 24.62,
+          "tg_tps_max": 24.65,
+          "tg_ms_per_tok_median": 40.6,
+          "draft_n_median": 390,
+          "draft_accepted_median": 76,
+          "accept_rate_pct": 19.49,
+          "mean_tokens_per_step_est": 2.46,
+          "greedy_hashes": [],
+          "runs": [
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 730.92,
+              "pp_tps": 700.49,
+              "tg_ms": 5158.18,
+              "tg_tps": 24.62,
+              "draft_n": 390,
+              "draft_accepted": 76,
+              "sample_text": " then\n\nHere is the continuation of the technical analysis, focusing on the interplay between bandwidth arithmetic intens"
+            },
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 746.25,
+              "pp_tps": 686.1,
+              "tg_ms": 5155.35,
+              "tg_tps": 24.63,
+              "draft_n": 390,
+              "draft_accepted": 76,
+              "sample_text": " then\n\nHere is the continuation of the technical analysis, focusing on the interplay between bandwidth arithmetic intens"
+            },
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 739.9,
+              "pp_tps": 691.98,
+              "tg_ms": 5152.23,
+              "tg_tps": 24.65,
+              "draft_n": 390,
+              "draft_accepted": 76,
+              "sample_text": " then\n\nHere is the continuation of the technical analysis, focusing on the interplay between bandwidth arithmetic intens"
+            }
+          ]
+        },
+        "p_code": {
+          "n_pp": 107,
+          "n_gen": 128,
+          "pp_tps_median": 340.2,
+          "pp_tps_min": 328.92,
+          "pp_tps_max": 349.43,
+          "pp_ms_median": 314.52,
+          "tg_tps_median": 47.78,
+          "tg_tps_min": 47.75,
+          "tg_tps_max": 47.81,
+          "tg_ms_per_tok_median": 20.93,
+          "draft_n_median": 197,
+          "draft_accepted_median": 101,
+          "accept_rate_pct": 51.27,
+          "mean_tokens_per_step_est": 4.74,
+          "greedy_hashes": [],
+          "runs": [
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 314.52,
+              "pp_tps": 340.2,
+              "tg_ms": 2659.7,
+              "tg_tps": 47.75,
+              "draft_n": 197,
+              "draft_accepted": 101,
+              "sample_text": "The user wants a complete, production-quality lock-free SPSC bounded ring buffer in Rust. Let me think through the requi"
+            },
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 306.21,
+              "pp_tps": 349.43,
+              "tg_ms": 2658.09,
+              "tg_tps": 47.78,
+              "draft_n": 197,
+              "draft_accepted": 101,
+              "sample_text": "The user wants a complete, production-quality lock-free SPSC bounded ring buffer in Rust. Let me think through the requi"
+            },
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 325.31,
+              "pp_tps": 328.92,
+              "tg_ms": 2656.18,
+              "tg_tps": 47.81,
+              "draft_n": 197,
+              "draft_accepted": 101,
+              "sample_text": "The user wants a complete, production-quality lock-free SPSC bounded ring buffer in Rust. Let me think through the requi"
+            }
+          ]
+        },
+        "p_math": {
+          "n_pp": 100,
+          "n_gen": 128,
+          "pp_tps_median": 330.42,
+          "pp_tps_min": 323.45,
+          "pp_tps_max": 341.91,
+          "pp_ms_median": 302.65,
+          "tg_tps_median": 47.92,
+          "tg_tps_min": 47.9,
+          "tg_tps_max": 47.92,
+          "tg_ms_per_tok_median": 20.87,
+          "draft_n_median": 200,
+          "draft_accepted_median": 101,
+          "accept_rate_pct": 50.5,
+          "mean_tokens_per_step_est": 4.74,
+          "greedy_hashes": [],
+          "runs": [
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 309.17,
+              "pp_tps": 323.45,
+              "tg_ms": 2651.12,
+              "tg_tps": 47.9,
+              "draft_n": 200,
+              "draft_accepted": 101,
+              "sample_text": "We need to solve a system of congruences and then compute n^2026 mod 1001.\n\n**Step 1: Solve the system of congruences**\n"
+            },
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 292.47,
+              "pp_tps": 341.91,
+              "tg_ms": 2650.4,
+              "tg_tps": 47.92,
+              "draft_n": 200,
+              "draft_accepted": 101,
+              "sample_text": "We need to solve a system of congruences and then compute n^2026 mod 1001.\n\n**Step 1: Solve the system of congruences**\n"
+            },
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 302.65,
+              "pp_tps": 330.42,
+              "tg_ms": 2650.3,
+              "tg_tps": 47.92,
+              "draft_n": 200,
+              "draft_accepted": 101,
+              "sample_text": "We need to solve a system of congruences and then compute n^2026 mod 1001.\n\n**Step 1: Solve the system of congruences**\n"
+            }
+          ]
+        },
+        "p_json": {
+          "n_pp": 234,
+          "n_gen": 128,
+          "pp_tps_median": 506.82,
+          "pp_tps_min": 503.32,
+          "pp_tps_max": 510.65,
+          "pp_ms_median": 461.7,
+          "tg_tps_median": 53.58,
+          "tg_tps_min": 53.56,
+          "tg_tps_max": 53.62,
+          "tg_ms_per_tok_median": 18.66,
+          "draft_n_median": 176,
+          "draft_accepted_median": 104,
+          "accept_rate_pct": 59.09,
+          "mean_tokens_per_step_est": 5.33,
+          "greedy_hashes": [],
+          "runs": [
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 464.92,
+              "pp_tps": 503.32,
+              "tg_ms": 2368.56,
+              "tg_tps": 53.62,
+              "draft_n": 176,
+              "draft_accepted": 104,
+              "sample_text": "The user wants me to convert deployment telemetry into a strict JSON object with specific keys. Let me parse the informa"
+            },
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 458.24,
+              "pp_tps": 510.65,
+              "tg_ms": 2370.41,
+              "tg_tps": 53.58,
+              "draft_n": 176,
+              "draft_accepted": 104,
+              "sample_text": "The user wants me to convert deployment telemetry into a strict JSON object with specific keys. Let me parse the informa"
+            },
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 461.7,
+              "pp_tps": 506.82,
+              "tg_ms": 2371.19,
+              "tg_tps": 53.56,
+              "draft_n": 176,
+              "draft_accepted": 104,
+              "sample_text": "The user wants me to convert deployment telemetry into a strict JSON object with specific keys. Let me parse the informa"
+            }
+          ]
+        }
+      }
+    },
+    "llamacpp_ubtree_q4_k6": {
+      "engine": "llama.cpp-b12937",
+      "config": "llamacpp_ubtree_q4_k6",
+      "extra_args": [
+        "-md",
+        "/content/bench_ubtree/models/Qwen3.8-27B-UBTree-dflash-q4_0.gguf",
+        "-ngld",
+        "99",
+        "--spec-type",
+        "draft-dflash",
+        "--spec-draft-n-max",
+        "6"
+      ],
+      "load_s": 7.02,
+      "gpu": {
+        "vram_peak_mib": 17432.0,
+        "vram_median_mib": 17432.0,
+        "power_avg_w": 71.96,
+        "power_peak_w": 76.22,
+        "temp_max_c": 74.0,
+        "sm_mhz_avg": 921.9,
+        "gpu_util_avg": 94.2,
+        "n_samples": 175
+      },
+      "workloads": {
+        "bench512": {
+          "n_pp": 512,
+          "n_gen": 128,
+          "pp_tps_median": 696.75,
+          "pp_tps_min": 693.58,
+          "pp_tps_max": 709.07,
+          "pp_ms_median": 734.84,
+          "tg_tps_median": 21.34,
+          "tg_tps_min": 21.3,
+          "tg_tps_max": 21.43,
+          "tg_ms_per_tok_median": 46.86,
+          "draft_n_median": 353,
+          "draft_accepted_median": 66,
+          "accept_rate_pct": 18.7,
+          "mean_tokens_per_step_est": 2.06,
+          "greedy_hashes": [],
+          "runs": [
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 722.07,
+              "pp_tps": 709.07,
+              "tg_ms": 5925.95,
+              "tg_tps": 21.43,
+              "draft_n": 353,
+              "draft_accepted": 66,
+              "sample_text": " then\n\nHere is the continuation of the technical analysis, focusing on the interplay between bandwidth arithmetic intens"
+            },
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 738.2,
+              "pp_tps": 693.58,
+              "tg_ms": 5951.65,
+              "tg_tps": 21.34,
+              "draft_n": 353,
+              "draft_accepted": 66,
+              "sample_text": " then\n\nHere is the continuation of the technical analysis, focusing on the interplay between bandwidth arithmetic intens"
+            },
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 734.84,
+              "pp_tps": 696.75,
+              "tg_ms": 5963.1,
+              "tg_tps": 21.3,
+              "draft_n": 353,
+              "draft_accepted": 66,
+              "sample_text": " then\n\nHere is the continuation of the technical analysis, focusing on the interplay between bandwidth arithmetic intens"
+            }
+          ]
+        },
+        "p_code": {
+          "n_pp": 107,
+          "n_gen": 128,
+          "pp_tps_median": 341.95,
+          "pp_tps_min": 340.48,
+          "pp_tps_max": 353.44,
+          "pp_ms_median": 312.91,
+          "tg_tps_median": 42.46,
+          "tg_tps_min": 42.3,
+          "tg_tps_max": 42.68,
+          "tg_ms_per_tok_median": 23.55,
+          "draft_n_median": 178,
+          "draft_accepted_median": 96,
+          "accept_rate_pct": 53.93,
+          "mean_tokens_per_step_est": 4.0,
+          "greedy_hashes": [],
+          "runs": [
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 312.91,
+              "pp_tps": 341.95,
+              "tg_ms": 2975.38,
+              "tg_tps": 42.68,
+              "draft_n": 178,
+              "draft_accepted": 96,
+              "sample_text": "The user wants a complete, production-quality lock-free SPSC bounded ring buffer in Rust. Let me think through the requi"
+            },
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 302.74,
+              "pp_tps": 353.44,
+              "tg_ms": 3002.54,
+              "tg_tps": 42.3,
+              "draft_n": 178,
+              "draft_accepted": 96,
+              "sample_text": "The user wants a complete, production-quality lock-free SPSC bounded ring buffer in Rust. Let me think through the requi"
+            },
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 314.26,
+              "pp_tps": 340.48,
+              "tg_ms": 2991.32,
+              "tg_tps": 42.46,
+              "draft_n": 178,
+              "draft_accepted": 96,
+              "sample_text": "The user wants a complete, production-quality lock-free SPSC bounded ring buffer in Rust. Let me think through the requi"
+            }
+          ]
+        },
+        "p_math": {
+          "n_pp": 100,
+          "n_gen": 128,
+          "pp_tps_median": 336.84,
+          "pp_tps_min": 332.92,
+          "pp_tps_max": 347.18,
+          "pp_ms_median": 296.87,
+          "tg_tps_median": 43.0,
+          "tg_tps_min": 42.86,
+          "tg_tps_max": 43.49,
+          "tg_ms_per_tok_median": 23.26,
+          "draft_n_median": 173,
+          "draft_accepted_median": 97,
+          "accept_rate_pct": 56.07,
+          "mean_tokens_per_step_est": 4.13,
+          "greedy_hashes": [],
+          "runs": [
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 300.37,
+              "pp_tps": 332.92,
+              "tg_ms": 2953.54,
+              "tg_tps": 43.0,
+              "draft_n": 173,
+              "draft_accepted": 97,
+              "sample_text": "We need to solve a system of congruences and then compute n^2026 mod 1001.\n\n**Step 1: Solve the system of congruences**\n"
+            },
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 288.03,
+              "pp_tps": 347.18,
+              "tg_ms": 2920.09,
+              "tg_tps": 43.49,
+              "draft_n": 173,
+              "draft_accepted": 97,
+              "sample_text": "We need to solve a system of congruences and then compute n^2026 mod 1001.\n\n**Step 1: Solve the system of congruences**\n"
+            },
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 296.87,
+              "pp_tps": 336.84,
+              "tg_ms": 2963.45,
+              "tg_tps": 42.86,
+              "draft_n": 173,
+              "draft_accepted": 97,
+              "sample_text": "We need to solve a system of congruences and then compute n^2026 mod 1001.\n\n**Step 1: Solve the system of congruences**\n"
+            }
+          ]
+        },
+        "p_json": {
+          "n_pp": 234,
+          "n_gen": 128,
+          "pp_tps_median": 513.1,
+          "pp_tps_min": 511.61,
+          "pp_tps_max": 514.74,
+          "pp_ms_median": 456.05,
+          "tg_tps_median": 48.16,
+          "tg_tps_min": 47.95,
+          "tg_tps_max": 48.19,
+          "tg_ms_per_tok_median": 20.76,
+          "draft_n_median": 160,
+          "draft_accepted_median": 100,
+          "accept_rate_pct": 62.5,
+          "mean_tokens_per_step_est": 4.57,
+          "greedy_hashes": [],
+          "runs": [
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 454.6,
+              "pp_tps": 514.74,
+              "tg_ms": 2636.9,
+              "tg_tps": 48.16,
+              "draft_n": 160,
+              "draft_accepted": 100,
+              "sample_text": "The user wants me to convert deployment telemetry into a strict JSON object with specific keys. Let me parse the informa"
+            },
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 457.38,
+              "pp_tps": 511.61,
+              "tg_ms": 2635.62,
+              "tg_tps": 48.19,
+              "draft_n": 160,
+              "draft_accepted": 100,
+              "sample_text": "The user wants me to convert deployment telemetry into a strict JSON object with specific keys. Let me parse the informa"
+            },
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 456.05,
+              "pp_tps": 513.1,
+              "tg_ms": 2648.66,
+              "tg_tps": 47.95,
+              "draft_n": 160,
+              "draft_accepted": 100,
+              "sample_text": "The user wants me to convert deployment telemetry into a strict JSON object with specific keys. Let me parse the informa"
+            }
+          ]
+        }
+      }
+    },
+    "llamacpp_ubtree_q4_k8": {
+      "engine": "llama.cpp-b12937",
+      "config": "llamacpp_ubtree_q4_k8",
+      "extra_args": [
+        "-md",
+        "/content/bench_ubtree/models/Qwen3.8-27B-UBTree-dflash-q4_0.gguf",
+        "-ngld",
+        "99",
+        "--spec-type",
+        "draft-dflash",
+        "--spec-draft-n-max",
+        "8"
+      ],
+      "load_s": 7.03,
+      "gpu": {
+        "vram_peak_mib": 17440.0,
+        "vram_median_mib": 17440.0,
+        "power_avg_w": 71.64,
+        "power_peak_w": 76.05,
+        "temp_max_c": 74.0,
+        "sm_mhz_avg": 1292.6,
+        "gpu_util_avg": 93.5,
+        "n_samples": 158
+      },
+      "workloads": {
+        "bench512": {
+          "n_pp": 512,
+          "n_gen": 128,
+          "pp_tps_median": 690.17,
+          "pp_tps_min": 689.89,
+          "pp_tps_max": 705.09,
+          "pp_ms_median": 741.84,
+          "tg_tps_median": 24.74,
+          "tg_tps_min": 24.7,
+          "tg_tps_max": 24.75,
+          "tg_ms_per_tok_median": 40.42,
+          "draft_n_median": 398,
+          "draft_accepted_median": 75,
+          "accept_rate_pct": 18.84,
+          "mean_tokens_per_step_est": 2.42,
+          "greedy_hashes": [],
+          "runs": [
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 726.15,
+              "pp_tps": 705.09,
+              "tg_ms": 5141.3,
+              "tg_tps": 24.7,
+              "draft_n": 398,
+              "draft_accepted": 75,
+              "sample_text": " then\n\nHere is the continuation of the technical analysis, focusing on the interplay between bandwidth arithmetic intens"
+            },
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 742.14,
+              "pp_tps": 689.89,
+              "tg_ms": 5134.05,
+              "tg_tps": 24.74,
+              "draft_n": 398,
+              "draft_accepted": 75,
+              "sample_text": " then\n\nHere is the continuation of the technical analysis, focusing on the interplay between bandwidth arithmetic intens"
+            },
+            {
+              "n_pp": 512,
+              "n_gen": 128,
+              "pp_ms": 741.84,
+              "pp_tps": 690.17,
+              "tg_ms": 5131.76,
+              "tg_tps": 24.75,
+              "draft_n": 398,
+              "draft_accepted": 75,
+              "sample_text": " then\n\nHere is the continuation of the technical analysis, focusing on the interplay between bandwidth arithmetic intens"
+            }
+          ]
+        },
+        "p_code": {
+          "n_pp": 107,
+          "n_gen": 128,
+          "pp_tps_median": 341.46,
+          "pp_tps_min": 332.4,
+          "pp_tps_max": 350.35,
+          "pp_ms_median": 313.36,
+          "tg_tps_median": 45.42,
+          "tg_tps_min": 45.37,
+          "tg_tps_max": 45.54,
+          "tg_ms_per_tok_median": 22.02,
+          "draft_n_median": 213,
+          "draft_accepted_median": 99,
+          "accept_rate_pct": 46.48,
+          "mean_tokens_per_step_est": 4.41,
+          "greedy_hashes": [],
+          "runs": [
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 313.36,
+              "pp_tps": 341.46,
+              "tg_ms": 2788.89,
+              "tg_tps": 45.54,
+              "draft_n": 213,
+              "draft_accepted": 99,
+              "sample_text": "The user wants a complete, production-quality lock-free SPSC bounded ring buffer in Rust. Let me think through the requi"
+            },
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 305.41,
+              "pp_tps": 350.35,
+              "tg_ms": 2799.38,
+              "tg_tps": 45.37,
+              "draft_n": 213,
+              "draft_accepted": 99,
+              "sample_text": "The user wants a complete, production-quality lock-free SPSC bounded ring buffer in Rust. Let me think through the requi"
+            },
+            {
+              "n_pp": 107,
+              "n_gen": 128,
+              "pp_ms": 321.9,
+              "pp_tps": 332.4,
+              "tg_ms": 2795.85,
+              "tg_tps": 45.42,
+              "draft_n": 213,
+              "draft_accepted": 99,
+              "sample_text": "The user wants a complete, production-quality lock-free SPSC bounded ring buffer in Rust. Let me think through the requi"
+            }
+          ]
+        },
+        "p_math": {
+          "n_pp": 100,
+          "n_gen": 128,
+          "pp_tps_median": 332.63,
+          "pp_tps_min": 325.39,
+          "pp_tps_max": 342.72,
+          "pp_ms_median": 300.64,
+          "tg_tps_median": 49.01,
+          "tg_tps_min": 49.01,
+          "tg_tps_max": 49.03,
+          "tg_ms_per_tok_median": 20.4,
+          "draft_n_median": 200,
+          "draft_accepted_median": 101,
+          "accept_rate_pct": 50.5,
+          "mean_tokens_per_step_est": 4.74,
+          "greedy_hashes": [],
+          "runs": [
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 307.33,
+              "pp_tps": 325.39,
+              "tg_ms": 2591.55,
+              "tg_tps": 49.01,
+              "draft_n": 200,
+              "draft_accepted": 101,
+              "sample_text": "We need to solve a system of congruences and then compute n^2026 mod 1001.\n\n**Step 1: Solve the system of congruences**\n"
+            },
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 291.78,
+              "pp_tps": 342.72,
+              "tg_ms": 2591.43,
+              "tg_tps": 49.01,
+              "draft_n": 200,
+              "draft_accepted": 101,
+              "sample_text": "We need to solve a system of congruences and then compute n^2026 mod 1001.\n\n**Step 1: Solve the system of congruences**\n"
+            },
+            {
+              "n_pp": 100,
+              "n_gen": 128,
+              "pp_ms": 300.64,
+              "pp_tps": 332.63,
+              "tg_ms": 2590.4,
+              "tg_tps": 49.03,
+              "draft_n": 200,
+              "draft_accepted": 101,
+              "sample_text": "We need to solve a system of congruences and then compute n^2026 mod 1001.\n\n**Step 1: Solve the system of congruences**\n"
+            }
+          ]
+        },
+        "p_json": {
+          "n_pp": 234,
+          "n_gen": 128,
+          "pp_tps_median": 508.48,
+          "pp_tps_min": 506.72,
+          "pp_tps_max": 509.03,
+          "pp_ms_median": 460.2,
+          "tg_tps_median": 52.19,
+          "tg_tps_min": 52.08,
+          "tg_tps_max": 52.24,
+          "tg_ms_per_tok_median": 19.16,
+          "draft_n_median": 186,
+          "draft_accepted_median": 103,
+          "accept_rate_pct": 55.38,
+          "mean_tokens_per_step_est": 5.12,
+          "greedy_hashes": [],
+          "runs": [
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 461.79,
+              "pp_tps": 506.72,
+              "tg_ms": 2430.97,
+              "tg_tps": 52.24,
+              "draft_n": 186,
+              "draft_accepted": 103,
+              "sample_text": "The user wants me to convert deployment telemetry into a strict JSON object with specific keys. Let me parse the informa"
+            },
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 459.7,
+              "pp_tps": 509.03,
+              "tg_ms": 2438.35,
+              "tg_tps": 52.08,
+              "draft_n": 186,
+              "draft_accepted": 103,
+              "sample_text": "The user wants me to convert deployment telemetry into a strict JSON object with specific keys. Let me parse the informa"
+            },
+            {
+              "n_pp": 234,
+              "n_gen": 128,
+              "pp_ms": 460.2,
+              "pp_tps": 508.48,
+              "tg_ms": 2433.45,
+              "tg_tps": 52.19,
+              "draft_n": 186,
+              "draft_accepted": 103,
+              "sample_text": "The user wants me to convert deployment telemetry into a strict JSON object with specific keys. Let me parse the informa"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

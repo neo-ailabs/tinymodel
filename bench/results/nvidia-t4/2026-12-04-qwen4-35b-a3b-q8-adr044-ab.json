@@ -1,0 +1,1069 @@
+{
+  "timestamp": "2026-12-04T09:22:20+0000",
+  "adr": "ADR-044",
+  "hardware": "NVIDIA Tesla T4 15GB (Turing sm_75, 40 SMs, 320 GB/s GDDR6, PCIe H2D 10.9 GB/s) + 8 vCPU Xeon 2.0 GHz + 50 GiB RAM",
+  "model": "unsloth/Qwen4-35B-A3B-GGUF Q8_0 (59.99 GB, 2 shards)",
+  "adr043_baseline_summary": {
+    "bench512": {
+      "pp_runs": [
+        97.04,
+        216.22,
+        219.18
+      ],
+      "pp_median": 216.22,
+      "tg_runs": [
+        13.39,
+        30.77,
+        30.24
+      ],
+      "tg_median": 30.24,
+      "hash": "892b10f5ad0bdcee"
+    },
+    "p_code": {
+      "pp_runs": [
+        33.57,
+        77.21,
+        81.66
+      ],
+      "pp_median": 77.21,
+      "tg_runs": [
+        14.69,
+        30.02,
+        31.75
+      ],
+      "tg_median": 30.02,
+      "hash": "3ce30e43c0f58366"
+    },
+    "p_math": {
+      "pp_runs": [
+        33.21,
+        86.97,
+        92.26
+      ],
+      "pp_median": 86.97,
+      "tg_runs": [
+        17.3,
+        30.09,
+        32.47
+      ],
+      "tg_median": 30.09,
+      "hash": "5e788cff28b409fc"
+    },
+    "p_json": {
+      "pp_runs": [
+        33.09,
+        79.07,
+        83.07
+      ],
+      "pp_median": 79.07,
+      "tg_runs": [
+        15.35,
+        30.65,
+        32.7
+      ],
+      "tg_median": 30.65,
+      "hash": "87fab926035dce21"
+    },
+    "peak_vram_mib": 14745.0,
+    "peak_rss_gib": 24.56,
+    "avg_power_w": 44.54
+  },
+  "adr044_v1_ablation": {
+    "notes": "mmq_moe_grouped_q8_0 + 2x32 ping-pong + coop_4w rows<=512 + dual_gu NR=2 + max_swaps=20 hyst=16",
+    "pure_summary": {
+      "bench512": {
+        "pp_tokens": 488,
+        "tg_tokens": 128,
+        "pp_runs": [
+          100.08,
+          249.1,
+          255.78
+        ],
+        "pp_median": 249.1,
+        "tg_runs": [
+          13.67,
+          30.7,
+          30.67
+        ],
+        "tg_median": 30.67,
+        "hashes": [
+          "c12b61d234a623f4",
+          "c12b61d234a623f4",
+          "c12b61d234a623f4"
+        ],
+        "load_ms": 131588.0
+      },
+      "p_code": {
+        "pp_tokens": 57,
+        "tg_tokens": 128,
+        "pp_runs": [
+          33.91,
+          80.92,
+          87.93
+        ],
+        "pp_median": 80.92,
+        "tg_runs": [
+          13.21,
+          29.14,
+          31.59
+        ],
+        "tg_median": 29.14,
+        "hashes": [
+          "bfdaf59a7783bede",
+          "bfdaf59a7783bede",
+          "bfdaf59a7783bede"
+        ],
+        "load_ms": 131588.0
+      },
+      "p_math": {
+        "pp_tokens": 76,
+        "tg_tokens": 128,
+        "pp_runs": [
+          31.93,
+          93.82,
+          100.56
+        ],
+        "pp_median": 93.82,
+        "tg_runs": [
+          16.3,
+          30.66,
+          32.8
+        ],
+        "tg_median": 30.66,
+        "hashes": [
+          "3e95ee4b6bf66508",
+          "3e95ee4b6bf66508",
+          "3e95ee4b6bf66508"
+        ],
+        "load_ms": 131588.0
+      },
+      "p_json": {
+        "pp_tokens": 75,
+        "tg_tokens": 128,
+        "pp_runs": [
+          31.2,
+          85.56,
+          90.8
+        ],
+        "pp_median": 85.56,
+        "tg_runs": [
+          14.79,
+          29.32,
+          31.6
+        ],
+        "tg_median": 29.32,
+        "hashes": [
+          "eb06ec5dc4e65d3d",
+          "eb06ec5dc4e65d3d",
+          "eb06ec5dc4e65d3d"
+        ],
+        "load_ms": 131588.0
+      }
+    },
+    "peak_vram_mib": 14881.0,
+    "peak_rss_gib": 23.62,
+    "avg_power_w": 61.06,
+    "nsys_kern_sum_csv": "\nNOTICE: Existing SQLite export found: /tmp/nsys_adr044.sqlite\n        It is assumed file was previously exported from: /tmp/nsys_adr044.nsys-rep\n        Consider using --force-export=true if needed.\n\nProcessing [/tmp/nsys_adr044.sqlite] with [/opt/nvidia/nsight-compute/2025.3.1/host/target-linux-x64/reports/cuda_gpu_kern_sum.py]... \nTime (%),Total Time (ns),Instances,Avg (ns),Med (ns),Min (ns),Max (ns),StdDev (ns),Name\n21.7,2781126443,2067,1345489.3,427289.0,27519,11947717,1829967.2,mmq_moe_grouped_q8_0_q8_1_f32\n18.9,2431473049,1227,1981640.6,2277085.0,97215,3796356,1000343.2,moe_stage_miss_wave\n13.1,1679489488,11680,143791.9,106303.0,1984,1937411,189049.6,moe_stage_decode_misses\n12.4,1595207176,30264,52709.7,12192.0,8000,3313197,167559.8,mmvq_q8_0_q8_1\n7.0,904596093,6120,147809.8,1728.0,1344,6121856,692291.0,moe_cache_exec_swap\n6.9,879257145,5840,150557.7,166878.0,83199,295676,66501.6,moe_indexed_dual_gu_act_staged_f32\n6.5,827959022,1662,498170.3,342410.5,43199,7730727,687190.5,mmq_q8_1_gemm_bn64_f32\n2.2,288331943,5840,49371.9,49247.0,42848,81118,5080.7,moe_indexed_gemv_q8_1_staged\n1.8,225661967,1662,135777.4,58847.0,28703,460217,112689.3,mmq_q8_1_gemm_bn16_f32\n1.4,175183006,11907,14712.6,13664.0,12672,159709,10456.9,qwen4exp_hc_up_q8_0_mix_gate_f32\n1.0,122649889,9200,13331.5,12832.0,5376,75423,2792.7,mmvq_float_f32\n0.8,107258748,27334,3924.0,1952.0,1408,226524,10729.6,quantize_q8_1_f32\n0.7,89414270,11907,7509.4,7360.0,6879,16704,977.6,qwen4exp_hc_rms_norm_quant_q8_1_f32\n0.7,84344556,5840,14442.6,14336.0,13568,22080,819.6,shexp_dual_q8_0_swiglu_step_f32\n0.6,79061764,210,376484.6,110926.0,59295,3910307,650016.3,gdn_recurrence_batch_f32\n0.5,70481650,6120,11516.6,4960.0,2176,589815,30263.1,moe_cache_tick_decide\n0.5,68297640,4380,15593.1,15360.0,14399,30368,1714.8,gdn_recurrence_step_f32\n0.5,60378635,6120,9865.8,9696.0,7328,31903,1675.2,moe_router_topk_f32\n0.3,41757478,12240,3411.6,2176.0,2047,205852,11665.7,qwen4exp_hc_combine_f32\n0.3,40079968,300,133599.9,133118.0,128222,142142,2577.3,wmma_gemm_mixed_f32\n0.2,25983405,6120,4245.7,2848.0,2527,163709,12631.8,moe_reduce_slots_shexp_add_f32\n0.2,23606308,11907,1982.6,1952.0,1440,4032,236.2,qwen4exp_scale_silu_quant_q8_1_f32\n0.2,22881112,60,381351.9,27695.5,16000,3058928,812502.1,qwen4exp_qsa_sparse_attn_f16_kv\n0.1,16962294,4380,3872.7,3840.0,3455,7872,394.0,gdn_conv1d_silu_split_step_f32\n0.1,16254974,4380,3711.2,3680.0,3264,7584,428.1,gdn_dual_ba_q8_0_gates_step_f32\n0.1,15629801,60,260496.7,234540.5,219357,486585,59895.7,wmma_gemm_mixed_64x64_f32\n0.1,15552384,4380,3550.8,3520.0,3136,7232,434.4,gdn_rms_norm_gated_sigmoid_quant_q8_1_f32\n0.1,15371805,486,31629.2,10096.0,6080,145118,49936.6,qwen4exp_hc_mix_gate_f32\n0.1,15347733,210,73084.4,22368.0,11968,572983,117717.4,gdn_conv1d_silu_split_batch_f32\n0.1,15220495,1470,10354.1,6496.0,4800,23200,5967.5,qwen4exp_qsa_sparse_attn_f16_split_kv\n0.1,13582000,486,27946.5,5856.0,4352,141086,49787.2,qwen4exp_hc_rms_norm_f32\n0.1,11802434,280,42151.6,18463.0,13408,383514,58206.3,moe_build_expert_buckets_tiled_u32\n0.1,11102674,4380,2534.9,2464.0,2367,5408,337.6,gdn_l2_norm_qk_f32\n0.1,9037267,1470,6147.8,5920.0,5760,13376,969.8,qwen4exp_qsa_sparse_attn_merge_f32\n0.1,8060883,1530,5268.6,4064.0,3648,147518,11531.2,qwen4exp_qsa_prep_qkv_f16_f32\n0.0,6196219,146,42439.9,41791.0,38047,82047,5115.6,argmax_f32\n0.0,5716870,1530,3736.5,3552.0,2752,20192,1101.9,qwen4exp_qsa_idx_prep_pool_f32\n0.0,5127504,320,16023.5,6703.5,1536,121726,24936.2,swiglu_quantize_q8_1_f32\n0.0,4822419,280,17222.9,16623.5,13280,36288,2565.0,moe_build_active_miss_list\n0.0,3964613,210,18879.1,5743.5,3296,98302,29419.6,gdn_rms_norm_gated_rows_f32\n0.0,2981614,1470,2028.3,1984.0,1887,4320,279.8,sigmoid_gate_mul_quantize_q8_1_f32\n0.0,2814960,1460,1928.1,1952.0,1664,3840,246.1,qwen4exp_qsa_select_from_scores_f32\n0.0,2754451,210,13116.4,3424.0,2528,72190,23127.5,gdn_l2_gates_batch_f32\n0.0,2573142,1460,1762.4,1728.0,1632,3488,195.5,qwen4exp_qsa_score_blocks_f32\n0.0,1734179,153,11334.5,8512.0,8224,328315,26010.4,qwen4exp_ple_gate_norm_f32\n0.0,1154733,153,7547.3,4063.0,3680,419130,33789.1,qwen4exp_ple_dilated_conv_add_f32\n0.0,1108399,60,18473.3,3840.0,2911,92639,33379.2,sigmoid_gate_mul_f32\n0.0,1004432,153,6564.9,4960.0,4255,153246,12338.8,embed_tokens_f32\n0.0,898130,486,1848.0,1280.0,1120,8191,1352.8,qwen4exp_scale_silu_f32\n0.0,716594,240,2985.8,1504.0,1344,13823,3400.9,swiglu_f32\n0.0,566230,153,3700.8,2016.0,1952,218908,17556.2,qwen4exp_init_hc_f32\n\n"
+  },
+  "adr044_v2_ablation": {
+    "notes": "FP16 wmma_moe_grouped + coop_4w rows<=16384 + dual_gu NR=1 __ldg + prefill_cap=12/6 hyst=20 (4/4 exact ADR-043 greedy hashes)",
+    "pure_summary": {
+      "bench512": {
+        "pp_tokens": 488,
+        "tg_tokens": 128,
+        "pp_runs": [
+          98.42,
+          224.12,
+          231.95
+        ],
+        "pp_median": 224.12,
+        "tg_runs": [
+          13.1,
+          28.05,
+          28.25
+        ],
+        "tg_median": 28.05,
+        "hashes": [
+          "892b10f5ad0bdcee",
+          "892b10f5ad0bdcee",
+          "892b10f5ad0bdcee"
+        ],
+        "load_ms": 139199.6
+      },
+      "p_code": {
+        "pp_tokens": 57,
+        "tg_tokens": 128,
+        "pp_runs": [
+          32.81,
+          77.83,
+          83.83
+        ],
+        "pp_median": 77.83,
+        "tg_runs": [
+          14.03,
+          30.51,
+          33.06
+        ],
+        "tg_median": 30.51,
+        "hashes": [
+          "3ce30e43c0f58366",
+          "3ce30e43c0f58366",
+          "3ce30e43c0f58366"
+        ],
+        "load_ms": 139199.6
+      },
+      "p_math": {
+        "pp_tokens": 76,
+        "tg_tokens": 128,
+        "pp_runs": [
+          32.03,
+          88.9,
+          94.31
+        ],
+        "pp_median": 88.9,
+        "tg_runs": [
+          17.27,
+          31.16,
+          33.73
+        ],
+        "tg_median": 31.16,
+        "hashes": [
+          "5e788cff28b409fc",
+          "5e788cff28b409fc",
+          "5e788cff28b409fc"
+        ],
+        "load_ms": 139199.6
+      },
+      "p_json": {
+        "pp_tokens": 75,
+        "tg_tokens": 128,
+        "pp_runs": [
+          29.95,
+          79.89,
+          83.9
+        ],
+        "pp_median": 79.89,
+        "tg_runs": [
+          14.54,
+          31.52,
+          33.74
+        ],
+        "tg_median": 31.52,
+        "hashes": [
+          "87fab926035dce21",
+          "87fab926035dce21",
+          "87fab926035dce21"
+        ],
+        "load_ms": 139199.6
+      }
+    },
+    "peak_rss_gib": 23.15
+  },
+  "adr044_v3_final": {
+    "notes": "Hybrid best-of-both: mmq_moe_grouped_q8_0 (tile_n=8/16, __launch_bounds__(128,4) SMEM co-residency with aux_stream moe_stage_miss_wave) + 2x32 ping-pong + coop_4w rows<=16384 + dual_gu NR=1 __ldg + down NR=2 __ldg + gdn_dual_ba_q8_0_gates_step + router L2 static rank + pure-mode VRAM +4 hot slots + max_swaps=20 hyst=16",
+    "pure_4x3": {
+      "rc": 0,
+      "wall_s": 269.757,
+      "peak_vram_mib": 14881.0,
+      "peak_rss_gib": 23.17,
+      "avg_power_w": 39.89,
+      "avg_gpu_util_pct": 27.4,
+      "peak_temp_c": 75.0,
+      "n_telem_samples": 961,
+      "rows": [
+        {
+          "schema_version": 1,
+          "model": "bench512_r1",
+          "arch": "qwen4exp",
+          "backend": "cuda",
+          "isa": "cuda",
+          "device_name": "Tesla T4 (sm_75)",
+          "weights_mode": "device-vram+ddr_moe_40",
+          "threads": 1,
+          "max_ctx": 4096,
+          "corpus_mode": true,
+          "active_decode_bytes": 3610254088,
+          "load_ms": 165062.53,
+          "ttft_ms": 4865.22,
+          "pp_tokens": 488,
+          "pp_ms": 4865.22,
+          "pp_tps": 100.3,
+          "tg_tokens": 128,
+          "tg_ms": 9142.79,
+          "tg_tps": 14.0,
+          "ms_per_tok": 71.428,
+          "decode_eff_bw_gbs": 50.54,
+          "last_tok": 279,
+          "greedy_tokens_fnv1a64": "fde8730e2d9dad81",
+          "rss_bytes": 24174436352,
+          "peak_rss_bytes": 24878309376,
+          "private_dirty_bytes": 23507415040,
+          "pss_anon_bytes": 323526656,
+          "telemetry_before": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          },
+          "telemetry_after": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          }
+        },
+        {
+          "schema_version": 1,
+          "model": "bench512_r2",
+          "arch": "qwen4exp",
+          "backend": "cuda",
+          "isa": "cuda",
+          "device_name": "Tesla T4 (sm_75)",
+          "weights_mode": "device-vram+ddr_moe_40",
+          "threads": 1,
+          "max_ctx": 4096,
+          "corpus_mode": true,
+          "active_decode_bytes": 3610254088,
+          "load_ms": 165062.53,
+          "ttft_ms": 1953.28,
+          "pp_tokens": 488,
+          "pp_ms": 1953.28,
+          "pp_tps": 249.84,
+          "tg_tokens": 128,
+          "tg_ms": 3965.32,
+          "tg_tps": 32.28,
+          "ms_per_tok": 30.979,
+          "decode_eff_bw_gbs": 116.54,
+          "last_tok": 279,
+          "greedy_tokens_fnv1a64": "fde8730e2d9dad81",
+          "rss_bytes": 24174452736,
+          "peak_rss_bytes": 24878309376,
+          "private_dirty_bytes": 23508058112,
+          "pss_anon_bytes": 323543040,
+          "telemetry_before": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          },
+          "telemetry_after": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          }
+        },
+        {
+          "schema_version": 1,
+          "model": "bench512_r3",
+          "arch": "qwen4exp",
+          "backend": "cuda",
+          "isa": "cuda",
+          "device_name": "Tesla T4 (sm_75)",
+          "weights_mode": "device-vram+ddr_moe_40",
+          "threads": 1,
+          "max_ctx": 4096,
+          "corpus_mode": true,
+          "active_decode_bytes": 3610254088,
+          "load_ms": 165062.53,
+          "ttft_ms": 1900.28,
+          "pp_tokens": 488,
+          "pp_ms": 1900.28,
+          "pp_tps": 256.8,
+          "tg_tokens": 128,
+          "tg_ms": 3952.32,
+          "tg_tps": 32.39,
+          "ms_per_tok": 30.878,
+          "decode_eff_bw_gbs": 116.92,
+          "last_tok": 279,
+          "greedy_tokens_fnv1a64": "fde8730e2d9dad81",
+          "rss_bytes": 24174452736,
+          "peak_rss_bytes": 24878309376,
+          "private_dirty_bytes": 23508684800,
+          "pss_anon_bytes": 323543040,
+          "telemetry_before": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          },
+          "telemetry_after": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          }
+        },
+        {
+          "schema_version": 1,
+          "model": "p_code_r1",
+          "arch": "qwen4exp",
+          "backend": "cuda",
+          "isa": "cuda",
+          "device_name": "Tesla T4 (sm_75)",
+          "weights_mode": "device-vram+ddr_moe_40",
+          "threads": 1,
+          "max_ctx": 4096,
+          "corpus_mode": true,
+          "active_decode_bytes": 3610254088,
+          "load_ms": 165062.53,
+          "ttft_ms": 1599.29,
+          "pp_tokens": 57,
+          "pp_ms": 1599.29,
+          "pp_tps": 35.64,
+          "tg_tokens": 128,
+          "tg_ms": 10119.98,
+          "tg_tps": 12.65,
+          "ms_per_tok": 79.062,
+          "decode_eff_bw_gbs": 45.66,
+          "last_tok": 198,
+          "greedy_tokens_fnv1a64": "50ff94322d01932f",
+          "rss_bytes": 24346456064,
+          "peak_rss_bytes": 24878309376,
+          "private_dirty_bytes": 23509237760,
+          "pss_anon_bytes": 323543040,
+          "telemetry_before": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          },
+          "telemetry_after": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          }
+        },
+        {
+          "schema_version": 1,
+          "model": "p_code_r2",
+          "arch": "qwen4exp",
+          "backend": "cuda",
+          "isa": "cuda",
+          "device_name": "Tesla T4 (sm_75)",
+          "weights_mode": "device-vram+ddr_moe_40",
+          "threads": 1,
+          "max_ctx": 4096,
+          "corpus_mode": true,
+          "active_decode_bytes": 3610254088,
+          "load_ms": 165062.53,
+          "ttft_ms": 692.63,
+          "pp_tokens": 57,
+          "pp_ms": 692.63,
+          "pp_tps": 82.3,
+          "tg_tokens": 128,
+          "tg_ms": 4354.69,
+          "tg_tps": 29.39,
+          "ms_per_tok": 34.021,
+          "decode_eff_bw_gbs": 106.12,
+          "last_tok": 198,
+          "greedy_tokens_fnv1a64": "50ff94322d01932f",
+          "rss_bytes": 24346456064,
+          "peak_rss_bytes": 24878309376,
+          "private_dirty_bytes": 23509692416,
+          "pss_anon_bytes": 323543040,
+          "telemetry_before": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          },
+          "telemetry_after": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          }
+        },
+        {
+          "schema_version": 1,
+          "model": "p_code_r3",
+          "arch": "qwen4exp",
+          "backend": "cuda",
+          "isa": "cuda",
+          "device_name": "Tesla T4 (sm_75)",
+          "weights_mode": "device-vram+ddr_moe_40",
+          "threads": 1,
+          "max_ctx": 4096,
+          "corpus_mode": true,
+          "active_decode_bytes": 3610254088,
+          "load_ms": 165062.53,
+          "ttft_ms": 640.77,
+          "pp_tokens": 57,
+          "pp_ms": 640.77,
+          "pp_tps": 88.96,
+          "tg_tokens": 128,
+          "tg_ms": 4008.91,
+          "tg_tps": 31.93,
+          "ms_per_tok": 31.32,
+          "decode_eff_bw_gbs": 115.27,
+          "last_tok": 198,
+          "greedy_tokens_fnv1a64": "50ff94322d01932f",
+          "rss_bytes": 24346456064,
+          "peak_rss_bytes": 24878309376,
+          "private_dirty_bytes": 23510126592,
+          "pss_anon_bytes": 323543040,
+          "telemetry_before": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          },
+          "telemetry_after": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          }
+        },
+        {
+          "schema_version": 1,
+          "model": "p_math_r1",
+          "arch": "qwen4exp",
+          "backend": "cuda",
+          "isa": "cuda",
+          "device_name": "Tesla T4 (sm_75)",
+          "weights_mode": "device-vram+ddr_moe_40",
+          "threads": 1,
+          "max_ctx": 4096,
+          "corpus_mode": true,
+          "active_decode_bytes": 3610254088,
+          "load_ms": 165062.53,
+          "ttft_ms": 2411.94,
+          "pp_tokens": 76,
+          "pp_ms": 2411.94,
+          "pp_tps": 31.51,
+          "tg_tokens": 128,
+          "tg_ms": 7691.96,
+          "tg_tps": 16.64,
+          "ms_per_tok": 60.093,
+          "decode_eff_bw_gbs": 60.08,
+          "last_tok": 281,
+          "greedy_tokens_fnv1a64": "3e95ee4b6bf66508",
+          "rss_bytes": 24489717760,
+          "peak_rss_bytes": 24878309376,
+          "private_dirty_bytes": 23510642688,
+          "pss_anon_bytes": 323543040,
+          "telemetry_before": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          },
+          "telemetry_after": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          }
+        },
+        {
+          "schema_version": 1,
+          "model": "p_math_r2",
+          "arch": "qwen4exp",
+          "backend": "cuda",
+          "isa": "cuda",
+          "device_name": "Tesla T4 (sm_75)",
+          "weights_mode": "device-vram+ddr_moe_40",
+          "threads": 1,
+          "max_ctx": 4096,
+          "corpus_mode": true,
+          "active_decode_bytes": 3610254088,
+          "load_ms": 165062.53,
+          "ttft_ms": 820.32,
+          "pp_tokens": 76,
+          "pp_ms": 820.32,
+          "pp_tps": 92.65,
+          "tg_tokens": 128,
+          "tg_ms": 4018.47,
+          "tg_tps": 31.85,
+          "ms_per_tok": 31.394,
+          "decode_eff_bw_gbs": 115.0,
+          "last_tok": 281,
+          "greedy_tokens_fnv1a64": "3e95ee4b6bf66508",
+          "rss_bytes": 24489717760,
+          "peak_rss_bytes": 24878309376,
+          "private_dirty_bytes": 23511117824,
+          "pss_anon_bytes": 323543040,
+          "telemetry_before": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          },
+          "telemetry_after": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          }
+        },
+        {
+          "schema_version": 1,
+          "model": "p_math_r3",
+          "arch": "qwen4exp",
+          "backend": "cuda",
+          "isa": "cuda",
+          "device_name": "Tesla T4 (sm_75)",
+          "weights_mode": "device-vram+ddr_moe_40",
+          "threads": 1,
+          "max_ctx": 4096,
+          "corpus_mode": true,
+          "active_decode_bytes": 3610254088,
+          "load_ms": 165062.53,
+          "ttft_ms": 755.63,
+          "pp_tokens": 76,
+          "pp_ms": 755.63,
+          "pp_tps": 100.58,
+          "tg_tokens": 128,
+          "tg_ms": 3749.45,
+          "tg_tps": 34.14,
+          "ms_per_tok": 29.293,
+          "decode_eff_bw_gbs": 123.25,
+          "last_tok": 281,
+          "greedy_tokens_fnv1a64": "3e95ee4b6bf66508",
+          "rss_bytes": 24489717760,
+          "peak_rss_bytes": 24878309376,
+          "private_dirty_bytes": 23511568384,
+          "pss_anon_bytes": 323543040,
+          "telemetry_before": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          },
+          "telemetry_after": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          }
+        },
+        {
+          "schema_version": 1,
+          "model": "p_json_r1",
+          "arch": "qwen4exp",
+          "backend": "cuda",
+          "isa": "cuda",
+          "device_name": "Tesla T4 (sm_75)",
+          "weights_mode": "device-vram+ddr_moe_40",
+          "threads": 1,
+          "max_ctx": 4096,
+          "corpus_mode": true,
+          "active_decode_bytes": 3610254088,
+          "load_ms": 165062.53,
+          "ttft_ms": 2299.85,
+          "pp_tokens": 75,
+          "pp_ms": 2299.85,
+          "pp_tps": 32.61,
+          "tg_tokens": 128,
+          "tg_ms": 8473.52,
+          "tg_tps": 15.11,
+          "ms_per_tok": 66.199,
+          "decode_eff_bw_gbs": 54.54,
+          "last_tok": 24531,
+          "greedy_tokens_fnv1a64": "3b5cc6db1128c5ca",
+          "rss_bytes": 24638271488,
+          "peak_rss_bytes": 24878309376,
+          "private_dirty_bytes": 23512113152,
+          "pss_anon_bytes": 323543040,
+          "telemetry_before": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          },
+          "telemetry_after": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          }
+        },
+        {
+          "schema_version": 1,
+          "model": "p_json_r2",
+          "arch": "qwen4exp",
+          "backend": "cuda",
+          "isa": "cuda",
+          "device_name": "Tesla T4 (sm_75)",
+          "weights_mode": "device-vram+ddr_moe_40",
+          "threads": 1,
+          "max_ctx": 4096,
+          "corpus_mode": true,
+          "active_decode_bytes": 3610254088,
+          "load_ms": 165062.53,
+          "ttft_ms": 868.07,
+          "pp_tokens": 75,
+          "pp_ms": 868.07,
+          "pp_tps": 86.4,
+          "tg_tokens": 128,
+          "tg_ms": 4250.02,
+          "tg_tps": 30.12,
+          "ms_per_tok": 33.203,
+          "decode_eff_bw_gbs": 108.73,
+          "last_tok": 24531,
+          "greedy_tokens_fnv1a64": "3b5cc6db1128c5ca",
+          "rss_bytes": 24638271488,
+          "peak_rss_bytes": 24878309376,
+          "private_dirty_bytes": 23512608768,
+          "pss_anon_bytes": 323543040,
+          "telemetry_before": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          },
+          "telemetry_after": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          }
+        },
+        {
+          "schema_version": 1,
+          "model": "p_json_r3",
+          "arch": "qwen4exp",
+          "backend": "cuda",
+          "isa": "cuda",
+          "device_name": "Tesla T4 (sm_75)",
+          "weights_mode": "device-vram+ddr_moe_40",
+          "threads": 1,
+          "max_ctx": 4096,
+          "corpus_mode": true,
+          "active_decode_bytes": 3610254088,
+          "load_ms": 165062.53,
+          "ttft_ms": 829.25,
+          "pp_tokens": 75,
+          "pp_ms": 829.25,
+          "pp_tps": 90.44,
+          "tg_tokens": 128,
+          "tg_ms": 3910.48,
+          "tg_tps": 32.73,
+          "ms_per_tok": 30.551,
+          "decode_eff_bw_gbs": 118.17,
+          "last_tok": 24531,
+          "greedy_tokens_fnv1a64": "3b5cc6db1128c5ca",
+          "rss_bytes": 24638271488,
+          "peak_rss_bytes": 24878309376,
+          "private_dirty_bytes": 23512928256,
+          "pss_anon_bytes": 323543040,
+          "telemetry_before": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          },
+          "telemetry_after": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          }
+        }
+      ],
+      "stderr_tail": ""
+    },
+    "pure_summary": {
+      "bench512": {
+        "pp_tokens": 488,
+        "tg_tokens": 128,
+        "pp_runs": [
+          100.3,
+          249.84,
+          256.8
+        ],
+        "pp_median": 249.84,
+        "tg_runs": [
+          14.0,
+          32.28,
+          32.39
+        ],
+        "tg_median": 32.28,
+        "hashes": [
+          "fde8730e2d9dad81",
+          "fde8730e2d9dad81",
+          "fde8730e2d9dad81"
+        ],
+        "load_ms": 165062.5
+      },
+      "p_code": {
+        "pp_tokens": 57,
+        "tg_tokens": 128,
+        "pp_runs": [
+          35.64,
+          82.3,
+          88.96
+        ],
+        "pp_median": 82.3,
+        "tg_runs": [
+          12.65,
+          29.39,
+          31.93
+        ],
+        "tg_median": 29.39,
+        "hashes": [
+          "50ff94322d01932f",
+          "50ff94322d01932f",
+          "50ff94322d01932f"
+        ],
+        "load_ms": 165062.5
+      },
+      "p_math": {
+        "pp_tokens": 76,
+        "tg_tokens": 128,
+        "pp_runs": [
+          31.51,
+          92.65,
+          100.58
+        ],
+        "pp_median": 92.65,
+        "tg_runs": [
+          16.64,
+          31.85,
+          34.14
+        ],
+        "tg_median": 31.85,
+        "hashes": [
+          "3e95ee4b6bf66508",
+          "3e95ee4b6bf66508",
+          "3e95ee4b6bf66508"
+        ],
+        "load_ms": 165062.5
+      },
+      "p_json": {
+        "pp_tokens": 75,
+        "tg_tokens": 128,
+        "pp_runs": [
+          32.61,
+          86.4,
+          90.44
+        ],
+        "pp_median": 86.4,
+        "tg_runs": [
+          15.11,
+          30.12,
+          32.73
+        ],
+        "tg_median": 30.12,
+        "hashes": [
+          "3b5cc6db1128c5ca",
+          "3b5cc6db1128c5ca",
+          "3b5cc6db1128c5ca"
+        ],
+        "load_ms": 165062.5
+      }
+    },
+    "mtp_smoke": {
+      "rc": 0,
+      "wall_s": 191.815,
+      "peak_vram_mib": 14687.0,
+      "peak_rss_gib": 24.086,
+      "avg_power_w": 32.71,
+      "avg_gpu_util_pct": 7.7,
+      "peak_temp_c": 71.0,
+      "n_telem_samples": 684,
+      "rows": [
+        {
+          "schema_version": 1,
+          "model": "p_code_mtp_r1",
+          "arch": "qwen4exp",
+          "backend": "cuda",
+          "isa": "cuda",
+          "device_name": "Tesla T4 (sm_75)",
+          "weights_mode": "device-vram+ddr_moe_40+mtp_k1(58/127)",
+          "threads": 1,
+          "max_ctx": 4096,
+          "corpus_mode": true,
+          "active_decode_bytes": 3610254088,
+          "load_ms": 166848.27,
+          "ttft_ms": 1960.75,
+          "pp_tokens": 57,
+          "pp_ms": 1960.75,
+          "pp_tps": 29.07,
+          "tg_tokens": 128,
+          "tg_ms": 10563.93,
+          "tg_tps": 12.12,
+          "ms_per_tok": 82.531,
+          "decode_eff_bw_gbs": 43.74,
+          "last_tok": 220,
+          "greedy_tokens_fnv1a64": "080a3586e15913d0",
+          "rss_bytes": 25143697408,
+          "peak_rss_bytes": 25862262784,
+          "private_dirty_bytes": 24559923200,
+          "pss_anon_bytes": 75436032,
+          "telemetry_before": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          },
+          "telemetry_after": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          }
+        },
+        {
+          "schema_version": 1,
+          "model": "p_code_mtp_r2",
+          "arch": "qwen4exp",
+          "backend": "cuda",
+          "isa": "cuda",
+          "device_name": "Tesla T4 (sm_75)",
+          "weights_mode": "device-vram+ddr_moe_40+mtp_k1(58/127)",
+          "threads": 1,
+          "max_ctx": 4096,
+          "corpus_mode": true,
+          "active_decode_bytes": 3610254088,
+          "load_ms": 166848.27,
+          "ttft_ms": 690.06,
+          "pp_tokens": 57,
+          "pp_ms": 690.06,
+          "pp_tps": 82.6,
+          "tg_tokens": 128,
+          "tg_ms": 4197.9,
+          "tg_tps": 30.49,
+          "ms_per_tok": 32.796,
+          "decode_eff_bw_gbs": 110.08,
+          "last_tok": 220,
+          "greedy_tokens_fnv1a64": "080a3586e15913d0",
+          "rss_bytes": 25143705600,
+          "peak_rss_bytes": 25862262784,
+          "private_dirty_bytes": 24560300032,
+          "pss_anon_bytes": 75444224,
+          "telemetry_before": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          },
+          "telemetry_after": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          }
+        }
+      ],
+      "stderr_tail": ""
+    },
+    "nsys_kern_sum_csv": "Generating SQLite file /tmp/nsys_adr044_v3.sqlite from /tmp/nsys_adr044_v3.nsys-rep\nProcessing [/tmp/nsys_adr044_v3.sqlite] with [/opt/nvidia/nsight-compute/2025.3.1/host/target-linux-x64/reports/cuda_gpu_kern_sum.py]... \nTime (%),Total Time (ns),Instances,Avg (ns),Med (ns),Min (ns),Max (ns),StdDev (ns),Name\n21.8,2736546179,2061,1327775.9,416538.0,21120,12113764,1804953.0,mmq_moe_grouped_q8_0_q8_1_f32\n19.3,2414750475,1221,1977682.6,2255965.0,101151,3781990,983855.7,moe_stage_miss_wave\n14.3,1797613076,11680,153905.2,108062.0,1984,1464202,193141.3,moe_stage_decode_misses\n11.5,1445451700,30264,47761.4,12160.0,7904,3313038,166177.0,mmvq_q8_0_q8_1\n7.5,939954285,6120,153587.3,1696.0,1344,7033139,703742.9,moe_cache_exec_swap\n6.5,817274080,1662,491741.3,339338.5,43328,7731464,673473.4,mmq_q8_1_gemm_bn64_f32\n5.0,628630467,5840,107642.2,120414.0,76222,188573,27374.6,moe_indexed_dual_gu_act_staged_f32\n2.3,286627145,5840,49080.0,48335.5,42976,80735,4982.7,moe_indexed_gemv_q8_1_staged\n1.8,224469130,1662,135059.6,57935.0,28799,451289,112049.3,mmq_q8_1_gemm_bn16_f32\n1.4,173674563,11907,14585.9,13568.0,12639,174238,10483.2,qwen4exp_hc_up_q8_0_mix_gate_f32\n1.1,140038586,27334,5123.2,1920.0,1376,226557,11149.2,quantize_q8_1_f32\n1.0,121662697,9200,13224.2,12735.0,5376,80959,2719.1,mmvq_float_f32\n0.7,88285133,11907,7414.6,7328.0,6879,16768,919.2,qwen4exp_hc_rms_norm_quant_q8_1_f32\n0.7,82828043,5840,14182.9,14080.0,13312,21951,779.2,shexp_dual_q8_0_swiglu_step_f32\n0.6,78289503,210,372807.2,109390.0,59232,3928771,641587.7,gdn_recurrence_batch_f32\n0.6,71431727,6120,11671.9,4928.0,2208,589399,30308.5,moe_cache_tick_decide\n0.5,67744897,4380,15466.9,15264.0,14240,30303,1611.1,gdn_recurrence_step_f32\n0.5,59552179,6120,9730.7,9600.0,7328,32288,1579.1,moe_router_topk_f32\n0.3,41401896,12240,3382.5,2144.0,2016,206013,11617.9,qwen4exp_hc_combine_f32\n0.3,39892861,300,132976.2,132861.5,127550,139838,2102.6,wmma_gemm_mixed_f32\n0.2,25811300,6120,4217.5,2848.0,2527,163389,12630.1,moe_reduce_slots_shexp_add_f32\n0.2,23298539,11907,1956.7,1920.0,1440,4032,221.4,qwen4exp_scale_silu_quant_q8_1_f32\n0.2,22154385,60,369239.8,27584.0,16000,2650871,779758.3,qwen4exp_qsa_sparse_attn_f16_kv\n0.1,17321700,1470,11783.5,6880.0,4768,24799,6418.5,qwen4exp_qsa_sparse_attn_f16_split_kv\n0.1,16912021,4380,3861.2,3840.0,3456,7616,387.3,gdn_dual_ba_q8_0_gates_step_f32\n0.1,16797287,4380,3835.0,3808.0,3455,7840,377.7,gdn_conv1d_silu_split_step_f32\n0.1,15376843,486,31639.6,10080.0,6144,145342,49987.8,qwen4exp_hc_mix_gate_f32\n0.1,15373721,4380,3510.0,3488.0,3136,7232,409.0,gdn_rms_norm_gated_sigmoid_quant_q8_1_f32\n0.1,15258899,210,72661.4,22048.0,11935,572983,116801.7,gdn_conv1d_silu_split_batch_f32\n0.1,15232793,60,253879.9,232317.0,212252,485208,54995.8,wmma_gemm_mixed_64x64_f32\n0.1,13598307,486,27980.1,5664.0,4256,141246,49850.8,qwen4exp_hc_rms_norm_f32\n0.1,11573901,280,41335.4,18335.5,13408,383418,56264.4,moe_build_expert_buckets_tiled_u32\n0.1,10936989,4380,2497.0,2464.0,2367,5471,318.1,gdn_l2_norm_qk_f32\n0.1,8887641,1470,6046.0,5888.0,5760,13376,906.7,qwen4exp_qsa_sparse_attn_merge_f32\n0.1,8053439,1530,5263.7,4064.0,3712,147549,11541.7,qwen4exp_qsa_prep_qkv_f16_f32\n0.0,6102672,146,41799.1,41023.0,37983,80447,4103.4,argmax_f32\n0.0,5665109,1530,3702.7,3520.0,2720,17952,1058.9,qwen4exp_qsa_idx_prep_pool_f32\n0.0,5146443,320,16082.6,6672.0,1536,121822,25196.0,swiglu_quantize_q8_1_f32\n0.0,4830452,280,17251.6,16591.5,13248,36191,2432.4,moe_build_active_miss_list\n0.0,3957568,210,18845.6,5696.0,3328,97886,29405.7,gdn_rms_norm_gated_rows_f32\n0.0,2943116,1470,2002.1,1952.0,1887,4768,266.9,sigmoid_gate_mul_quantize_q8_1_f32\n0.0,2776758,1460,1901.9,1952.0,1695,3872,232.6,qwen4exp_qsa_select_from_scores_f32\n0.0,2744698,210,13070.0,3184.0,2528,72095,23204.2,gdn_l2_gates_batch_f32\n0.0,2539413,1460,1739.3,1696.0,1632,3424,181.5,qwen4exp_qsa_score_blocks_f32\n0.0,1735529,153,11343.3,8544.0,8288,331579,26272.0,qwen4exp_ple_gate_norm_f32\n0.0,1233228,153,8060.3,4607.0,4224,416761,33547.5,qwen4exp_ple_dilated_conv_add_f32\n0.0,1108494,60,18474.9,3808.0,2912,92863,33407.4,sigmoid_gate_mul_f32\n0.0,993297,153,6492.1,4896.0,4256,152414,12271.5,embed_tokens_f32\n0.0,897364,486,1846.4,1280.0,1120,8128,1340.5,qwen4exp_scale_silu_f32\n0.0,716247,240,2984.4,1488.0,1344,13824,3422.3,swiglu_f32\n0.0,565144,153,3693.8,2016.0,1951,220508,17687.3,qwen4exp_init_hc_f32\n\n",
+    "nsys_mem_time_sum_csv": "Generating SQLite file /tmp/nsys_adr044_v3.sqlite from /tmp/nsys_adr044_v3.nsys-rep\nProcessing [/tmp/nsys_adr044_v3.sqlite] with [/opt/nvidia/nsight-compute/2025.3.1/host/target-linux-x64/reports/cuda_gpu_mem_time_sum.py]... \nTime (%),Total Time (ns),Count,Avg (ns),Med (ns),Min (ns),Max (ns),StdDev (ns),Operation\n99.8,6435440050,1493,4310408.6,1664.0,352,1046261066,28536382.6,[CUDA memcpy Host-to-Device]\n0.1,8792866,960,9159.2,6591.5,672,308987,14078.7,[CUDA memset]\n0.0,1189614,433,2747.4,1216.0,544,97342,11729.5,[CUDA memcpy Device-to-Host]\n\n"
+  }
+}

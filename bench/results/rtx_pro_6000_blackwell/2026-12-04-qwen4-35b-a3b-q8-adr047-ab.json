@@ -1,0 +1,1390 @@
+{
+  "date": "2026-12-04",
+  "adr": "ADR-047",
+  "title": "Qwen4-35B-A3B Q8_0 Blackwell Full-VRAM Optimization (B-P0 -> B-P1 -> B-P2) Controlled 5-Round A/B & Post-Opt nsys",
+  "hardware": {
+    "gpu": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    "cc": "sm_120 (12.0)",
+    "sms": 188,
+    "vram_mib": 97887,
+    "vram_bw_gbs": 1792,
+    "tdp_w": 600,
+    "driver": "580.82.07",
+    "cuda": "13.0",
+    "cpu": "48 vCPU AMD EPYC 9B45 (AVX-512 VNNI)",
+    "ram_gib": 176
+  },
+  "model": {
+    "name": "unsloth/Qwen4-35B-A3B-GGUF Q8_0 (2-shard, 59.99 GB)",
+    "mtp_ext": "mtp-Qwen4-35B-A3B-Q8_0.gguf (2.01 GB)",
+    "active_decode_bytes": 3610254088
+  },
+  "verification": {
+    "ptx_spills_sm75": 0,
+    "ptx_spills_sm80": 0,
+    "mmvq_q8_0_coop4w_regs": 48,
+    "mmvq_q8_0_coop4w_smem_bytes": 1536,
+    "sm120_parity_tests": {
+      "parity_cuda_l1_adr047_blackwell_bp0_bp1_bp2_kernels": "PASS (0-ULP / <= 5.34e-5)",
+      "parity_cuda_l1_adr046_ud_q4kxl_and_q8_kv_kernels": "PASS",
+      "parity_cuda_l1_adr044_qwen4exp_p0_p1_kernels": "PASS (0-ULP gdn_dual_ba + TC grouped 1.79e-6)",
+      "parity_cuda_l3_qwen4exp_adr043_upstream_fused_and_nextn_mtp": "PASS",
+      "parity_cuda_l3_qwen4exp_multishard_ple_qsa_gdn_moe": "PASS"
+    },
+    "end_to_end_6way_q8kv_determinism_128tok": {
+      "bench512": "940049fda780794e (6/6 pure+mtp1/2/3/ext3/auto3 identical)",
+      "p_code": "f531d353998ce6c1 (6/6 pure+mtp1/2/3/ext3/auto3 identical)",
+      "p_math": "4d76aac33e0ab997 (6/6 pure+mtp1/2/3/ext3/auto3 identical)",
+      "p_json": "54bd1ac287265a32 (7/7 pure_f16+pure_q8+mtp1/2/3/ext3/auto3 identical)"
+    }
+  },
+  "protocol": {
+    "runs_per_workload": 5,
+    "n_predict": 128,
+    "ctx_size": 4096,
+    "temperature": 0.0,
+    "workloads": {
+      "bench512": 437,
+      "p_code": 49,
+      "p_math": 52,
+      "p_json": 51
+    }
+  },
+  "adr047_configs": {
+    "adr047_pure_f16kv": {
+      "status": "ok",
+      "tag": "adr047_pure_f16kv",
+      "cmd": [
+        "/content/qwen4_bench/bin/tinymodel",
+        "bench",
+        "-m",
+        "/content/qwen4_bench/model/Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf",
+        "--cuda",
+        "-c",
+        "4096",
+        "-n",
+        "128",
+        "--runs",
+        "5",
+        "--bench-manifest",
+        "/content/qwen4_bench/results/tm_manifest_adr047_pure_f16kv.tsv",
+        "--json",
+        "--spec",
+        "off",
+        "--kv-type",
+        "f16"
+      ],
+      "load_s": 11.2,
+      "wall_s": 32.85,
+      "weights_mode": "device-vram",
+      "device_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition (sm_120)",
+      "active_decode_bytes": 3610254088,
+      "hw": {
+        "n_samples": 122,
+        "peak_vram_mib": 37147.0,
+        "peak_rss_gib": 22.32,
+        "avg_power_w": 246.63,
+        "peak_power_w": 266.77,
+        "avg_gpu_util_pct": 73.3,
+        "peak_temp_c": 41.0
+      },
+      "workloads": {
+        "bench512": {
+          "pp_tps_med": 3144.84,
+          "tg_tps_med": 180.47,
+          "pp_tps_all": [
+            3145.95,
+            3146.16,
+            3144.35,
+            3141.55,
+            3144.84
+          ],
+          "tg_tps_all": [
+            180.57,
+            180.47,
+            180.44,
+            180.43,
+            180.49
+          ],
+          "bw_gbs_med": 651.56,
+          "greedy_hashes": [
+            "2e8d1ee92a6b2f1f",
+            "2e8d1ee92a6b2f1f",
+            "2e8d1ee92a6b2f1f",
+            "2e8d1ee92a6b2f1f",
+            "2e8d1ee92a6b2f1f"
+          ],
+          "deterministic_all_rounds": true
+        },
+        "p_code": {
+          "pp_tps_med": 912.52,
+          "tg_tps_med": 185.78,
+          "pp_tps_all": [
+            913.02,
+            912.46,
+            911.93,
+            913.4,
+            912.52
+          ],
+          "tg_tps_all": [
+            185.74,
+            185.78,
+            185.77,
+            185.79,
+            185.78
+          ],
+          "bw_gbs_med": 670.7,
+          "greedy_hashes": [
+            "00afa49b506b62b4",
+            "00afa49b506b62b4",
+            "00afa49b506b62b4",
+            "00afa49b506b62b4",
+            "00afa49b506b62b4"
+          ],
+          "deterministic_all_rounds": true
+        },
+        "p_math": {
+          "pp_tps_med": 944.13,
+          "tg_tps_med": 185.74,
+          "pp_tps_all": [
+            946.28,
+            943.01,
+            944.13,
+            944.37,
+            944.11
+          ],
+          "tg_tps_all": [
+            185.71,
+            185.74,
+            185.74,
+            185.76,
+            185.78
+          ],
+          "bw_gbs_med": 670.56,
+          "greedy_hashes": [
+            "651fe224f3dadb81",
+            "651fe224f3dadb81",
+            "651fe224f3dadb81",
+            "651fe224f3dadb81",
+            "651fe224f3dadb81"
+          ],
+          "deterministic_all_rounds": true
+        },
+        "p_json": {
+          "pp_tps_med": 1666.96,
+          "tg_tps_med": 184.7,
+          "pp_tps_all": [
+            1667.17,
+            1666.96,
+            1668.01,
+            1665.92,
+            1665.67
+          ],
+          "tg_tps_all": [
+            184.69,
+            184.71,
+            184.7,
+            184.7,
+            184.64
+          ],
+          "bw_gbs_med": 666.83,
+          "greedy_hashes": [
+            "54bd1ac287265a32",
+            "54bd1ac287265a32",
+            "54bd1ac287265a32",
+            "54bd1ac287265a32",
+            "54bd1ac287265a32"
+          ],
+          "deterministic_all_rounds": true
+        }
+      },
+      "mtp_stderr_lines": [],
+      "spec_summary": {
+        "bench512": {
+          "spec_accepted_last": 0,
+          "spec_drafted_last": 0,
+          "spec_accept_rate_last": 0.0,
+          "spec_verify_calls_last": 0,
+          "spec_auto_off_last": 0,
+          "pp_ms_med": 138.96,
+          "tg_ms_med": 709.24
+        },
+        "p_code": {
+          "spec_accepted_last": 0,
+          "spec_drafted_last": 0,
+          "spec_accept_rate_last": 0.0,
+          "spec_verify_calls_last": 0,
+          "spec_auto_off_last": 0,
+          "pp_ms_med": 53.7,
+          "tg_ms_med": 689.0
+        },
+        "p_math": {
+          "spec_accepted_last": 0,
+          "spec_drafted_last": 0,
+          "spec_accept_rate_last": 0.0,
+          "spec_verify_calls_last": 0,
+          "spec_auto_off_last": 0,
+          "pp_ms_med": 55.08,
+          "tg_ms_med": 689.14
+        },
+        "p_json": {
+          "spec_accepted_last": 0,
+          "spec_drafted_last": 0,
+          "spec_accept_rate_last": 0.0,
+          "spec_verify_calls_last": 0,
+          "spec_auto_off_last": 0,
+          "pp_ms_med": 76.19,
+          "tg_ms_med": 693.0
+        }
+      }
+    },
+    "adr047_pure_q8kv": {
+      "status": "ok",
+      "tag": "adr047_pure_q8kv",
+      "cmd": [
+        "/content/qwen4_bench/bin/tinymodel",
+        "bench",
+        "-m",
+        "/content/qwen4_bench/model/Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf",
+        "--cuda",
+        "-c",
+        "4096",
+        "-n",
+        "128",
+        "--runs",
+        "5",
+        "--bench-manifest",
+        "/content/qwen4_bench/results/tm_manifest_adr047_pure_q8kv.tsv",
+        "--json",
+        "--spec",
+        "off",
+        "--kv-type",
+        "q8_0"
+      ],
+      "load_s": 11.3,
+      "wall_s": 32.81,
+      "weights_mode": "device-vram",
+      "device_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition (sm_120)",
+      "active_decode_bytes": 3610254088,
+      "hw": {
+        "n_samples": 122,
+        "peak_vram_mib": 37147.0,
+        "peak_rss_gib": 22.32,
+        "avg_power_w": 255.56,
+        "peak_power_w": 277.98,
+        "avg_gpu_util_pct": 74.5,
+        "peak_temp_c": 45.0
+      },
+      "workloads": {
+        "bench512": {
+          "pp_tps_med": 3126.55,
+          "tg_tps_med": 181.77,
+          "pp_tps_all": [
+            3126.18,
+            3127.73,
+            3130.57,
+            3126.55,
+            3124.42
+          ],
+          "tg_tps_all": [
+            181.74,
+            181.78,
+            181.77,
+            181.78,
+            181.76
+          ],
+          "bw_gbs_med": 656.23,
+          "greedy_hashes": [
+            "940049fda780794e",
+            "940049fda780794e",
+            "940049fda780794e",
+            "940049fda780794e",
+            "940049fda780794e"
+          ],
+          "deterministic_all_rounds": true
+        },
+        "p_code": {
+          "pp_tps_med": 911.15,
+          "tg_tps_med": 185.9,
+          "pp_tps_all": [
+            911.96,
+            911.15,
+            910.92,
+            911.27,
+            909.32
+          ],
+          "tg_tps_all": [
+            185.85,
+            185.91,
+            185.9,
+            185.9,
+            185.93
+          ],
+          "bw_gbs_med": 671.16,
+          "greedy_hashes": [
+            "f531d353998ce6c1",
+            "f531d353998ce6c1",
+            "f531d353998ce6c1",
+            "f531d353998ce6c1",
+            "f531d353998ce6c1"
+          ],
+          "deterministic_all_rounds": true
+        },
+        "p_math": {
+          "pp_tps_med": 942.85,
+          "tg_tps_med": 185.9,
+          "pp_tps_all": [
+            944.39,
+            942.63,
+            942.85,
+            942.43,
+            943.36
+          ],
+          "tg_tps_all": [
+            185.85,
+            185.9,
+            185.9,
+            185.88,
+            185.9
+          ],
+          "bw_gbs_med": 671.14,
+          "greedy_hashes": [
+            "4d76aac33e0ab997",
+            "4d76aac33e0ab997",
+            "4d76aac33e0ab997",
+            "4d76aac33e0ab997",
+            "4d76aac33e0ab997"
+          ],
+          "deterministic_all_rounds": true
+        },
+        "p_json": {
+          "pp_tps_med": 1665.55,
+          "tg_tps_med": 185.17,
+          "pp_tps_all": [
+            1666.79,
+            1667.5,
+            1664.35,
+            1665.55,
+            1665.01
+          ],
+          "tg_tps_all": [
+            185.07,
+            185.17,
+            185.11,
+            185.63,
+            185.62
+          ],
+          "bw_gbs_med": 668.51,
+          "greedy_hashes": [
+            "54bd1ac287265a32",
+            "54bd1ac287265a32",
+            "54bd1ac287265a32",
+            "54bd1ac287265a32",
+            "54bd1ac287265a32"
+          ],
+          "deterministic_all_rounds": true
+        }
+      },
+      "mtp_stderr_lines": [],
+      "spec_summary": {
+        "bench512": {
+          "spec_accepted_last": 0,
+          "spec_drafted_last": 0,
+          "spec_accept_rate_last": 0.0,
+          "spec_verify_calls_last": 0,
+          "spec_auto_off_last": 0,
+          "pp_ms_med": 139.77,
+          "tg_ms_med": 704.19
+        },
+        "p_code": {
+          "spec_accepted_last": 0,
+          "spec_drafted_last": 0,
+          "spec_accept_rate_last": 0.0,
+          "spec_verify_calls_last": 0,
+          "spec_auto_off_last": 0,
+          "pp_ms_med": 53.78,
+          "tg_ms_med": 688.53
+        },
+        "p_math": {
+          "spec_accepted_last": 0,
+          "spec_drafted_last": 0,
+          "spec_accept_rate_last": 0.0,
+          "spec_verify_calls_last": 0,
+          "spec_auto_off_last": 0,
+          "pp_ms_med": 55.15,
+          "tg_ms_med": 688.55
+        },
+        "p_json": {
+          "spec_accepted_last": 0,
+          "spec_drafted_last": 0,
+          "spec_accept_rate_last": 0.0,
+          "spec_verify_calls_last": 0,
+          "spec_auto_off_last": 0,
+          "pp_ms_med": 76.25,
+          "tg_ms_med": 691.26
+        }
+      }
+    },
+    "adr047_mtp_builtin_k1": {
+      "status": "ok",
+      "tag": "adr047_mtp_builtin_k1",
+      "cmd": [
+        "/content/qwen4_bench/bin/tinymodel",
+        "bench",
+        "-m",
+        "/content/qwen4_bench/model/Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf",
+        "--cuda",
+        "-c",
+        "4096",
+        "-n",
+        "128",
+        "--runs",
+        "5",
+        "--bench-manifest",
+        "/content/qwen4_bench/results/tm_manifest_adr047_mtp_builtin_k1.tsv",
+        "--json",
+        "--spec",
+        "mtp",
+        "--draft-max",
+        "1",
+        "--kv-type",
+        "q8_0"
+      ],
+      "load_s": 11.56,
+      "wall_s": 29.13,
+      "weights_mode": "device-vram+mtp_k1(57/70)",
+      "device_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition (sm_120)",
+      "active_decode_bytes": 3610254088,
+      "hw": {
+        "n_samples": 109,
+        "peak_vram_mib": 38197.0,
+        "peak_rss_gib": 23.18,
+        "avg_power_w": 232.41,
+        "peak_power_w": 265.53,
+        "avg_gpu_util_pct": 66.4,
+        "peak_temp_c": 45.0
+      },
+      "workloads": {
+        "bench512": {
+          "pp_tps_med": 3066.16,
+          "tg_tps_med": 244.38,
+          "pp_tps_all": [
+            3036.12,
+            3066.57,
+            3066.16,
+            3055.57,
+            3075.56
+          ],
+          "tg_tps_all": [
+            241.96,
+            244.38,
+            244.35,
+            244.8,
+            244.38
+          ],
+          "bw_gbs_med": 882.28,
+          "greedy_hashes": [
+            "940049fda780794e",
+            "940049fda780794e",
+            "940049fda780794e",
+            "940049fda780794e",
+            "940049fda780794e"
+          ],
+          "deterministic_all_rounds": true
+        },
+        "p_code": {
+          "pp_tps_med": 884.15,
+          "tg_tps_med": 258.43,
+          "pp_tps_all": [
+            886.32,
+            884.89,
+            884.15,
+            883.45,
+            882.98
+          ],
+          "tg_tps_all": [
+            258.97,
+            258.49,
+            258.43,
+            258.39,
+            258.43
+          ],
+          "bw_gbs_med": 933.0,
+          "greedy_hashes": [
+            "f531d353998ce6c1",
+            "f531d353998ce6c1",
+            "f531d353998ce6c1",
+            "f531d353998ce6c1",
+            "f531d353998ce6c1"
+          ],
+          "deterministic_all_rounds": true
+        },
+        "p_math": {
+          "pp_tps_med": 912.32,
+          "tg_tps_med": 269.07,
+          "pp_tps_all": [
+            913.53,
+            910.79,
+            912.85,
+            910.9,
+            912.32
+          ],
+          "tg_tps_all": [
+            269.22,
+            269.04,
+            272.37,
+            269.07,
+            269.06
+          ],
+          "bw_gbs_med": 971.42,
+          "greedy_hashes": [
+            "4d76aac33e0ab997",
+            "4d76aac33e0ab997",
+            "4d76aac33e0ab997",
+            "4d76aac33e0ab997",
+            "4d76aac33e0ab997"
+          ],
+          "deterministic_all_rounds": true
+        },
+        "p_json": {
+          "pp_tps_med": 1627.49,
+          "tg_tps_med": 276.82,
+          "pp_tps_all": [
+            1627.71,
+            1620.8,
+            1625.39,
+            1627.49,
+            1629.07
+          ],
+          "tg_tps_all": [
+            276.86,
+            276.81,
+            276.82,
+            276.89,
+            276.8
+          ],
+          "bw_gbs_med": 999.4,
+          "greedy_hashes": [
+            "54bd1ac287265a32",
+            "54bd1ac287265a32",
+            "54bd1ac287265a32",
+            "54bd1ac287265a32",
+            "54bd1ac287265a32"
+          ],
+          "deterministic_all_rounds": true
+        }
+      },
+      "mtp_stderr_lines": [],
+      "spec_summary": {
+        "bench512": {
+          "spec_accepted_last": 0,
+          "spec_drafted_last": 0,
+          "spec_accept_rate_last": 0.0,
+          "spec_verify_calls_last": 0,
+          "spec_auto_off_last": 0,
+          "pp_ms_med": 142.52,
+          "tg_ms_med": 523.77
+        },
+        "p_code": {
+          "spec_accepted_last": 0,
+          "spec_drafted_last": 0,
+          "spec_accept_rate_last": 0.0,
+          "spec_verify_calls_last": 0,
+          "spec_auto_off_last": 0,
+          "pp_ms_med": 55.42,
+          "tg_ms_med": 495.3
+        },
+        "p_math": {
+          "spec_accepted_last": 0,
+          "spec_drafted_last": 0,
+          "spec_accept_rate_last": 0.0,
+          "spec_verify_calls_last": 0,
+          "spec_auto_off_last": 0,
+          "pp_ms_med": 57.0,
+          "tg_ms_med": 475.71
+        },
+        "p_json": {
+          "spec_accepted_last": 0,
+          "spec_drafted_last": 0,
+          "spec_accept_rate_last": 0.0,
+          "spec_verify_calls_last": 0,
+          "spec_auto_off_last": 0,
+          "pp_ms_med": 78.03,
+          "tg_ms_med": 462.39
+        }
+      }
+    },
+    "adr047_mtp_builtin_k2": {
+      "status": "ok",
+      "tag": "adr047_mtp_builtin_k2",
+      "cmd": [
+        "/content/qwen4_bench/bin/tinymodel",
+        "bench",
+        "-m",
+        "/content/qwen4_bench/model/Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf",
+        "--cuda",
+        "-c",
+        "4096",
+        "-n",
+        "128",
+        "--runs",
+        "5",
+        "--bench-manifest",
+        "/content/qwen4_bench/results/tm_manifest_adr047_mtp_builtin_k2.tsv",
+        "--json",
+        "--spec",
+        "mtp",
+        "--draft-max",
+        "2",
+        "--kv-type",
+        "q8_0"
+      ],
+      "load_s": 11.59,
+      "wall_s": 29.06,
+      "weights_mode": "device-vram+mtp_k2(65/95)",
+      "device_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition (sm_120)",
+      "active_decode_bytes": 3610254088,
+      "hw": {
+        "n_samples": 108,
+        "peak_vram_mib": 38209.0,
+        "peak_rss_gib": 23.18,
+        "avg_power_w": 236.05,
+        "peak_power_w": 249.48,
+        "avg_gpu_util_pct": 66.8,
+        "peak_temp_c": 46.0
+      },
+      "workloads": {
+        "bench512": {
+          "pp_tps_med": 3076.62,
+          "tg_tps_med": 243.98,
+          "pp_tps_all": [
+            3072.39,
+            3075.19,
+            3077.47,
+            3076.62,
+            3078.0
+          ],
+          "tg_tps_all": [
+            241.15,
+            243.98,
+            243.98,
+            243.98,
+            244.01
+          ],
+          "bw_gbs_med": 880.82,
+          "greedy_hashes": [
+            "940049fda780794e",
+            "940049fda780794e",
+            "940049fda780794e",
+            "940049fda780794e",
+            "940049fda780794e"
+          ],
+          "deterministic_all_rounds": true
+        },
+        "p_code": {
+          "pp_tps_med": 885.95,
+          "tg_tps_med": 252.69,
+          "pp_tps_all": [
+            890.9,
+            885.95,
+            885.97,
+            882.68,
+            881.42
+          ],
+          "tg_tps_all": [
+            252.55,
+            252.56,
+            252.78,
+            252.69,
+            253.19
+          ],
+          "bw_gbs_med": 912.26,
+          "greedy_hashes": [
+            "f531d353998ce6c1",
+            "f531d353998ce6c1",
+            "f531d353998ce6c1",
+            "f531d353998ce6c1",
+            "f531d353998ce6c1"
+          ],
+          "deterministic_all_rounds": true
+        },
+        "p_math": {
+          "pp_tps_med": 912.02,
+          "tg_tps_med": 280.85,
+          "pp_tps_all": [
+            917.43,
+            911.81,
+            910.72,
+            913.43,
+            912.02
+          ],
+          "tg_tps_all": [
+            280.71,
+            287.29,
+            280.85,
+            280.81,
+            288.7
+          ],
+          "bw_gbs_med": 1013.96,
+          "greedy_hashes": [
+            "4d76aac33e0ab997",
+            "4d76aac33e0ab997",
+            "4d76aac33e0ab997",
+            "4d76aac33e0ab997",
+            "4d76aac33e0ab997"
+          ],
+          "deterministic_all_rounds": true
+        },
+        "p_json": {
+          "pp_tps_med": 1631.68,
+          "tg_tps_med": 291.48,
+          "pp_tps_all": [
+            1639.14,
+            1630.86,
+            1635.18,
+            1629.54,
+            1631.68
+          ],
+          "tg_tps_all": [
+            291.09,
+            291.52,
+            291.52,
+            291.48,
+            290.9
+          ],
+          "bw_gbs_med": 1052.32,
+          "greedy_hashes": [
+            "54bd1ac287265a32",
+            "54bd1ac287265a32",
+            "54bd1ac287265a32",
+            "54bd1ac287265a32",
+            "54bd1ac287265a32"
+          ],
+          "deterministic_all_rounds": true
+        }
+      },
+      "mtp_stderr_lines": [],
+      "spec_summary": {
+        "bench512": {
+          "spec_accepted_last": 0,
+          "spec_drafted_last": 0,
+          "spec_accept_rate_last": 0.0,
+          "spec_verify_calls_last": 0,
+          "spec_auto_off_last": 0,
+          "pp_ms_med": 142.04,
+          "tg_ms_med": 524.64
+        },
+        "p_code": {
+          "spec_accepted_last": 0,
+          "spec_drafted_last": 0,
+          "spec_accept_rate_last": 0.0,
+          "spec_verify_calls_last": 0,
+          "spec_auto_off_last": 0,
+          "pp_ms_med": 55.31,
+          "tg_ms_med": 506.56
+        },
+        "p_math": {
+          "spec_accepted_last": 0,
+          "spec_drafted_last": 0,
+          "spec_accept_rate_last": 0.0,
+          "spec_verify_calls_last": 0,
+          "spec_auto_off_last": 0,
+          "pp_ms_med": 57.02,
+          "tg_ms_med": 455.75
+        },
+        "p_json": {
+          "spec_accepted_last": 0,
+          "spec_drafted_last": 0,
+          "spec_accept_rate_last": 0.0,
+          "spec_verify_calls_last": 0,
+          "spec_auto_off_last": 0,
+          "pp_ms_med": 77.83,
+          "tg_ms_med": 439.14
+        }
+      }
+    },
+    "adr047_mtp_builtin_k3": {
+      "status": "ok",
+      "tag": "adr047_mtp_builtin_k3",
+      "cmd": [
+        "/content/qwen4_bench/bin/tinymodel",
+        "bench",
+        "-m",
+        "/content/qwen4_bench/model/Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf",
+        "--cuda",
+        "-c",
+        "4096",
+        "-n",
+        "128",
+        "--runs",
+        "5",
+        "--bench-manifest",
+        "/content/qwen4_bench/results/tm_manifest_adr047_mtp_builtin_k3.tsv",
+        "--json",
+        "--spec",
+        "mtp",
+        "--draft-max",
+        "3",
+        "--kv-type",
+        "q8_0"
+      ],
+      "load_s": 11.47,
+      "wall_s": 28.96,
+      "weights_mode": "device-vram+mtp_k3(66/102)",
+      "device_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition (sm_120)",
+      "active_decode_bytes": 3610254088,
+      "hw": {
+        "n_samples": 108,
+        "peak_vram_mib": 38219.0,
+        "peak_rss_gib": 23.18,
+        "avg_power_w": 233.45,
+        "peak_power_w": 248.12,
+        "avg_gpu_util_pct": 67.4,
+        "peak_temp_c": 46.0
+      },
+      "workloads": {
+        "bench512": {
+          "pp_tps_med": 3084.05,
+          "tg_tps_med": 246.39,
+          "pp_tps_all": [
+            3107.56,
+            3084.05,
+            3079.95,
+            3083.92,
+            3103.91
+          ],
+          "tg_tps_all": [
+            239.34,
+            246.48,
+            246.39,
+            246.4,
+            244.75
+          ],
+          "bw_gbs_med": 889.54,
+          "greedy_hashes": [
+            "940049fda780794e",
+            "940049fda780794e",
+            "940049fda780794e",
+            "940049fda780794e",
+            "940049fda780794e"
+          ],
+          "deterministic_all_rounds": true
+        },
+        "p_code": {
+          "pp_tps_med": 888.58,
+          "tg_tps_med": 254.86,
+          "pp_tps_all": [
+            889.48,
+            884.38,
+            883.94,
+            889.88,
+            888.58
+          ],
+          "tg_tps_all": [
+            252.58,
+            252.65,
+            254.86,
+            258.62,
+            255.18
+          ],
+          "bw_gbs_med": 920.1,
+          "greedy_hashes": [
+            "f531d353998ce6c1",
+            "f531d353998ce6c1",
+            "f531d353998ce6c1",
+            "f531d353998ce6c1",
+            "f531d353998ce6c1"
+          ],
+          "deterministic_all_rounds": true
+        },
+        "p_math": {
+          "pp_tps_med": 916.57,
+          "tg_tps_med": 276.09,
+          "pp_tps_all": [
+            924.83,
+            917.92,
+            914.65,
+            916.57,
+            915.52
+          ],
+          "tg_tps_all": [
+            276.09,
+            276.44,
+            276.18,
+            274.3,
+            274.34
+          ],
+          "bw_gbs_med": 996.75,
+          "greedy_hashes": [
+            "4d76aac33e0ab997",
+            "4d76aac33e0ab997",
+            "4d76aac33e0ab997",
+            "4d76aac33e0ab997",
+            "4d76aac33e0ab997"
+          ],
+          "deterministic_all_rounds": true
+        },
+        "p_json": {
+          "pp_tps_med": 1634.54,
+          "tg_tps_med": 287.32,
+          "pp_tps_all": [
+            1637.33,
+            1633.42,
+            1633.51,
+            1639.11,
+            1634.54
+          ],
+          "tg_tps_all": [
+            286.71,
+            287.32,
+            287.29,
+            287.33,
+            287.33
+          ],
+          "bw_gbs_med": 1037.29,
+          "greedy_hashes": [
+            "54bd1ac287265a32",
+            "54bd1ac287265a32",
+            "54bd1ac287265a32",
+            "54bd1ac287265a32",
+            "54bd1ac287265a32"
+          ],
+          "deterministic_all_rounds": true
+        }
+      },
+      "mtp_stderr_lines": [],
+      "spec_summary": {
+        "bench512": {
+          "spec_accepted_last": 0,
+          "spec_drafted_last": 0,
+          "spec_accept_rate_last": 0.0,
+          "spec_verify_calls_last": 0,
+          "spec_auto_off_last": 0,
+          "pp_ms_med": 141.7,
+          "tg_ms_med": 519.5
+        },
+        "p_code": {
+          "spec_accepted_last": 0,
+          "spec_drafted_last": 0,
+          "spec_accept_rate_last": 0.0,
+          "spec_verify_calls_last": 0,
+          "spec_auto_off_last": 0,
+          "pp_ms_med": 55.14,
+          "tg_ms_med": 502.24
+        },
+        "p_math": {
+          "spec_accepted_last": 0,
+          "spec_drafted_last": 0,
+          "spec_accept_rate_last": 0.0,
+          "spec_verify_calls_last": 0,
+          "spec_auto_off_last": 0,
+          "pp_ms_med": 56.73,
+          "tg_ms_med": 463.62
+        },
+        "p_json": {
+          "spec_accepted_last": 0,
+          "spec_drafted_last": 0,
+          "spec_accept_rate_last": 0.0,
+          "spec_verify_calls_last": 0,
+          "spec_auto_off_last": 0,
+          "pp_ms_med": 77.7,
+          "tg_ms_med": 445.5
+        }
+      }
+    },
+    "adr047_mtp_ext_k3": {
+      "status": "ok",
+      "tag": "adr047_mtp_ext_k3",
+      "cmd": [
+        "/content/qwen4_bench/bin/tinymodel",
+        "bench",
+        "-m",
+        "/content/qwen4_bench/model/Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf",
+        "--cuda",
+        "-c",
+        "4096",
+        "-n",
+        "128",
+        "--runs",
+        "5",
+        "--bench-manifest",
+        "/content/qwen4_bench/results/tm_manifest_adr047_mtp_ext_k3.tsv",
+        "--json",
+        "--spec",
+        "mtp",
+        "--mtp",
+        "/content/qwen4_bench/model/MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf",
+        "--draft-max",
+        "3",
+        "--kv-type",
+        "q8_0"
+      ],
+      "load_s": 11.65,
+      "wall_s": 28.98,
+      "weights_mode": "device-vram+mtp_k3(66/102)",
+      "device_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition (sm_120)",
+      "active_decode_bytes": 3610254088,
+      "hw": {
+        "n_samples": 108,
+        "peak_vram_mib": 38219.0,
+        "peak_rss_gib": 23.19,
+        "avg_power_w": 232.47,
+        "peak_power_w": 248.79,
+        "avg_gpu_util_pct": 66.2,
+        "peak_temp_c": 47.0
+      },
+      "workloads": {
+        "bench512": {
+          "pp_tps_med": 3107.46,
+          "tg_tps_med": 244.68,
+          "pp_tps_all": [
+            3113.32,
+            3097.6,
+            3107.46,
+            3110.95,
+            3086.18
+          ],
+          "tg_tps_all": [
+            239.25,
+            244.68,
+            244.76,
+            244.76,
+            244.52
+          ],
+          "bw_gbs_med": 883.37,
+          "greedy_hashes": [
+            "940049fda780794e",
+            "940049fda780794e",
+            "940049fda780794e",
+            "940049fda780794e",
+            "940049fda780794e"
+          ],
+          "deterministic_all_rounds": true
+        },
+        "p_code": {
+          "pp_tps_med": 885.09,
+          "tg_tps_med": 258.0,
+          "pp_tps_all": [
+            892.43,
+            883.52,
+            883.12,
+            889.53,
+            885.09
+          ],
+          "tg_tps_all": [
+            258.29,
+            257.81,
+            257.72,
+            258.0,
+            258.22
+          ],
+          "bw_gbs_med": 931.43,
+          "greedy_hashes": [
+            "f531d353998ce6c1",
+            "f531d353998ce6c1",
+            "f531d353998ce6c1",
+            "f531d353998ce6c1",
+            "f531d353998ce6c1"
+          ],
+          "deterministic_all_rounds": true
+        },
+        "p_math": {
+          "pp_tps_med": 916.74,
+          "tg_tps_med": 276.42,
+          "pp_tps_all": [
+            927.03,
+            916.74,
+            911.66,
+            918.48,
+            914.62
+          ],
+          "tg_tps_all": [
+            274.18,
+            276.39,
+            277.82,
+            276.42,
+            276.46
+          ],
+          "bw_gbs_med": 997.96,
+          "greedy_hashes": [
+            "4d76aac33e0ab997",
+            "4d76aac33e0ab997",
+            "4d76aac33e0ab997",
+            "4d76aac33e0ab997",
+            "4d76aac33e0ab997"
+          ],
+          "deterministic_all_rounds": true
+        },
+        "p_json": {
+          "pp_tps_med": 1635.96,
+          "tg_tps_med": 293.47,
+          "pp_tps_all": [
+            1638.29,
+            1628.69,
+            1635.96,
+            1637.13,
+            1634.95
+          ],
+          "tg_tps_all": [
+            286.76,
+            287.02,
+            293.53,
+            293.49,
+            293.47
+          ],
+          "bw_gbs_med": 1059.51,
+          "greedy_hashes": [
+            "54bd1ac287265a32",
+            "54bd1ac287265a32",
+            "54bd1ac287265a32",
+            "54bd1ac287265a32",
+            "54bd1ac287265a32"
+          ],
+          "deterministic_all_rounds": true
+        }
+      },
+      "mtp_stderr_lines": [],
+      "spec_summary": {
+        "bench512": {
+          "spec_accepted_last": 0,
+          "spec_drafted_last": 0,
+          "spec_accept_rate_last": 0.0,
+          "spec_verify_calls_last": 0,
+          "spec_auto_off_last": 0,
+          "pp_ms_med": 140.63,
+          "tg_ms_med": 523.13
+        },
+        "p_code": {
+          "spec_accepted_last": 0,
+          "spec_drafted_last": 0,
+          "spec_accept_rate_last": 0.0,
+          "spec_verify_calls_last": 0,
+          "spec_auto_off_last": 0,
+          "pp_ms_med": 55.36,
+          "tg_ms_med": 496.13
+        },
+        "p_math": {
+          "spec_accepted_last": 0,
+          "spec_drafted_last": 0,
+          "spec_accept_rate_last": 0.0,
+          "spec_verify_calls_last": 0,
+          "spec_auto_off_last": 0,
+          "pp_ms_med": 56.72,
+          "tg_ms_med": 463.06
+        },
+        "p_json": {
+          "spec_accepted_last": 0,
+          "spec_drafted_last": 0,
+          "spec_accept_rate_last": 0.0,
+          "spec_verify_calls_last": 0,
+          "spec_auto_off_last": 0,
+          "pp_ms_med": 77.63,
+          "tg_ms_med": 436.16
+        }
+      }
+    },
+    "adr047_spec_auto_k3": {
+      "status": "ok",
+      "tag": "adr047_spec_auto_k3",
+      "cmd": [
+        "/content/qwen4_bench/bin/tinymodel",
+        "bench",
+        "-m",
+        "/content/qwen4_bench/model/Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf",
+        "--cuda",
+        "-c",
+        "4096",
+        "-n",
+        "128",
+        "--runs",
+        "5",
+        "--bench-manifest",
+        "/content/qwen4_bench/results/tm_manifest_adr047_spec_auto_k3.tsv",
+        "--json",
+        "--spec",
+        "auto",
+        "--draft-max",
+        "3",
+        "--kv-type",
+        "q8_0"
+      ],
+      "load_s": 11.52,
+      "wall_s": 30.02,
+      "weights_mode": "device-vram+mtp_k3(23/30)",
+      "device_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition (sm_120)",
+      "active_decode_bytes": 3610254088,
+      "hw": {
+        "n_samples": 112,
+        "peak_vram_mib": 38197.0,
+        "peak_rss_gib": 23.18,
+        "avg_power_w": 221.67,
+        "peak_power_w": 240.49,
+        "avg_gpu_util_pct": 68.4,
+        "peak_temp_c": 46.0
+      },
+      "workloads": {
+        "bench512": {
+          "pp_tps_med": 3105.4,
+          "tg_tps_med": 202.83,
+          "pp_tps_all": [
+            3108.18,
+            3080.54,
+            3106.71,
+            3105.4,
+            3103.94
+          ],
+          "tg_tps_all": [
+            201.27,
+            201.77,
+            202.88,
+            202.83,
+            203.21
+          ],
+          "bw_gbs_med": 732.27,
+          "greedy_hashes": [
+            "940049fda780794e",
+            "940049fda780794e",
+            "940049fda780794e",
+            "940049fda780794e",
+            "940049fda780794e"
+          ],
+          "deterministic_all_rounds": true
+        },
+        "p_code": {
+          "pp_tps_med": 888.41,
+          "tg_tps_med": 217.7,
+          "pp_tps_all": [
+            895.78,
+            886.84,
+            888.58,
+            888.41,
+            885.47
+          ],
+          "tg_tps_all": [
+            218.53,
+            218.84,
+            217.66,
+            217.7,
+            217.68
+          ],
+          "bw_gbs_med": 785.95,
+          "greedy_hashes": [
+            "f531d353998ce6c1",
+            "f531d353998ce6c1",
+            "f531d353998ce6c1",
+            "f531d353998ce6c1",
+            "f531d353998ce6c1"
+          ],
+          "deterministic_all_rounds": true
+        },
+        "p_math": {
+          "pp_tps_med": 916.41,
+          "tg_tps_med": 269.29,
+          "pp_tps_all": [
+            921.91,
+            916.41,
+            916.06,
+            916.7,
+            916.29
+          ],
+          "tg_tps_all": [
+            269.72,
+            272.82,
+            269.21,
+            269.29,
+            269.19
+          ],
+          "bw_gbs_med": 972.21,
+          "greedy_hashes": [
+            "4d76aac33e0ab997",
+            "4d76aac33e0ab997",
+            "4d76aac33e0ab997",
+            "4d76aac33e0ab997",
+            "4d76aac33e0ab997"
+          ],
+          "deterministic_all_rounds": true
+        },
+        "p_json": {
+          "pp_tps_med": 1635.02,
+          "tg_tps_med": 280.58,
+          "pp_tps_all": [
+            1635.94,
+            1630.48,
+            1628.46,
+            1635.02,
+            1636.99
+          ],
+          "tg_tps_all": [
+            280.59,
+            277.63,
+            280.58,
+            280.57,
+            280.6
+          ],
+          "bw_gbs_med": 1012.98,
+          "greedy_hashes": [
+            "54bd1ac287265a32",
+            "54bd1ac287265a32",
+            "54bd1ac287265a32",
+            "54bd1ac287265a32",
+            "54bd1ac287265a32"
+          ],
+          "deterministic_all_rounds": true
+        }
+      },
+      "mtp_stderr_lines": [],
+      "spec_summary": {
+        "bench512": {
+          "spec_accepted_last": 0,
+          "spec_drafted_last": 0,
+          "spec_accept_rate_last": 0.0,
+          "spec_verify_calls_last": 0,
+          "spec_auto_off_last": 0,
+          "pp_ms_med": 140.72,
+          "tg_ms_med": 631.07
+        },
+        "p_code": {
+          "spec_accepted_last": 0,
+          "spec_drafted_last": 0,
+          "spec_accept_rate_last": 0.0,
+          "spec_verify_calls_last": 0,
+          "spec_auto_off_last": 0,
+          "pp_ms_med": 55.15,
+          "tg_ms_med": 587.97
+        },
+        "p_math": {
+          "spec_accepted_last": 0,
+          "spec_drafted_last": 0,
+          "spec_accept_rate_last": 0.0,
+          "spec_verify_calls_last": 0,
+          "spec_auto_off_last": 0,
+          "pp_ms_med": 56.74,
+          "tg_ms_med": 475.32
+        },
+        "p_json": {
+          "spec_accepted_last": 0,
+          "spec_drafted_last": 0,
+          "spec_accept_rate_last": 0.0,
+          "spec_verify_calls_last": 0,
+          "spec_auto_off_last": 0,
+          "pp_ms_med": 77.68,
+          "tg_ms_med": 456.19
+        }
+      }
+    }
+  },
+  "nsys_post_opt": {
+    "nsys_post_bench512_pure_q8kv": {
+      "rc": 0,
+      "tail": "====77%       ] nsys_post_bench512_pure_q8kv.sqlite\n[2/7] [==================78%       ] nsys_post_bench512_pure_q8kv.sqlite\n[2/7] [===================79%      ] nsys_post_bench512_pure_q8kv.sqlite\n[2/7] [===================80%      ] nsys_post_bench512_pure_q8kv.sqlite\n[2/7] [===================81%      ] nsys_post_bench512_pure_q8kv.sqlite\n[2/7] [===================82%      ] nsys_post_bench512_pure_q8kv.sqlite\n[2/7] [====================83%     ] nsys_post_bench512_pure_q8kv.sqlite\n[2/7] [====================84%     ] nsys_post_bench512_pure_q8kv.sqlite\n[2/7] [====================85%     ] nsys_post_bench512_pure_q8kv.sqlite\n[2/7] [=====================86%    ] nsys_post_bench512_pure_q8kv.sqlite\n[2/7] [=====================87%    ] nsys_post_bench512_pure_q8kv.sqlite\n[2/7] [=====================88%    ] nsys_post_bench512_pure_q8kv.sqlite\n[2/7] [=====================89%    ] nsys_post_bench512_pure_q8kv.sqlite\n[2/7] [======================90%   ] nsys_post_bench512_pure_q8kv.sqlite\n[2/7] [======================91%   ] nsys_post_bench512_pure_q8kv.sqlite\n[2/7] [======================92%   ] nsys_post_bench512_pure_q8kv.sqlite\n[2/7] [=======================93%  ] nsys_post_bench512_pure_q8kv.sqlite\n[2/7] [=======================94%  ] nsys_post_bench512_pure_q8kv.sqlite\n[2/7] [=======================95%  ] nsys_post_bench512_pure_q8kv.sqlite\n[2/7] [=======================96%  ] nsys_post_bench512_pure_q8kv.sqlite\n[2/7] [========================97% ] nsys_post_bench512_pure_q8kv.sqlite\n[2/7] [========================98% ] nsys_post_bench512_pure_q8kv.sqlite\n[2/7] [========================99% ] nsys_post_bench512_pure_q8kv.sqlite\n[2/7] [========================100%] nsys_post_bench512_pure_q8kv.sqlite\n[2/7] [========================100%] nsys_post_bench512_pure_q8kv.sqlite\n[3/7] Executing 'nvtx_sum' stats report\n[4/7] Executing 'cuda_api_sum' stats report\n\n Time (%)  Total Time (ns)  Num Calls    Avg (ns)      Med (ns)     Min (ns)    Max (ns)    StdDev (ns)              Name            \n --------  ---------------  ---------  ------------  ------------  ----------  -----------  ------------  ---------------------------\n     92.0    8,120,834,905        950   8,548,247.3      75,680.0       1,790  125,979,923  22,027,959.5  cuMemcpyHtoDAsync_v2       \n      3.7      322,598,894         37   8,718,889.0   5,381,248.0   5,018,609   57,252,303  12,230,350.7  cuMemcpyDtoHAsync_v2       \n      1.8      161,578,562      7,051      22,915.7       2,330.0         260      900,070      75,795.3  cuLaunchKernel             \n      1.2      108,261,197        990     109,354.7      32,885.0       1,140    1,148,290     219,200.4  cuMemFree_v2               \n      0.7       60,191,056        990      60,799.0      43,865.0       1,260      783,909      70,218.7  cuMemAlloc_v2              \n      0.5       44,122,407          1  44,122,407.0  44,122,407.0  44,122,407   44,122,407           0.0  cuModuleLoadData           \n      0.0        2,700,469        451       5,987.7       3,220.0       1,460       43,670       8,486.0  cuMemsetD8_v2              \n      0.0        2,432,220         34      71,535.9      60,490.0      58,840      274,390      39,593.3  cuGraphLaunch              \n      0.0        1,730,450          1   1,730,450.0   1,730,450.0   1,730,450    1,730,450           0.0  cuModuleUnload             \n      0.0        1,333,240          1   1,333,240.0   1,333,240.0   1,333,240    1,333,240           0.0  cuGraphInstantiateWithFlags\n      0.0        1,136,929          3     378,976.3     550,209.0       5,800      580,920     323,544.8  cuMemHostAlloc             \n      0.0          910,770     10,563          86.2          70.0          50        2,540         102.5  cuCtxSetCurrent            \n      0.0          616,720          1     616,720.0     616,720.0     616,720      616,720           0.0  cuGraphExecDestroy         \n      0.0          565,680          3     188,560.0     269,240.0      19,290      277,150     146,645.5  cuMemFreeHost              \n      0.0          149,040          1     149,040.0     149,040.0     149,040      149,040           0.0  cuGraphDestroy             \n      0.0          100,340         48       2,090.4       1,440.0         410       10,810       2,030.6  cuStreamSynchronize        \n      0.0           61,800          2      30,900.0      30,900.0       1,950       59,850      40,941.5  cuStreamCreate             \n      0.0           40,420          3      13,473.3      13,790.0      12,420       14,210         936.1  cuMemGetInfo_v2            \n      0.0           19,529          1      19,529.0      19,529.0      19,529       19,529           0.0  cuStreamBeginCapture_v2    \n      0.0           17,650         80         220.6         190.0         180        1,820         183.6  cuStreamWaitEvent          \n      0.0           14,970         80         187.1         160.0         150        1,800         187.7  cuEventRecord              \n      0.0           11,500          1      11,500.0      11,500.0      11,500       11,500           0.0  cuStreamEndCapture         \n      0.0            5,270          2       2,635.0       2,635.0       1,560        3,710       1,520.3  cuStreamDestroy_v2         \n      0.0            1,390          2         695.0         695.0         150        1,240         770.7  cuEventCreate              \n      0.0            1,100          2         550.0         550.0         160          940         551.5  cuEventDestroy_v2          \n\n[5/7] Executing 'cuda_gpu_kern_sum' stats report\n\n Time (%)  Total Time (ns)  Instances  Avg (ns)   Med (ns)   Min (ns)  Max (ns)  StdDev (ns)                      Name                    \n --------  ---------------  ---------  ---------  ---------  --------  --------  -----------  --------------------------------------------\n     22.0       64,378,134        120  536,484.4  703,700.5    74,369   897,318    302,650.3  mmq_moe_grouped_dual_gu_swiglu_q8_0_q8_1_f32\n     18.3       53,534,937        466  114,881.8   24,480.5    18,656   268,354     99,680.8  mmq_q8_1_gemm_bn64_f32                      \n     13.3       38,987,605        442   88,207.3   62,177.0    23,104   167,682     57,489.5  mmq_q8_1_gemm_bm32_bn16_k4_f32              \n     12.8       37,469,204      2,410   15,547.4   13,344.0     4,224    94,624     13,970.7  mmvq_float_f32                              \n      6.9       20,278,754        120  168,989.6  230,673.5    18,784   271,362     99,899.4  mmq_moe_grouped_q8_0_q8_1_f32               \n      6.5       18,888,857         90  209,876.2  303,426.0    14,656   319,522    138,710.9  gdn_recurrence_batch_f32                    \n      5.9       17,374,280        376   46,208.2   36,704.0     8,352   395,075     40,920.9  mmvq_q8_0_q8_1                              \n      3.5       10,359,614        120   86,330.1  123,041.0    10,848   129,025     53,544.7  moe_build_expert_buckets_tiled_u32          \n      2.9        8,584,217         90   95,380.2  137,568.5     7,680   144,385     62,305.1  gdn_conv1d_silu_split_batch_f32             \n      2.5        7,173,134         20  358,656.7  354,434.5   350,626   374,435      8,622.2  qwen4exp_qsa_sparse_attn_q8_0_kv            \n      1.4        4,146,785        237   17,497.0   21,536.0     5,760    27,712      8,294.5  qwen4exp_hc_combine_rms_norm_quant_q8_1_f32 \n      1.0        2,830,834         20  141,541.7  140,257.0   139,489   145,953      2,321.0  wmma_gemm_mixed_64x64_f32                   \n      0.6        1,660,077         81   20,494.8   20,448.0    20,256    21,344        170.9  qwen4exp_hc_up_q8_0_mix_gate_f32            \n      0.4        1,141,028        120    9,508.6   11,232.0     5,504    12,352      2,800.8  moe_router_topk_quant_q8_1_f32              \n      0.4        1,140,937        298    3,828.6    1,952.0     1,056     8,928      2,743.5  quantize_q8_1_f32                           \n      0.3          933,444        120    7,778.7   10,112.0     1,440    13,856      4,719.0  moe_reduce_slots_shexp_add_f32              \n      0.3          898,466        162    5,546.1    5,472.0     5,248     5,920        158.0  qwen4exp_hc_mix_gate_f32                    \n      0.2          606,562         90    6,739.6    8,960.0     1,920     9,504      3,377.3  gdn_rms_norm_gated_rows_f32                 \n      0.1          377,889         90    4,198.8    5,376.0     1,632     5,760      1,806.5  gdn_l2_gates_batch_f32                      \n      0.1          354,081        240    1,475.3    1,504.0     1,312     1,664        103.4  qwen4exp_split_lo_inject_silu_quant_q8_1_f32\n      0.1          194,755         30    6,491.8    8,096.0     2,752     9,024      2,599.0  qwen4exp_qsa_prep_qkv_q8_0_f32              \n      0.1          189,185         30    6,306.2    8,704.5     1,216     9,248      3,655.5  sigmoid_gate_mul_quantize_q8_1_f32          \n      0.1          167,392          3   55,797.3   81,344.0     4,640    81,408     44,303.6  qwen4exp_ple_dilated_conv_add_f32           \n      0.0          110,977         80    1,387.2    1,376.0     1,344     1,536         36.4  swiglu_f32                                  \n      0.0           97,408         30    3,246.9    3,648.0     2,240     4,000        709.4  qwen4exp_qsa_idx_prep_pool_f32              \n      0.0           76,800          6   12,800.0   15,424.0     5,472    17,504      5,714.9  qwen4exp_hc_rms_norm_quant_q8_1_f32         \n      0.0           56,768          3   18,922.7   24,256.0     8,032    24,480      9,432.3  qwen4exp_ple_gate_norm_f32                  \n      0.0           51,936         10    5,193.6    5,184.0     5,184     5,216         15.5  qwen4exp_qsa_sparse_attn_merge_f32          \n      0.0           44,480         40    1,112.0    1,120.0     1,088     1,152         18.8  swiglu_quantize_q8_1_f32                    \n      0.0           35,744         10    3,574.4    3,584.0     3,552     3,616         21.6  qwen4exp_qsa_sparse_attn_q8_0_split_kv      \n      0.0           32,224          3   10,741.3   15,392.0     1,408    15,424      8,082.9  qwen4exp_hc_combine_f32                     \n      0.0           20,736          3    6,912.0    9,696.0     1,312     9,728      4,849.8  qwen4exp_init_hc_f32                        \n      0.0           11,264          3    3,754.7    4,576.0     1,696     4,992      1,794.9  embed_tokens_f32                            \n      0.0            3,936          3    1,312.0    1,408.0     1,120     1,408        166.3  qwen4exp_scale_silu_quant_q8_1_f32          \n\n[6/7] Executing 'cuda_gpu_mem_time_sum' stats report\n\n Time (%)  Total Time (ns)  Count   Avg (ns)    Med (ns)  Min (ns)   Max (ns)    StdDev (ns)            Operation          \n --------  ---------------  -----  -----------  --------  --------  -----------  ------------  ----------------------------\n    100.0    8,053,074,626    950  8,476,920.7  22,432.0       256  125,655,439  21,929,810.2  [CUDA memcpy Host-to-Device]\n      0.0          554,466    451      1,229.4   1,152.0       320        9,824         796.6  [CUDA memset]               \n      0.0           80,064     37      2,163.9     608.0       608       19,808       5,186.0  [CUDA memcpy Device-to-Host]\n\n[7/7] Executing 'cuda_gpu_mem_size_sum' stats report\n\n Total (MB)  Count  Avg (MB)  Med (MB)  Min (MB)  Max (MB)  StdDev (MB)           Operation          \n ----------  -----  --------  --------  --------  --------  -----------  ----------------------------\n 37,314.208    950    39.278     1.114     0.000   540.344       96.896  [CUDA memcpy Host-to-Device]\n    759.120    451     1.683     1.180     0.000    33.554        2.844  [CUDA memset]               \n      2.980     37     0.081     0.000     0.000     0.993        0.275  [CUDA memcpy Device-to-Host]\n\nGenerated:\n\t/tmp/nsys_post_bench512_pure_q8kv.nsys-rep\n\t/tmp/nsys_post_bench512_pure_q8kv.sqlite\n\nSKIPPED: /tmp/nsys_post_bench512_pure_q8kv.sqlite does not contain NV Tools Extension (NVTX) data.\n"
+    },
+    "nsys_post_pcode_pure_q8kv": {
+      "rc": 0,
+      "tail": "==================76%       ] nsys_post_pcode_pure_q8kv.sqlite\n[2/7] [==================77%       ] nsys_post_pcode_pure_q8kv.sqlite\n[2/7] [==================78%       ] nsys_post_pcode_pure_q8kv.sqlite\n[2/7] [===================79%      ] nsys_post_pcode_pure_q8kv.sqlite\n[2/7] [===================80%      ] nsys_post_pcode_pure_q8kv.sqlite\n[2/7] [===================81%      ] nsys_post_pcode_pure_q8kv.sqlite\n[2/7] [===================82%      ] nsys_post_pcode_pure_q8kv.sqlite\n[2/7] [====================83%     ] nsys_post_pcode_pure_q8kv.sqlite\n[2/7] [====================84%     ] nsys_post_pcode_pure_q8kv.sqlite\n[2/7] [====================85%     ] nsys_post_pcode_pure_q8kv.sqlite\n[2/7] [=====================86%    ] nsys_post_pcode_pure_q8kv.sqlite\n[2/7] [=====================87%    ] nsys_post_pcode_pure_q8kv.sqlite\n[2/7] [=====================88%    ] nsys_post_pcode_pure_q8kv.sqlite\n[2/7] [=====================89%    ] nsys_post_pcode_pure_q8kv.sqlite\n[2/7] [======================90%   ] nsys_post_pcode_pure_q8kv.sqlite\n[2/7] [======================91%   ] nsys_post_pcode_pure_q8kv.sqlite\n[2/7] [======================92%   ] nsys_post_pcode_pure_q8kv.sqlite\n[2/7] [=======================93%  ] nsys_post_pcode_pure_q8kv.sqlite\n[2/7] [=======================94%  ] nsys_post_pcode_pure_q8kv.sqlite\n[2/7] [=======================95%  ] nsys_post_pcode_pure_q8kv.sqlite\n[2/7] [=======================96%  ] nsys_post_pcode_pure_q8kv.sqlite\n[2/7] [========================97% ] nsys_post_pcode_pure_q8kv.sqlite\n[2/7] [========================98% ] nsys_post_pcode_pure_q8kv.sqlite\n[2/7] [========================99% ] nsys_post_pcode_pure_q8kv.sqlite\n[2/7] [========================100%] nsys_post_pcode_pure_q8kv.sqlite\n[2/7] [========================100%] nsys_post_pcode_pure_q8kv.sqlite\n[3/7] Executing 'nvtx_sum' stats report\n[4/7] Executing 'cuda_api_sum' stats report\n\n Time (%)  Total Time (ns)  Num Calls    Avg (ns)      Med (ns)     Min (ns)    Max (ns)    StdDev (ns)              Name            \n --------  ---------------  ---------  ------------  ------------  ----------  -----------  ------------  ---------------------------\n     88.5    8,134,035,284      1,238   6,570,303.1       8,990.0       1,630  116,937,666  19,673,092.0  cuMemcpyHtoDAsync_v2       \n      8.7      798,386,962        133   6,002,909.5   5,346,239.0   5,026,399   38,854,208   4,438,308.7  cuMemcpyDtoHAsync_v2       \n      1.2      108,285,690        990     109,379.5      32,950.0       1,030    1,145,009     219,337.4  cuMemFree_v2               \n      0.6       58,814,277        990      59,408.4      44,265.0       1,360      512,320      65,528.3  cuMemAlloc_v2              \n      0.5       43,909,277          1  43,909,277.0  43,909,277.0  43,909,277   43,909,277           0.0  cuModuleLoadData           \n      0.4       32,749,081      5,131       6,382.6       2,250.0         250      423,650      25,993.2  cuLaunchKernel             \n      0.1        8,176,420        130      62,895.5      57,405.0      56,050      443,550      34,825.3  cuGraphLaunch              \n      0.0        3,524,155        451       7,814.1       3,330.0       1,370      714,429      34,501.5  cuMemsetD8_v2              \n      0.0        1,933,890          1   1,933,890.0   1,933,890.0   1,933,890    1,933,890           0.0  cuGraphInstantiateWithFlags\n      0.0        1,723,259          1   1,723,259.0   1,723,259.0   1,723,259    1,723,259           0.0  cuModuleUnload             \n      0.0        1,187,829          3     395,943.0     511,470.0       7,170      669,189     345,799.3  cuMemHostAlloc             \n      0.0          811,810      9,123          89.0          70.0          50        2,550         105.0  cuCtxSetCurrent            \n      0.0          648,649          1     648,649.0     648,649.0     648,649      648,649           0.0  cuGraphExecDestroy         \n      0.0          551,980          3     183,993.3     258,370.0      19,680      273,930     142,512.0  cuMemFreeHost              \n      0.0          271,830          1     271,830.0     271,830.0     271,830      271,830           0.0  cuGraphDestroy             \n      0.0          243,260        144       1,689.3       1,400.0         510       10,750       1,297.3  cuStreamSynchronize        \n      0.0           68,230          2      34,115.0      34,115.0       1,900       66,330      45,558.9  cuStreamCreate             \n      0.0           44,970          3      14,990.0      15,390.0      12,780       16,800       2,039.6  cuMemGetInfo_v2            \n      0.0           22,410          1      22,410.0      22,410.0      22,410       22,410           0.0  cuStreamEndCapture         \n      0.0           20,770          1      20,770.0      20,770.0      20,770       20,770           0.0  cuStreamBeginCapture_v2    \n      0.0           18,160         80         227.0         190.0         180        1,920         196.0  cuStreamWaitEvent          \n      0.0           15,080         80         188.5         160.0         150        1,710         177.6  cuEventRecord              \n      0.0            5,730          2       2,865.0       2,865.0       1,900        3,830       1,364.7  cuStreamDestroy_v2         \n      0.0            1,540          2         770.0         770.0         310        1,230         650.5  cuEventDestroy_v2          \n      0.0            1,250          2         625.0         625.0         160        1,090         657.6  cuEventCreate              \n\n[5/7] Executing 'cuda_gpu_kern_sum' stats report\n\n Time (%)  Total Time (ns)  Instances  Avg (ns)   Med (ns)   Min (ns)  Max (ns)  StdDev (ns)                      Name                    \n --------  ---------------  ---------  ---------  ---------  --------  --------  -----------  --------------------------------------------\n     33.8       43,423,218        746   58,208.1   64,000.0     7,424   141,281     39,509.4  mmq_q8_1_gemm_bm32_bn16_k4_f32              \n     28.8       37,057,055        120  308,808.8  367,714.5    73,153   652,292    148,496.7  mmq_moe_grouped_dual_gu_swiglu_q8_0_q8_1_f32\n     13.5       17,311,980        376   46,042.5   36,896.5     8,352   367,203     39,653.3  mmvq_q8_0_q8_1                              \n      6.3        8,114,490        120   67,620.8   78,097.0    18,464   134,753     29,687.7  mmq_moe_grouped_q8_0_q8_1_f32               \n      4.9        6,271,948        490   12,799.9   13,568.0     2,464    23,008      5,543.7  mmvq_float_f32                              \n      2.1        2,746,387         90   30,515.4   38,144.0    14,624    39,040     11,102.0  gdn_recurrence_batch_f32                    \n      1.7        2,172,589         20  108,629.4  108,608.5   106,113   110,721      1,059.7  wmma_gemm_mixed_f32                         \n      1.6        2,046,663        120   17,055.5   20,000.0    10,848    20,608      4,358.1  moe_build_expert_buckets_tiled_u32          \n      1.4        1,759,653        162   10,862.1   10,880.0    10,208    12,224        360.8  mmq_q8_1_gemm_bn64_f32                      \n      1.3        1,658,218         81   20,471.8   20,417.0    20,224    20,960        153.4  qwen4exp_hc_up_q8_0_mix_gate_f32            \n      1.1        1,477,964        237    6,236.1    6,144.0     5,793     7,040        287.0  qwen4exp_hc_combine_rms_norm_quant_q8_1_f32 \n      1.0        1,332,835         90   14,809.3   18,240.0     7,680    18,624      5,003.3  gdn_conv1d_silu_split_batch_f32             \n      0.5          671,329        120    5,594.4    5,600.0     5,504     5,728         51.8  moe_router_topk_quant_q8_1_f32              \n      0.3          394,017        298    1,322.2    1,216.0     1,056     1,825        262.3  quantize_q8_1_f32                           \n      0.3          389,667         20   19,483.3   19,424.0    19,296    20,000        178.4  qwen4exp_qsa_sparse_attn_q8_0_kv            \n      0.3          322,816        240    1,345.1    1,344.0     1,280     1,600         41.6  qwen4exp_split_lo_inject_silu_quant_q8_1_f32\n      0.2          292,578        162    1,806.0    1,824.0     1,728     1,888         31.7  qwen4exp_hc_mix_gate_f32                    \n      0.2          217,987        120    1,816.6    1,952.0     1,440     2,208        246.9  moe_reduce_slots_shexp_add_f32              \n      0.2          203,424         90    2,260.3    2,368.0     1,920     2,720        202.8  gdn_rms_norm_gated_rows_f32                 \n      0.1          161,697         90    1,796.6    1,856.0     1,632     1,920         93.1  gdn_l2_gates_batch_f32                      \n      0.1           92,672         30    3,089.1    3,104.0     2,784     3,424        155.6  qwen4exp_qsa_prep_qkv_q8_0_f32              \n      0.1           79,616         80      995.2      992.0       960     1,152         38.0  swiglu_f32                                  \n      0.1           68,129         30    2,271.0    2,240.0     2,208     2,400         57.9  qwen4exp_qsa_idx_prep_pool_f32              \n      0.0           51,840         10    5,184.0    5,184.0     5,152     5,216         21.3  qwen4exp_qsa_sparse_attn_merge_f32          \n      0.0           49,792         30    1,659.7    1,856.0     1,216     2,016        306.9  sigmoid_gate_mul_quantize_q8_1_f32          \n      0.0           44,224         40    1,105.6    1,120.0     1,088     1,120         16.1  swiglu_quantize_q8_1_f32                    \n      0.0           35,744         10    3,574.4    3,552.0     3,520     3,648         40.1  qwen4exp_qsa_sparse_attn_q8_0_split_kv      \n      0.0           34,240          6    5,706.7    5,536.0     5,280     6,304        450.6  qwen4exp_hc_rms_norm_quant_q8_1_f32         \n      0.0           25,376          3    8,458.7   10,400.0     4,576    10,400      3,362.5  qwen4exp_ple_dilated_conv_add_f32           \n      0.0           24,288          3    8,096.0    8,192.0     7,808     8,288        254.0  qwen4exp_ple_gate_norm_f32                  \n      0.0            7,264          3    2,421.3    2,912.0     1,376     2,976        905.9  qwen4exp_hc_combine_f32                     \n      0.0            5,920          3    1,973.3    2,016.0     1,600     2,304        353.9  embed_tokens_f32                            \n      0.0            5,440          3    1,813.3    2,048.0     1,312     2,080        434.5  qwen4exp_init_hc_f32                        \n      0.0            3,296          3    1,098.7    1,088.0     1,088     1,120         18.5  qwen4exp_scale_silu_quant_q8_1_f32          \n\n[6/7] Executing 'cuda_gpu_mem_time_sum' stats report\n\n Time (%)  Total Time (ns)  Count   Avg (ns)    Med (ns)  Min (ns)   Max (ns)    StdDev (ns)            Operation          \n --------  ---------------  -----  -----------  --------  --------  -----------  ------------  ----------------------------\n    100.0    8,068,055,223  1,238  6,517,007.4   2,464.0       288  116,674,810  19,587,751.8  [CUDA memcpy Host-to-Device]\n      0.0          553,796    451      1,227.9   1,152.0       320        9,856         791.1  [CUDA memset]               \n      0.0          142,147    133      1,068.8     640.0       608       19,841       2,801.4  [CUDA memcpy Device-to-Host]\n\n[7/7] Executing 'cuda_gpu_mem_size_sum' stats report\n\n Total (MB)  Count  Avg (MB)  Med (MB)  Min (MB)  Max (MB)  StdDev (MB)           Operation          \n ----------  -----  --------  --------  --------  --------  -----------  ----------------------------\n 37,308.635  1,238    30.136     0.070     0.000   540.344       86.480  [CUDA memcpy Host-to-Device]\n    759.120    451     1.683     1.180     0.000    33.554        2.844  [CUDA memset]               \n      2.980    133     0.022     0.000     0.000     0.993        0.148  [CUDA memcpy Device-to-Host]\n\nGenerated:\n\t/tmp/nsys_post_pcode_pure_q8kv.nsys-rep\n\t/tmp/nsys_post_pcode_pure_q8kv.sqlite\n\nSKIPPED: /tmp/nsys_post_pcode_pure_q8kv.sqlite does not contain NV Tools Extension (NVTX) data.\n"
+    },
+    "nsys_post_pmath_mtp_k3_q8kv": {
+      "rc": 0,
+      "tail": "tp_k3_q8kv.sqlite\n[2/7] [=======================96%  ] nsys_post_pmath_mtp_k3_q8kv.sqlite\n[2/7] [========================97% ] nsys_post_pmath_mtp_k3_q8kv.sqlite\n[2/7] [========================98% ] nsys_post_pmath_mtp_k3_q8kv.sqlite\n[2/7] [========================99% ] nsys_post_pmath_mtp_k3_q8kv.sqlite\n[2/7] [========================100%] nsys_post_pmath_mtp_k3_q8kv.sqlite\n[2/7] [========================100%] nsys_post_pmath_mtp_k3_q8kv.sqlite\n[3/7] Executing 'nvtx_sum' stats report\n[4/7] Executing 'cuda_api_sum' stats report\n\n Time (%)  Total Time (ns)  Num Calls    Avg (ns)      Med (ns)     Min (ns)    Max (ns)    StdDev (ns)              Name            \n --------  ---------------  ---------  ------------  ------------  ----------  -----------  ------------  ---------------------------\n     90.5    8,423,597,304      1,154   7,299,477.7      13,855.0       1,780  127,608,963  20,769,766.4  cuMemcpyHtoDAsync_v2       \n      6.3      587,755,525        113   5,201,376.3   6,475,098.0     611,019   39,751,208   5,922,659.1  cuMemcpyDtoHAsync_v2       \n      1.2      112,749,917      1,181      95,469.9      32,350.0       1,220    1,145,320     206,173.5  cuMemFree_v2               \n      0.7       62,854,255      1,181      53,221.2      40,600.0       1,150      287,740      62,430.8  cuMemAlloc_v2              \n      0.5       44,166,867          1  44,166,867.0  44,166,867.0  44,166,867   44,166,867           0.0  cuModuleLoadData           \n      0.4       40,407,700      9,859       4,098.6         500.0         250      550,030      21,758.7  cuLaunchKernel             \n      0.1       10,814,927         13     831,917.5     196,230.0      70,620    3,353,759   1,072,011.4  cuGraphInstantiateWithFlags\n      0.1        6,912,668        130      53,174.4      19,830.0       5,840      385,470      65,564.5  cuGraphLaunch              \n      0.0        3,553,199         13     273,323.0      68,190.0      39,920      851,280     328,773.8  cuGraphExecDestroy         \n      0.0        3,396,150        633       5,365.2       3,280.0       1,510       43,590       7,632.7  cuMemsetD8_v2              \n      0.0        1,719,619          1   1,719,619.0   1,719,619.0   1,719,619    1,719,619           0.0  cuModuleUnload             \n      0.0        1,171,009     14,785          79.2          60.0          50        6,290          96.9  cuCtxSetCurrent            \n      0.0        1,159,670         13      89,205.4      19,020.0       5,810      273,870     117,864.7  cuGraphDestroy             \n      0.0        1,134,990          4     283,747.5     260,100.0       6,600      608,190     319,955.4  cuMemHostAlloc             \n      0.0          634,950        150       4,233.0       1,540.0         360      304,150      24,736.1  cuStreamSynchronize        \n      0.0          562,780          4     140,695.0     137,740.0       5,720      281,580     148,774.5  cuMemFreeHost              \n      0.0          394,540        326       1,210.2         720.0         310       14,330       1,377.3  cuMemcpyDtoDAsync_v2       \n      0.0           93,900         13       7,223.1       1,690.0         760       29,740       9,791.4  cuStreamEndCapture         \n      0.0           82,770        350         236.5         200.0         180        1,940         153.1  cuStreamWaitEvent          \n      0.0           74,409          6      12,401.5      12,835.0       8,180       14,380       2,168.0  cuMemGetInfo_v2            \n      0.0           68,450        350         195.6         160.0         150        3,730         225.5  cuEventRecord              \n      0.0           67,960          2      33,980.0      33,980.0       1,950       66,010      45,297.3  cuStreamCreate             \n      0.0           62,580         13       4,813.8       1,940.0       1,000       20,560       5,732.4  cuStreamBeginCapture_v2    \n      0.0            4,750          2       2,375.0       2,375.0       1,540        3,210       1,180.9  cuStreamDestroy_v2         \n      0.0            1,360          2         680.0         680.0         260        1,100         594.0  cuEventCreate              \n      0.0            1,340          2         670.0         670.0         180        1,160         693.0  cuEventDestroy_v2          \n\n[5/7] Executing 'cuda_gpu_kern_sum' stats report\n\n Time (%)  Total Time (ns)  Instances  Avg (ns)   Med (ns)   Min (ns)  Max (ns)  StdDev (ns)                      Name                    \n --------  ---------------  ---------  ---------  ---------  --------  --------  -----------  --------------------------------------------\n     33.4       45,352,147        765   59,283.9   63,968.0     7,488   148,737     40,356.1  mmq_q8_1_gemm_bm32_bn16_k4_f32              \n     29.4       39,939,820        122  327,375.6  348,402.0    77,761   683,300    174,068.5  mmq_moe_grouped_dual_gu_swiglu_q8_0_q8_1_f32\n     13.0       17,644,013        384   45,948.0   36,848.0     8,064   368,547     39,487.1  mmvq_q8_0_q8_1                              \n      6.5        8,787,446        122   72,028.2   75,232.5    19,168   150,337     35,067.9  mmq_moe_grouped_q8_0_q8_1_f32               \n      4.8        6,483,238        503   12,889.1   13,536.0     3,392    23,744      5,583.2  mmvq_float_f32                              \n      2.1        2,874,992         90   31,944.4   40,240.5    14,464    41,217     12,159.2  gdn_recurrence_batch_f32                    \n      1.8        2,403,790         22  109,263.2  109,185.0   108,000   111,553        817.1  wmma_gemm_mixed_f32                         \n      1.6        2,152,971        122   17,647.3   20,800.0    10,848    21,440      4,732.0  moe_build_expert_buckets_tiled_u32          \n      1.3        1,808,104        166   10,892.2   10,896.0    10,272    12,128        344.8  mmq_q8_1_gemm_bn64_f32                      \n      1.3        1,698,150         83   20,459.6   20,449.0    19,104    21,312        261.6  qwen4exp_hc_up_q8_0_mix_gate_f32            \n      1.1        1,505,063        240    6,271.1    6,176.0     5,760     7,072        315.7  qwen4exp_hc_combine_rms_norm_quant_q8_1_f32 \n      1.0        1,391,752         90   15,463.9   19,168.0     7,616    19,712      5,458.9  gdn_conv1d_silu_split_batch_f32             \n      0.5          682,369        122    5,593.2    5,600.0     5,504     5,696         47.5  moe_router_topk_quant_q8_1_f32              \n      0.3          435,908         22   19,814.0   19,872.5    19,232    20,256        275.2  qwen4exp_qsa_sparse_attn_q8_0_kv            \n      0.3          417,924        311    1,343.8    1,216.0     1,056     2,752        295.0  quantize_q8_1_f32                           \n      0.2          326,530        246    1,327.4    1,312.0     1,312     1,568         25.0  qwen4exp_split_lo_inject_silu_quant_q8_1_f32\n      0.2          299,942        166    1,806.9    1,792.0     1,760     1,920         30.0  qwen4exp_hc_mix_gate_f32                    \n      0.2          221,858        123    1,803.7    1,952.0     1,440     2,432        245.4  moe_reduce_slots_shexp_add_f32              \n      0.2          205,472         90    2,283.0    2,400.0     1,952     2,592        217.4  gdn_rms_norm_gated_rows_f32                 \n      0.1          163,362         90    1,815.1    1,888.0     1,632     1,921        106.3  gdn_l2_gates_batch_f32                      \n      0.1          141,120        111    1,271.4    1,248.0       992     1,824        124.8  copy_2d_rows_f32                            \n      0.1          102,592         33    3,108.8    3,136.0     2,784     3,456        167.1  qwen4exp_qsa_prep_qkv_q8_0_f32              \n      0.1           81,600         82      995.1      992.0       960     1,024         15.6  swiglu_f32                                  \n      0.1           74,624         33    2,261.3    2,240.0     2,208     2,400         50.4  qwen4exp_qsa_idx_prep_pool_f32              \n      0.0           61,376          1   61,376.0   61,376.0    61,376    61,376          0.0  moe_indexed_dual_gu_act_nr2_q8_0_f32        \n      0.0           57,056         11    5,186.9    5,184.0     5,152     5,248         26.6  qwen4exp_qsa_sparse_attn_merge_f32          \n      0.0           55,521         33    1,682.5    1,888.0     1,216     1,984        327.2  sigmoid_gate_mul_quantize_q8_1_f32          \n      0.0           51,713          1   51,713.0   51,713.0    51,713    51,713          0.0  moe_indexed_gemv_q8_1                       \n      0.0           50,944          9    5,660.4    5,536.0     5,312     6,432        375.0  qwen4exp_hc_rms_norm_quant_q8_1_f32         \n      0.0           45,888         41    1,119.2    1,120.0     1,088     1,152         15.2  swiglu_quantize_q8_1_f32                    \n      0.0           39,424         11    3,584.0    3,584.0     3,488     3,648         49.6  qwen4exp_qsa_sparse_attn_q8_0_split_kv      \n      0.0           26,496          3    8,832.0   10,912.0     4,576    11,008      3,686.1  qwen4exp_ple_dilated_conv_add_f32           \n      0.0           23,424          3    7,808.0    7,840.0     7,616     7,968        178.2  qwen4exp_ple_gate_norm_f32                  \n      0.0           15,744          6    2,624.0    3,104.0     1,344     3,456      1,002.2  qwen4exp_hc_combine_f32                     \n      0.0           11,072          6    1,845.3    1,872.0     1,504     2,304        299.3  embed_tokens_f32                            \n      0.0            9,216          3    3,072.0    3,360.0     2,496     3,360        498.8  qwen4exp_hc_rms_norm_f32                    \n      0.0            7,968          3    2,656.0    2,656.0     2,624     2,688         32.0  rms_norm_rows_f32                           \n      0.0            5,568          3    1,856.0    2,112.0     1,312     2,144        471.4  qwen4exp_init_hc_f32                        \n      0.0            5,536          1    5,536.0    5,536.0     5,536     5,536          0.0  moe_router_topk_f32                         \n      0.0            5,184          3    1,728.0    1,952.0     1,248     1,984        416.0  qwen4exp_mtp_add_streams_f32                \n      0.0            3,264          3    1,088.0    1,088.0     1,088     1,088          0.0  qwen4exp_scale_silu_quant_q8_1_f32          \n\n[6/7] Executing 'cuda_gpu_mem_time_sum' stats report\n\n Time (%)  Total Time (ns)  Count   Avg (ns)    Med (ns)  Min (ns)   Max (ns)    StdDev (ns)             Operation           \n --------  ---------------  -----  -----------  --------  --------  -----------  ------------  ------------------------------\n    100.0    8,352,674,939  1,154  7,238,019.9   3,520.0       320  127,275,966  20,677,089.0  [CUDA memcpy Host-to-Device]  \n      0.0          736,937    633      1,164.2     960.0       320        9,857         794.5  [CUDA memset]                 \n      0.0          127,044    113      1,124.3     608.0       576       19,776       3,036.1  [CUDA memcpy Device-to-Host]  \n      0.0           76,064     54      1,408.6   1,376.0     1,216        1,728         103.6  [CUDA memcpy Device-to-Device]\n\n[7/7] Executing 'cuda_gpu_mem_size_sum' stats report\n\n Total (MB)  Count  Avg (MB)  Med (MB)  Min (MB)  Max (MB)  StdDev (MB)            Operation           \n ----------  -----  --------  --------  --------  --------  -----------  ------------------------------\n 38,224.116  1,154    33.123     0.131     0.000   540.344       90.072  [CUDA memcpy Host-to-Device]  \n    939.089    633     1.484     0.526     0.000    33.554        2.797  [CUDA memset]                 \n     15.925     54     0.295     0.295     0.295     0.295        0.000  [CUDA memcpy Device-to-Device]\n      2.981    113     0.026     0.000     0.000     0.993        0.160  [CUDA memcpy Device-to-Host]  \n\nGenerated:\n\t/tmp/nsys_post_pmath_mtp_k3_q8kv.nsys-rep\n\t/tmp/nsys_post_pmath_mtp_k3_q8kv.sqlite\n\nSKIPPED: /tmp/nsys_post_pmath_mtp_k3_q8kv.sqlite does not contain NV Tools Extension (NVTX) data.\n"
+    }
+  }
+}

@@ -33,6 +33,8 @@ use crate::state::{LayerState, SpecVerifyBuf, decode_embedding_row};
 pub struct Qwen4ExpConfig {
     pub arch: String,
     pub n_layers: usize,
+    pub nextn_predict_layers: usize,
+    pub recurrent_layers: Vec<bool>,
     pub n_embd: usize,
     pub hc_count: usize,
     pub hc_low_rank: usize,
@@ -88,8 +90,11 @@ impl Qwen4ExpConfig {
     }
 
     #[inline]
-    pub const fn is_recurrent(&self, il: usize) -> bool {
-        !(il + 1).is_multiple_of(self.full_attention_interval)
+    pub fn is_recurrent(&self, il: usize) -> bool {
+        self.recurrent_layers
+            .get(il)
+            .copied()
+            .unwrap_or_else(|| !(il + 1).is_multiple_of(self.full_attention_interval))
     }
 
     #[inline]
@@ -107,6 +112,8 @@ pub struct Qwen4ExpHcWeights<'a> {
     pub down: RawMatView<'a>,
     pub up: RawMatView<'a>,
     pub inject: Option<RawMatView<'a>>,
+    /// Upstream `#33626` fused `[down | inject]` (`[hc_lr + hc, hc_dim]`) for single-dispatch CPU GEMV (`ADR-046`).
+    pub down_inject: Option<RawMatView<'a>>,
 }
 
 pub struct Qwen4ExpPleWeights<'a> {
@@ -135,8 +142,12 @@ pub enum Qwen4ExpAttnWeights<'a> {
     GdnSigmoid {
         wqkv: RawMatView<'a>,
         wz: RawMatView<'a>,
+        /// Upstream `#33626` fused `attn_qkv_gate.weight` (`[conv_dim + d_inner, d]`, `ADR-046`).
+        wqkv_gate: Option<RawMatView<'a>>,
         w_alpha: RawMatView<'a>,
         w_beta: RawMatView<'a>,
+        /// Upstream `#33626` fused `ssm_beta_alpha.weight` (`[2 * hv, d]`, `[beta | alpha]`, `ADR-046`).
+        w_beta_alpha: Option<RawMatView<'a>>,
         conv1d: Vec<f32>,
         ssm_a: Vec<f32>,
         ssm_dt_bias: Vec<f32>,
@@ -195,6 +206,7 @@ pub struct Qwen4ExpState {
     pub z_buf: Vec<f32>,
     pub alpha_buf: Vec<f32>,
     pub beta_buf: Vec<f32>,
+    pub ba_buf: Vec<f32>,
     pub idx_q_buf: Vec<f32>,
     pub idx_k_buf: Vec<f32>,
     pub idx_scores: Vec<f32>,
@@ -252,6 +264,63 @@ fn load_mat<'a>(
     })
 }
 
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn load_merged_or_pair<'a>(
+    gguf: &'a GgufFile,
+    merged_name: &str,
+    a_name: &str,
+    b_name: &str,
+    layer: &str,
+    cols: usize,
+    rows_a: usize,
+    rows_b: usize,
+) -> Result<(Option<RawMatView<'a>>, RawMatView<'a>, RawMatView<'a>), ModelError> {
+    if gguf.tensor_info(merged_name).is_some() {
+        let (info, bytes) = gguf.req_tensor(merged_name, layer, &[cols, rows_a + rows_b])?;
+        let rb = info.dtype.row_bytes(cols);
+        let a_bytes = rows_a * rb;
+        let b_bytes = rows_b * rb;
+        let fused = RawMatView {
+            name: info.name.as_str(),
+            bytes,
+            dtype: info.dtype,
+            rows: rows_a + rows_b,
+            cols,
+            row_offset: 0,
+            is_sliced: false,
+            lora_slot: None,
+        };
+        return Ok((
+            Some(fused),
+            RawMatView {
+                name: info.name.as_str(),
+                bytes: &bytes[..a_bytes],
+                dtype: info.dtype,
+                rows: rows_a,
+                cols,
+                row_offset: 0,
+                is_sliced: true,
+                lora_slot: None,
+            },
+            RawMatView {
+                name: info.name.as_str(),
+                bytes: &bytes[a_bytes..a_bytes + b_bytes],
+                dtype: info.dtype,
+                rows: rows_b,
+                cols,
+                row_offset: rows_a,
+                is_sliced: true,
+                lora_slot: None,
+            },
+        ));
+    }
+    Ok((
+        None,
+        load_mat(gguf, a_name, layer, cols, rows_a)?,
+        load_mat(gguf, b_name, layer, cols, rows_b)?,
+    ))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn load_hc_weights<'a>(
     gguf: &'a GgufFile,
@@ -259,23 +328,33 @@ fn load_hc_weights<'a>(
     down_name: &str,
     up_name: &str,
     inject_name: Option<&str>,
+    down_inject_name: Option<&str>,
     layer: &str,
     hc: usize,
     hc_dim: usize,
     hc_lr: usize,
 ) -> Result<Qwen4ExpHcWeights<'a>, ModelError> {
     let norm = load_f32_flex(gguf, norm_name, layer, hc_dim)?;
-    let down = load_mat(gguf, down_name, layer, hc_dim, hc_lr)?;
     let up = load_mat(gguf, up_name, layer, hc_lr, hc_dim)?;
-    let inject = match inject_name {
-        Some(in_nm) => Some(load_mat(gguf, in_nm, layer, hc_dim, hc)?),
-        None => None,
+    let (down_inject, down, inject) = match (down_inject_name, inject_name) {
+        (Some(di_nm), Some(in_nm)) => {
+            let (fused, d, inj) =
+                load_merged_or_pair(gguf, di_nm, down_name, in_nm, layer, hc_dim, hc_lr, hc)?;
+            (fused, d, Some(inj))
+        }
+        (None, Some(in_nm)) => (
+            None,
+            load_mat(gguf, down_name, layer, hc_dim, hc_lr)?,
+            Some(load_mat(gguf, in_nm, layer, hc_dim, hc)?),
+        ),
+        _ => (None, load_mat(gguf, down_name, layer, hc_dim, hc_lr)?, None),
     };
     Ok(Qwen4ExpHcWeights {
         norm,
         down,
         up,
         inject,
+        down_inject,
     })
 }
 
@@ -286,7 +365,17 @@ impl<'a> Qwen4ExpModel<'a> {
             return Err(ModelError::UnsupportedArch(arch));
         }
         let pfx = "qwen4exp";
-        let n_layers = gguf.req_usize(&format!("{pfx}.block_count"))?;
+        let raw_blocks = gguf.req_usize(&format!("{pfx}.block_count"))?;
+        let nextn_predict_layers = gguf
+            .get_meta(&format!("{pfx}.nextn_predict_layers"))
+            .and_then(|v| v.as_usize())
+            .unwrap_or(0);
+        if raw_blocks <= nextn_predict_layers {
+            return Err(ModelError::InvalidConfig(format!(
+                "qwen4exp block_count ({raw_blocks}) <= nextn_predict_layers ({nextn_predict_layers})"
+            )));
+        }
+        let n_layers = raw_blocks - nextn_predict_layers;
         let max_ctx_train = gguf
             .get_meta(&format!("{pfx}.context_length"))
             .and_then(|v| v.as_usize())
@@ -317,6 +406,14 @@ impl<'a> Qwen4ExpModel<'a> {
             .get_meta(&format!("{pfx}.full_attention_interval"))
             .and_then(|v| v.as_usize())
             .unwrap_or(4);
+        let recurrent_layers = gguf
+            .get_meta(&format!("{pfx}.attention.recurrent_layers"))
+            .and_then(|v| v.as_bool_array())
+            .unwrap_or_else(|| {
+                (0..raw_blocks)
+                    .map(|i| i < n_layers && !(i + 1).is_multiple_of(full_attention_interval))
+                    .collect()
+            });
 
         let ssm_conv_kernel = gguf.req_usize(&format!("{pfx}.ssm.conv_kernel"))?;
         let ssm_state_size = gguf.req_usize(&format!("{pfx}.ssm.state_size"))?;
@@ -341,16 +438,16 @@ impl<'a> Qwen4ExpModel<'a> {
         let compress_ratios = match gguf.get_meta(&format!("{pfx}.attention.compress_ratios")) {
             Some(mv) => mv
                 .as_usize_array()
-                .or_else(|| mv.as_usize().map(|v| vec![v; n_layers]))
-                .unwrap_or_else(|| vec![4; n_layers]),
-            None => vec![4; n_layers],
+                .or_else(|| mv.as_usize().map(|v| vec![v; raw_blocks]))
+                .unwrap_or_else(|| vec![4; raw_blocks]),
+            None => vec![4; raw_blocks],
         };
 
         let n_ff_default = gguf
             .get_meta(&format!("{pfx}.feed_forward_length"))
             .and_then(|v| v.as_usize())
             .unwrap_or(0);
-        let moe_params = parse_moe_arch_params(gguf, pfx, &arch, n_layers, n_ff_default)?
+        let moe_params = parse_moe_arch_params(gguf, pfx, &arch, raw_blocks, n_ff_default)?
             .ok_or_else(|| {
                 ModelError::InvalidConfig("qwen4exp requires MoE expert_count > 0".to_string())
             })?;
@@ -465,6 +562,8 @@ impl<'a> Qwen4ExpModel<'a> {
         let cfg = Qwen4ExpConfig {
             arch,
             n_layers,
+            nextn_predict_layers,
+            recurrent_layers,
             n_embd,
             hc_count,
             hc_low_rank,
@@ -515,6 +614,7 @@ impl<'a> Qwen4ExpModel<'a> {
             "output_hc_down.weight",
             "output_hc_up.weight",
             None,
+            None,
             "global",
             hc_count,
             hc_dim,
@@ -552,240 +652,14 @@ impl<'a> Qwen4ExpModel<'a> {
             .map(|i| (rope_freq_base as f64).powf(-2.0 * (i as f64) / (rope_dim as f64)))
             .collect();
 
-        let conv_dim = cfg.conv_dim();
         let mut layers = Vec::with_capacity(n_layers);
         for il in 0..n_layers {
-            let ltag = format!("blk.{il}");
-            let hc_attn = load_hc_weights(
+            layers.push(Self::load_layer_with_moe_params(
                 gguf,
-                &format!("blk.{il}.hc_attn_norm.weight"),
-                &format!("blk.{il}.hc_attn_down.weight"),
-                &format!("blk.{il}.hc_attn_up.weight"),
-                Some(&format!("blk.{il}.hc_attn_inject.weight")),
-                &ltag,
-                hc_count,
-                hc_dim,
-                hc_low_rank,
-            )?;
-            let hc_ffn = load_hc_weights(
-                gguf,
-                &format!("blk.{il}.hc_ffn_norm.weight"),
-                &format!("blk.{il}.hc_ffn_down.weight"),
-                &format!("blk.{il}.hc_ffn_up.weight"),
-                Some(&format!("blk.{il}.hc_ffn_inject.weight")),
-                &ltag,
-                hc_count,
-                hc_dim,
-                hc_low_rank,
-            )?;
-
-            let attn = if cfg.is_recurrent(il) {
-                let wqkv = load_mat(
-                    gguf,
-                    &format!("blk.{il}.attn_qkv.weight"),
-                    &ltag,
-                    n_embd,
-                    conv_dim,
-                )?;
-                let wz = load_mat(
-                    gguf,
-                    &format!("blk.{il}.attn_gate.weight"),
-                    &ltag,
-                    n_embd,
-                    ssm_d_inner,
-                )?;
-                let w_alpha = load_mat(
-                    gguf,
-                    &format!("blk.{il}.ssm_alpha.weight"),
-                    &ltag,
-                    n_embd,
-                    ssm_dt_rank,
-                )?;
-                let w_beta = load_mat(
-                    gguf,
-                    &format!("blk.{il}.ssm_beta.weight"),
-                    &ltag,
-                    n_embd,
-                    ssm_dt_rank,
-                )?;
-                let (ci, cb) = gguf.req_tensor(
-                    &format!("blk.{il}.ssm_conv1d.weight"),
-                    &ltag,
-                    &[ssm_conv_kernel, conv_dim],
-                )?;
-                let mut conv1d = vec![0.0f32; conv_dim * ssm_conv_kernel];
-                dequantize_row_bytes(ci.dtype, cb, &mut conv1d);
-                let ssm_a = load_f32_flex(gguf, &format!("blk.{il}.ssm_a"), &ltag, ssm_dt_rank)?;
-                let ssm_dt_bias =
-                    load_f32_flex(gguf, &format!("blk.{il}.ssm_dt.bias"), &ltag, ssm_dt_rank)?;
-                let ssm_norm = load_f32_flex(
-                    gguf,
-                    &format!("blk.{il}.ssm_norm.weight"),
-                    &ltag,
-                    ssm_state_size,
-                )?;
-                let w_out = load_mat(
-                    gguf,
-                    &format!("blk.{il}.ssm_out.weight"),
-                    &ltag,
-                    ssm_d_inner,
-                    n_embd,
-                )?;
-                Qwen4ExpAttnWeights::GdnSigmoid {
-                    wqkv,
-                    wz,
-                    w_alpha,
-                    w_beta,
-                    conv1d,
-                    ssm_a,
-                    ssm_dt_bias,
-                    ssm_norm,
-                    w_out,
-                }
-            } else {
-                let q_norm = load_f32_flex(
-                    gguf,
-                    &format!("blk.{il}.attn_q_norm.weight"),
-                    &ltag,
-                    head_dim,
-                )?;
-                let k_norm = load_f32_flex(
-                    gguf,
-                    &format!("blk.{il}.attn_k_norm.weight"),
-                    &ltag,
-                    head_dim,
-                )?;
-                let wqg = load_mat(
-                    gguf,
-                    &format!("blk.{il}.attn_q.weight"),
-                    &ltag,
-                    n_embd,
-                    n_head * head_dim * 2,
-                )?;
-                let wk = load_mat(
-                    gguf,
-                    &format!("blk.{il}.attn_k.weight"),
-                    &ltag,
-                    n_embd,
-                    n_head_kv * head_dim,
-                )?;
-                let wv = load_mat(
-                    gguf,
-                    &format!("blk.{il}.attn_v.weight"),
-                    &ltag,
-                    n_embd,
-                    n_head_kv * head_dim,
-                )?;
-                let wo = load_mat(
-                    gguf,
-                    &format!("blk.{il}.attn_output.weight"),
-                    &ltag,
-                    n_head * head_dim,
-                    n_embd,
-                )?;
-                let idx_q_proj = load_mat(
-                    gguf,
-                    &format!("blk.{il}.indexer.q_proj.weight"),
-                    &ltag,
-                    n_embd,
-                    indexer_n_head * indexer_key_len,
-                )?;
-                let idx_k_proj = load_mat(
-                    gguf,
-                    &format!("blk.{il}.indexer.k_proj.weight"),
-                    &ltag,
-                    n_embd,
-                    indexer_key_len,
-                )?;
-                let idx_q_norm = load_f32_flex(
-                    gguf,
-                    &format!("blk.{il}.indexer.q_norm.weight"),
-                    &ltag,
-                    indexer_key_len,
-                )?;
-                let idx_k_norm = load_f32_flex(
-                    gguf,
-                    &format!("blk.{il}.indexer.k_norm.weight"),
-                    &ltag,
-                    indexer_key_len,
-                )?;
-                Qwen4ExpAttnWeights::FullQsa {
-                    q_norm,
-                    k_norm,
-                    wqg,
-                    wk,
-                    wv,
-                    wo,
-                    idx_q_proj,
-                    idx_k_proj,
-                    idx_q_norm,
-                    idx_k_norm,
-                }
-            };
-
-            let ple = if ple_layer == Some(il) {
-                let key = load_mat(
-                    gguf,
-                    &format!("blk.{il}.ple_key.weight"),
-                    &ltag,
-                    n_embd,
-                    hc_dim,
-                )?;
-                let value = load_mat(
-                    gguf,
-                    &format!("blk.{il}.ple_value.weight"),
-                    &ltag,
-                    n_embd,
-                    n_embd,
-                )?;
-                let norm_key = load_f32_flex(
-                    gguf,
-                    &format!("blk.{il}.ple_norm_key.weight"),
-                    &ltag,
-                    hc_dim,
-                )?;
-                let norm_query = load_f32_flex(
-                    gguf,
-                    &format!("blk.{il}.ple_norm_query.weight"),
-                    &ltag,
-                    hc_dim,
-                )?;
-                let norm_conv = load_f32_flex(
-                    gguf,
-                    &format!("blk.{il}.ple_norm_conv.weight"),
-                    &ltag,
-                    hc_dim,
-                )?;
-                let (pci, pcb) = gguf.req_tensor(
-                    &format!("blk.{il}.ple_conv1d.weight"),
-                    &ltag,
-                    &[ple_conv_kernel, hc_dim],
-                )?;
-                let mut conv1d = vec![0.0f32; hc_dim * ple_conv_kernel];
-                dequantize_row_bytes(pci.dtype, pcb, &mut conv1d);
-                Some(Qwen4ExpPleWeights {
-                    key,
-                    value,
-                    norm_key,
-                    norm_query,
-                    norm_conv,
-                    conv1d,
-                })
-            } else {
-                None
-            };
-
-            let moe =
-                load_layer_moe_ffn(gguf, il, &ltag, n_embd, &moe_params)?.ok_or_else(|| {
-                    ModelError::InvalidConfig(format!("qwen4exp blk.{il} missing MoE weights"))
-                })?;
-            layers.push(Qwen4ExpLayerWeights {
-                hc_attn,
-                hc_ffn,
-                ple,
-                attn,
-                moe,
-            });
+                &cfg,
+                &moe_params,
+                il,
+            )?);
         }
 
         Ok(Self {
@@ -797,6 +671,277 @@ impl<'a> Qwen4ExpModel<'a> {
             rope_inv_freqs,
             layers,
             lora: BoundLora::default(),
+        })
+    }
+
+    /// Loads a single `qwen4exp` transformer block `blk.{il}` (including upstream `#33626`
+    /// built-in `nextn` MTP block `blk.{n_layers}` where `il >= cfg.n_layers`).
+    pub fn load_extra_block(
+        gguf: &'a GgufFile,
+        cfg: &Qwen4ExpConfig,
+        il: usize,
+    ) -> Result<Qwen4ExpLayerWeights<'a>, ModelError> {
+        let pfx = "qwen4exp";
+        let raw_blocks = (cfg.n_layers + cfg.nextn_predict_layers).max(il + 1);
+        let n_ff_default = gguf
+            .get_meta(&format!("{pfx}.feed_forward_length"))
+            .and_then(|v| v.as_usize())
+            .unwrap_or(0);
+        let moe_params = parse_moe_arch_params(gguf, pfx, &cfg.arch, raw_blocks, n_ff_default)?
+            .ok_or_else(|| {
+                ModelError::InvalidConfig("qwen4exp requires MoE expert_count > 0".to_string())
+            })?;
+        Self::load_layer_with_moe_params(gguf, cfg, &moe_params, il)
+    }
+
+    fn load_layer_with_moe_params(
+        gguf: &'a GgufFile,
+        cfg: &Qwen4ExpConfig,
+        moe_params: &crate::moe::MoeArchParams,
+        il: usize,
+    ) -> Result<Qwen4ExpLayerWeights<'a>, ModelError> {
+        let ltag = format!("blk.{il}");
+        let n_embd = cfg.n_embd;
+        let hc_count = cfg.hc_count;
+        let hc_dim = cfg.hc_dim();
+        let hc_low_rank = cfg.hc_low_rank;
+        let conv_dim = cfg.conv_dim();
+        let ssm_d_inner = cfg.ssm_d_inner;
+        let ssm_dt_rank = cfg.ssm_dt_rank;
+        let ssm_conv_kernel = cfg.ssm_conv_kernel;
+        let ssm_state_size = cfg.ssm_state_size;
+        let n_head = cfg.n_head;
+        let n_head_kv = cfg.n_head_kv;
+        let head_dim = cfg.head_dim;
+        let indexer_n_head = cfg.indexer_n_head;
+        let indexer_key_len = cfg.indexer_key_len;
+        let ple_conv_kernel = cfg.ple_conv_kernel;
+
+        let hc_attn = load_hc_weights(
+            gguf,
+            &format!("blk.{il}.hc_attn_norm.weight"),
+            &format!("blk.{il}.hc_attn_down.weight"),
+            &format!("blk.{il}.hc_attn_up.weight"),
+            Some(&format!("blk.{il}.hc_attn_inject.weight")),
+            Some(&format!("blk.{il}.hc_attn_down_inject.weight")),
+            &ltag,
+            hc_count,
+            hc_dim,
+            hc_low_rank,
+        )?;
+        let hc_ffn = load_hc_weights(
+            gguf,
+            &format!("blk.{il}.hc_ffn_norm.weight"),
+            &format!("blk.{il}.hc_ffn_down.weight"),
+            &format!("blk.{il}.hc_ffn_up.weight"),
+            Some(&format!("blk.{il}.hc_ffn_inject.weight")),
+            Some(&format!("blk.{il}.hc_ffn_down_inject.weight")),
+            &ltag,
+            hc_count,
+            hc_dim,
+            hc_low_rank,
+        )?;
+
+        let attn = if cfg.is_recurrent(il) {
+            let (wqkv_gate, wqkv, wz) = load_merged_or_pair(
+                gguf,
+                &format!("blk.{il}.attn_qkv_gate.weight"),
+                &format!("blk.{il}.attn_qkv.weight"),
+                &format!("blk.{il}.attn_gate.weight"),
+                &ltag,
+                n_embd,
+                conv_dim,
+                ssm_d_inner,
+            )?;
+            // Upstream `llama.cpp` #33626 `ssm_beta_alpha.weight` packs `[beta | alpha]` (`qwen4exp.cpp:443,912`)!
+            let (w_beta_alpha, w_beta, w_alpha) = load_merged_or_pair(
+                gguf,
+                &format!("blk.{il}.ssm_beta_alpha.weight"),
+                &format!("blk.{il}.ssm_beta.weight"),
+                &format!("blk.{il}.ssm_alpha.weight"),
+                &ltag,
+                n_embd,
+                ssm_dt_rank,
+                ssm_dt_rank,
+            )?;
+            let (ci, cb) = gguf.req_tensor(
+                &format!("blk.{il}.ssm_conv1d.weight"),
+                &ltag,
+                &[ssm_conv_kernel, conv_dim],
+            )?;
+            let mut conv1d = vec![0.0f32; conv_dim * ssm_conv_kernel];
+            dequantize_row_bytes(ci.dtype, cb, &mut conv1d);
+            let ssm_a = load_f32_flex(gguf, &format!("blk.{il}.ssm_a"), &ltag, ssm_dt_rank)?;
+            let ssm_dt_bias =
+                load_f32_flex(gguf, &format!("blk.{il}.ssm_dt.bias"), &ltag, ssm_dt_rank)?;
+            let ssm_norm = load_f32_flex(
+                gguf,
+                &format!("blk.{il}.ssm_norm.weight"),
+                &ltag,
+                ssm_state_size,
+            )?;
+            let w_out = load_mat(
+                gguf,
+                &format!("blk.{il}.ssm_out.weight"),
+                &ltag,
+                ssm_d_inner,
+                n_embd,
+            )?;
+            Qwen4ExpAttnWeights::GdnSigmoid {
+                wqkv,
+                wz,
+                wqkv_gate,
+                w_alpha,
+                w_beta,
+                w_beta_alpha,
+                conv1d,
+                ssm_a,
+                ssm_dt_bias,
+                ssm_norm,
+                w_out,
+            }
+        } else {
+            let q_norm = load_f32_flex(
+                gguf,
+                &format!("blk.{il}.attn_q_norm.weight"),
+                &ltag,
+                head_dim,
+            )?;
+            let k_norm = load_f32_flex(
+                gguf,
+                &format!("blk.{il}.attn_k_norm.weight"),
+                &ltag,
+                head_dim,
+            )?;
+            let wqg = load_mat(
+                gguf,
+                &format!("blk.{il}.attn_q.weight"),
+                &ltag,
+                n_embd,
+                n_head * head_dim * 2,
+            )?;
+            let wk = load_mat(
+                gguf,
+                &format!("blk.{il}.attn_k.weight"),
+                &ltag,
+                n_embd,
+                n_head_kv * head_dim,
+            )?;
+            let wv = load_mat(
+                gguf,
+                &format!("blk.{il}.attn_v.weight"),
+                &ltag,
+                n_embd,
+                n_head_kv * head_dim,
+            )?;
+            let wo = load_mat(
+                gguf,
+                &format!("blk.{il}.attn_output.weight"),
+                &ltag,
+                n_head * head_dim,
+                n_embd,
+            )?;
+            let idx_q_proj = load_mat(
+                gguf,
+                &format!("blk.{il}.indexer.q_proj.weight"),
+                &ltag,
+                n_embd,
+                indexer_n_head * indexer_key_len,
+            )?;
+            let idx_k_proj = load_mat(
+                gguf,
+                &format!("blk.{il}.indexer.k_proj.weight"),
+                &ltag,
+                n_embd,
+                indexer_key_len,
+            )?;
+            let idx_q_norm = load_f32_flex(
+                gguf,
+                &format!("blk.{il}.indexer.q_norm.weight"),
+                &ltag,
+                indexer_key_len,
+            )?;
+            let idx_k_norm = load_f32_flex(
+                gguf,
+                &format!("blk.{il}.indexer.k_norm.weight"),
+                &ltag,
+                indexer_key_len,
+            )?;
+            Qwen4ExpAttnWeights::FullQsa {
+                q_norm,
+                k_norm,
+                wqg,
+                wk,
+                wv,
+                wo,
+                idx_q_proj,
+                idx_k_proj,
+                idx_q_norm,
+                idx_k_norm,
+            }
+        };
+
+        let ple = if cfg.ple_layer == Some(il) {
+            let key = load_mat(
+                gguf,
+                &format!("blk.{il}.ple_key.weight"),
+                &ltag,
+                n_embd,
+                hc_dim,
+            )?;
+            let value = load_mat(
+                gguf,
+                &format!("blk.{il}.ple_value.weight"),
+                &ltag,
+                n_embd,
+                n_embd,
+            )?;
+            let norm_key = load_f32_flex(
+                gguf,
+                &format!("blk.{il}.ple_norm_key.weight"),
+                &ltag,
+                hc_dim,
+            )?;
+            let norm_query = load_f32_flex(
+                gguf,
+                &format!("blk.{il}.ple_norm_query.weight"),
+                &ltag,
+                hc_dim,
+            )?;
+            let norm_conv = load_f32_flex(
+                gguf,
+                &format!("blk.{il}.ple_norm_conv.weight"),
+                &ltag,
+                hc_dim,
+            )?;
+            let (pci, pcb) = gguf.req_tensor(
+                &format!("blk.{il}.ple_conv1d.weight"),
+                &ltag,
+                &[ple_conv_kernel, hc_dim],
+            )?;
+            let mut conv1d = vec![0.0f32; hc_dim * ple_conv_kernel];
+            dequantize_row_bytes(pci.dtype, pcb, &mut conv1d);
+            Some(Qwen4ExpPleWeights {
+                key,
+                value,
+                norm_key,
+                norm_query,
+                norm_conv,
+                conv1d,
+            })
+        } else {
+            None
+        };
+
+        let moe = load_layer_moe_ffn(gguf, il, &ltag, n_embd, moe_params)?.ok_or_else(|| {
+            ModelError::InvalidConfig(format!("qwen4exp blk.{il} missing MoE weights"))
+        })?;
+        Ok(Qwen4ExpLayerWeights {
+            hc_attn,
+            hc_ffn,
+            ple,
+            attn,
+            moe,
         })
     }
 
@@ -951,17 +1096,42 @@ impl<'a> Qwen4ExpModel<'a> {
                 self.cfg.rms_eps,
             );
         }
-        matvec_f32(
-            pool,
-            kt,
-            hc_w.down.dtype,
-            hc_w.down.bytes,
-            &xn[..hc_dim],
-            mv_scratch,
-            &mut lo[..hc_lr],
-            hc_lr,
-            hc_dim,
-        );
+        let mut inject_out = inject_out;
+        let fused_di_done = if let (Some(w_di), Some(inj_dst)) =
+            (&hc_w.down_inject, inject_out.as_deref_mut())
+            && hc_w.down.lora_slot.is_none()
+            && hc_w.inject.as_ref().is_none_or(|w| w.lora_slot.is_none())
+            && lo.len() >= hc_lr + hc
+        {
+            // `ADR-046` (`P3-1`): Single-dispatch fused `hc_*_down_inject.weight` (`[hc_lr + hc, hc_dim]`),
+            // sharing one input quantization & one `ThreadPool` barrier (`0-ULP` bit-exact per row!).
+            matvec_f32(
+                pool,
+                kt,
+                w_di.dtype,
+                w_di.bytes,
+                &xn[..hc_dim],
+                mv_scratch,
+                &mut lo[..hc_lr + hc],
+                hc_lr + hc,
+                hc_dim,
+            );
+            inj_dst[..hc].copy_from_slice(&lo[hc_lr..hc_lr + hc]);
+            true
+        } else {
+            matvec_f32(
+                pool,
+                kt,
+                hc_w.down.dtype,
+                hc_w.down.bytes,
+                &xn[..hc_dim],
+                mv_scratch,
+                &mut lo[..hc_lr],
+                hc_lr,
+                hc_dim,
+            );
+            false
+        };
         for v in &mut lo[..hc_lr] {
             let x = *v * inv_hc;
             *v = x / (1.0 + (-x).exp());
@@ -988,7 +1158,7 @@ impl<'a> Qwen4ExpModel<'a> {
         for v in &mut mixed[..d] {
             *v *= inv_hc;
         }
-        if let (Some(w_inj), Some(inj_dst)) = (&hc_w.inject, inject_out) {
+        if !fused_di_done && let (Some(w_inj), Some(inj_dst)) = (&hc_w.inject, inject_out) {
             matvec_f32(
                 pool,
                 kt,
@@ -1213,58 +1383,102 @@ impl<'a> Qwen4ExpModel<'a> {
                 Qwen4ExpAttnWeights::GdnSigmoid {
                     wqkv,
                     wz,
+                    wqkv_gate,
                     w_alpha,
                     w_beta,
+                    w_beta_alpha,
                     conv1d,
                     ssm_a,
                     ssm_dt_bias,
                     ssm_norm,
                     w_out,
                 } => {
-                    matvec_f32(
-                        pool,
-                        kt,
-                        wqkv.dtype,
-                        wqkv.bytes,
-                        &state.cur[..d],
-                        &mut state.mv_scratch,
-                        &mut state.qkv_buf[..conv_dim],
-                        conv_dim,
-                        d,
-                    );
-                    matvec_f32(
-                        pool,
-                        kt,
-                        wz.dtype,
-                        wz.bytes,
-                        &state.cur[..d],
-                        &mut state.mv_scratch,
-                        &mut state.z_buf[..d_inner],
-                        d_inner,
-                        d,
-                    );
-                    matvec_f32(
-                        pool,
-                        kt,
-                        w_alpha.dtype,
-                        w_alpha.bytes,
-                        &state.cur[..d],
-                        &mut state.mv_scratch,
-                        &mut state.alpha_buf[..hv],
-                        hv,
-                        d,
-                    );
-                    matvec_f32(
-                        pool,
-                        kt,
-                        w_beta.dtype,
-                        w_beta.bytes,
-                        &state.cur[..d],
-                        &mut state.mv_scratch,
-                        &mut state.beta_buf[..hv],
-                        hv,
-                        d,
-                    );
+                    if let Some(wf) = wqkv_gate
+                        && wqkv.lora_slot.is_none()
+                        && wz.lora_slot.is_none()
+                        && state.qkv_buf.len() >= conv_dim + d_inner
+                    {
+                        // `ADR-046` (`P3-1`): Single-dispatch fused `attn_qkv_gate.weight` (`0-ULP` exact!).
+                        matvec_f32(
+                            pool,
+                            kt,
+                            wf.dtype,
+                            wf.bytes,
+                            &state.cur[..d],
+                            &mut state.mv_scratch,
+                            &mut state.qkv_buf[..conv_dim + d_inner],
+                            conv_dim + d_inner,
+                            d,
+                        );
+                        state.z_buf[..d_inner]
+                            .copy_from_slice(&state.qkv_buf[conv_dim..conv_dim + d_inner]);
+                    } else {
+                        matvec_f32(
+                            pool,
+                            kt,
+                            wqkv.dtype,
+                            wqkv.bytes,
+                            &state.cur[..d],
+                            &mut state.mv_scratch,
+                            &mut state.qkv_buf[..conv_dim],
+                            conv_dim,
+                            d,
+                        );
+                        matvec_f32(
+                            pool,
+                            kt,
+                            wz.dtype,
+                            wz.bytes,
+                            &state.cur[..d],
+                            &mut state.mv_scratch,
+                            &mut state.z_buf[..d_inner],
+                            d_inner,
+                            d,
+                        );
+                    }
+                    if let Some(wba) = w_beta_alpha
+                        && w_beta.lora_slot.is_none()
+                        && w_alpha.lora_slot.is_none()
+                        && state.ba_buf.len() >= 2 * hv
+                    {
+                        // `ADR-046` (`P3-1`): Single-dispatch fused `ssm_beta_alpha.weight` (`[beta | alpha]`, `0-ULP` exact!).
+                        matvec_f32(
+                            pool,
+                            kt,
+                            wba.dtype,
+                            wba.bytes,
+                            &state.cur[..d],
+                            &mut state.mv_scratch,
+                            &mut state.ba_buf[..2 * hv],
+                            2 * hv,
+                            d,
+                        );
+                        state.beta_buf[..hv].copy_from_slice(&state.ba_buf[..hv]);
+                        state.alpha_buf[..hv].copy_from_slice(&state.ba_buf[hv..2 * hv]);
+                    } else {
+                        matvec_f32(
+                            pool,
+                            kt,
+                            w_alpha.dtype,
+                            w_alpha.bytes,
+                            &state.cur[..d],
+                            &mut state.mv_scratch,
+                            &mut state.alpha_buf[..hv],
+                            hv,
+                            d,
+                        );
+                        matvec_f32(
+                            pool,
+                            kt,
+                            w_beta.dtype,
+                            w_beta.bytes,
+                            &state.cur[..d],
+                            &mut state.mv_scratch,
+                            &mut state.beta_buf[..hv],
+                            hv,
+                            d,
+                        );
+                    }
 
                     if let LayerState::DeltaNet {
                         conv_hist,
@@ -1855,7 +2069,7 @@ impl Qwen4ExpState {
             ple_conv_hist: vec![0.0; cfg.ple_hist_len() * hc_dim],
             res_hc: vec![0.0; hc_dim],
             hc_xn: vec![0.0; hc_dim],
-            hc_lo: vec![0.0; cfg.hc_low_rank],
+            hc_lo: vec![0.0; cfg.hc_low_rank + cfg.hc_count],
             hc_gate: vec![0.0; hc_dim],
             hc_inject: vec![0.0; cfg.hc_count],
             cur: vec![0.0; d],
@@ -1865,13 +2079,14 @@ impl Qwen4ExpState {
             ple_val_buf: vec![0.0; d],
             ple_gated: vec![0.0; hc_dim],
             ple_normed: vec![0.0; hc_dim],
-            qkv_buf: vec![0.0; conv_dim.max(2 * cfg.n_head * cfg.head_dim)],
+            qkv_buf: vec![0.0; (conv_dim + cfg.ssm_d_inner).max(2 * cfg.n_head * cfg.head_dim)],
             q_buf: vec![0.0; (cfg.ssm_n_group * cfg.ssm_state_size).max(cfg.n_head * cfg.head_dim)],
             k_buf: vec![0.0; (cfg.ssm_n_group * cfg.ssm_state_size).max(kv_dim)],
             v_buf: vec![0.0; cfg.ssm_d_inner.max(kv_dim)],
             z_buf: vec![0.0; cfg.ssm_d_inner.max(cfg.n_head * cfg.head_dim)],
             alpha_buf: vec![0.0; cfg.ssm_dt_rank],
             beta_buf: vec![0.0; cfg.ssm_dt_rank],
+            ba_buf: vec![0.0; 2 * cfg.ssm_dt_rank],
             idx_q_buf: vec![0.0; cfg.indexer_n_head * idx_d],
             idx_k_buf: vec![0.0; idx_d],
             idx_scores: vec![0.0; max_ctx + 2],
@@ -1909,5 +2124,1294 @@ impl Qwen4ExpState {
     #[inline]
     pub fn logits(&self) -> &[f32] {
         &self.logits
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn write_test_gguf(
+        path: &Path,
+        kvs: &[(&str, u32, Vec<u8>)],
+        tensors: &[(&str, &[usize], u32, Vec<u8>)],
+    ) {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"GGUF");
+        out.extend_from_slice(&3u32.to_le_bytes());
+        out.extend_from_slice(&(tensors.len() as u64).to_le_bytes());
+        out.extend_from_slice(&(kvs.len() as u64).to_le_bytes());
+        for (k, vt, vb) in kvs {
+            out.extend_from_slice(&(k.len() as u64).to_le_bytes());
+            out.extend_from_slice(k.as_bytes());
+            out.extend_from_slice(&vt.to_le_bytes());
+            out.extend_from_slice(vb);
+        }
+        let mut data_off = 0usize;
+        let mut offsets = Vec::with_capacity(tensors.len());
+        for (_, _, _, raw) in tensors {
+            data_off = data_off.next_multiple_of(32);
+            offsets.push(data_off);
+            data_off += raw.len();
+        }
+        for ((name, dims, dt, _), &off) in tensors.iter().zip(offsets.iter()) {
+            out.extend_from_slice(&(name.len() as u64).to_le_bytes());
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(&(dims.len() as u32).to_le_bytes());
+            for &dim in *dims {
+                out.extend_from_slice(&(dim as u64).to_le_bytes());
+            }
+            out.extend_from_slice(&dt.to_le_bytes());
+            out.extend_from_slice(&(off as u64).to_le_bytes());
+        }
+        let hdr_pad = out.len().next_multiple_of(32) - out.len();
+        out.resize(out.len() + hdr_pad, 0);
+        let data_base = out.len();
+        for ((_, _, _, raw), &off) in tensors.iter().zip(offsets.iter()) {
+            let target = data_base + off;
+            if out.len() < target {
+                out.resize(target, 0);
+            }
+            out.extend_from_slice(raw);
+        }
+        std::fs::write(path, out).unwrap();
+    }
+
+    fn kv_str(s: &str) -> Vec<u8> {
+        let mut v = Vec::with_capacity(8 + s.len());
+        v.extend_from_slice(&(s.len() as u64).to_le_bytes());
+        v.extend_from_slice(s.as_bytes());
+        v
+    }
+
+    fn kv_u32_arr(vals: &[u32]) -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend_from_slice(&4u32.to_le_bytes());
+        v.extend_from_slice(&(vals.len() as u64).to_le_bytes());
+        for &x in vals {
+            v.extend_from_slice(&x.to_le_bytes());
+        }
+        v
+    }
+
+    fn kv_u64_arr(vals: &[u64]) -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend_from_slice(&10u32.to_le_bytes());
+        v.extend_from_slice(&(vals.len() as u64).to_le_bytes());
+        for &x in vals {
+            v.extend_from_slice(&x.to_le_bytes());
+        }
+        v
+    }
+
+    fn kv_bool_arr(vals: &[bool]) -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend_from_slice(&7u32.to_le_bytes());
+        v.extend_from_slice(&(vals.len() as u64).to_le_bytes());
+        for &x in vals {
+            v.push(u8::from(x));
+        }
+        v
+    }
+
+    fn det_f32_bytes(seed: u64, n: usize, scale: f32) -> Vec<u8> {
+        let mut s = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let mut out = Vec::with_capacity(n * 4);
+        for _ in 0..n {
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let f = (((s >> 40) as f32) / ((1u32 << 24) as f32) - 0.5) * 2.0 * scale;
+            out.extend_from_slice(&f.to_le_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn qwen4exp_upstream_33626_fused_layout_matches_unfused_0_ulp() {
+        // Synthetic 2-layer (+1 nextn layer in fused file) `qwen4exp` model:
+        // verifies `block_count - nextn_predict_layers`, `recurrent_layers`,
+        // `hc_*_down_inject` (`[down | inject]`), `attn_qkv_gate` (`[qkv | gate]`),
+        // and `ssm_beta_alpha` (`[beta | alpha]`, beta first!) match unfused 0-ULP!
+        let dir = std::env::temp_dir().join(format!("tm_qwen4exp_33626_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let d = 32usize;
+        let hc = 2usize;
+        let hc_dim = hc * d;
+        let hc_lr = 16usize;
+        let vocab = 24usize;
+        let n_head = 2usize;
+        let n_head_kv = 1usize;
+        let head_dim = 16usize;
+        let rope_dim = 8usize;
+        let d_conv = 4usize;
+        let s_dim = 16usize;
+        let hk = 1usize;
+        let hv = 2usize;
+        let d_inner = hv * s_dim;
+        let conv_dim = 2 * hk * s_dim + d_inner;
+        let idx_nh = 2usize;
+        let idx_d = 16usize;
+        let n_exp = 4usize;
+        let top_k = 2usize;
+        let n_ff_exp = 32usize;
+        let n_ff_sh = 32usize;
+        let ple_hd = 8usize;
+
+        let mut base_kvs: Vec<(&str, u32, Vec<u8>)> = vec![
+            ("general.architecture", 8, kv_str("qwen4exp")),
+            ("qwen4exp.context_length", 4, 64u32.to_le_bytes().to_vec()),
+            (
+                "qwen4exp.embedding_length",
+                4,
+                (d as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.hyper_connection.count",
+                4,
+                (hc as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.hyper_connection.low_rank",
+                4,
+                (hc_lr as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.expert_count",
+                4,
+                (n_exp as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.expert_used_count",
+                4,
+                (top_k as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.expert_feed_forward_length",
+                4,
+                (n_ff_exp as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.expert_shared_feed_forward_length",
+                4,
+                (n_ff_sh as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.attention.head_count",
+                4,
+                (n_head as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.attention.head_count_kv",
+                4,
+                (n_head_kv as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.attention.key_length",
+                4,
+                (head_dim as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.rope.dimension_count",
+                4,
+                (rope_dim as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.rope.freq_base",
+                6,
+                10_000_000.0f32.to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.attention.layer_norm_rms_epsilon",
+                6,
+                1e-6f32.to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.full_attention_interval",
+                4,
+                2u32.to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.ssm.conv_kernel",
+                4,
+                (d_conv as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.ssm.state_size",
+                4,
+                (s_dim as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.ssm.group_count",
+                4,
+                (hk as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.ssm.time_step_rank",
+                4,
+                (hv as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.ssm.inner_size",
+                4,
+                (d_inner as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.attention.indexer.head_count",
+                4,
+                (idx_nh as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.attention.indexer.key_length",
+                4,
+                (idx_d as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.attention.indexer.top_k",
+                4,
+                8u32.to_le_bytes().to_vec(),
+            ),
+            ("qwen4exp.ple.layers", 9, kv_u32_arr(&[0])),
+            ("qwen4exp.ple.ngram_size", 4, 3u32.to_le_bytes().to_vec()),
+            (
+                "qwen4exp.ple.heads_per_ngram",
+                4,
+                2u32.to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.embedding_length_per_layer_input",
+                4,
+                (ple_hd as u32).to_le_bytes().to_vec(),
+            ),
+            ("qwen4exp.ple.conv_kernel", 4, 4u32.to_le_bytes().to_vec()),
+            ("qwen4exp.ple.eos_token_id", 4, 23u32.to_le_bytes().to_vec()),
+            (
+                "qwen4exp.ple.layer_multipliers",
+                9,
+                kv_u64_arr(&[1315423911, 2654435761, 2246822519]),
+            ),
+            ("qwen4exp.ple.head_offsets", 9, kv_u64_arr(&[0, 16, 32, 48])),
+            (
+                "qwen4exp.ple.head_vocab_sizes",
+                9,
+                kv_u64_arr(&[16, 16, 16, 16]),
+            ),
+        ];
+
+        let mut kvs_unfused = base_kvs.clone();
+        kvs_unfused.push(("qwen4exp.block_count", 4, 2u32.to_le_bytes().to_vec()));
+        kvs_unfused.push(("qwen4exp.attention.compress_ratios", 9, kv_u32_arr(&[0, 2])));
+
+        base_kvs.push(("qwen4exp.block_count", 4, 3u32.to_le_bytes().to_vec()));
+        base_kvs.push((
+            "qwen4exp.nextn_predict_layers",
+            4,
+            1u32.to_le_bytes().to_vec(),
+        ));
+        base_kvs.push((
+            "qwen4exp.attention.compress_ratios",
+            9,
+            kv_u32_arr(&[0, 2, 2]),
+        ));
+        base_kvs.push((
+            "qwen4exp.attention.recurrent_layers",
+            9,
+            kv_bool_arr(&[true, false, false]),
+        ));
+
+        let mut t_unfused: Vec<(String, Vec<usize>, u32, Vec<u8>)> = Vec::new();
+        let mut t_fused: Vec<(String, Vec<usize>, u32, Vec<u8>)> = Vec::new();
+        type TensorVec = Vec<(String, Vec<usize>, u32, Vec<u8>)>;
+        fn push_both(
+            tu: &mut TensorVec,
+            tf: &mut TensorVec,
+            name: &str,
+            dims: &[usize],
+            raw: Vec<u8>,
+        ) {
+            tu.push((name.to_string(), dims.to_vec(), 0, raw.clone()));
+            tf.push((name.to_string(), dims.to_vec(), 0, raw));
+        }
+
+        push_both(
+            &mut t_unfused,
+            &mut t_fused,
+            "token_embd.weight",
+            &[d, vocab],
+            det_f32_bytes(1, d * vocab, 0.2),
+        );
+        push_both(
+            &mut t_unfused,
+            &mut t_fused,
+            "output.weight",
+            &[d, vocab],
+            det_f32_bytes(2, d * vocab, 0.2),
+        );
+        push_both(
+            &mut t_unfused,
+            &mut t_fused,
+            "output_hc_norm.weight",
+            &[hc_dim],
+            det_f32_bytes(3, hc_dim, 0.5),
+        );
+        push_both(
+            &mut t_unfused,
+            &mut t_fused,
+            "output_hc_down.weight",
+            &[hc_dim, hc_lr],
+            det_f32_bytes(4, hc_dim * hc_lr, 0.1),
+        );
+        push_both(
+            &mut t_unfused,
+            &mut t_fused,
+            "output_hc_up.weight",
+            &[hc_lr, hc_dim],
+            det_f32_bytes(5, hc_lr * hc_dim, 0.1),
+        );
+        push_both(
+            &mut t_unfused,
+            &mut t_fused,
+            "per_layer_token_embd.weight",
+            &[ple_hd, 64],
+            det_f32_bytes(6, ple_hd * 64, 0.15),
+        );
+
+        for il in 0..2usize {
+            let s0 = (il as u64 + 1) * 100;
+            for kind in ["attn", "ffn"] {
+                let sk = if kind == "attn" { s0 } else { s0 + 50 };
+                push_both(
+                    &mut t_unfused,
+                    &mut t_fused,
+                    &format!("blk.{il}.hc_{kind}_norm.weight"),
+                    &[hc_dim],
+                    det_f32_bytes(sk + 1, hc_dim, 0.5),
+                );
+                push_both(
+                    &mut t_unfused,
+                    &mut t_fused,
+                    &format!("blk.{il}.hc_{kind}_up.weight"),
+                    &[hc_lr, hc_dim],
+                    det_f32_bytes(sk + 2, hc_lr * hc_dim, 0.1),
+                );
+                let w_down = det_f32_bytes(sk + 3, hc_dim * hc_lr, 0.1);
+                let w_inj = det_f32_bytes(sk + 4, hc_dim * hc, 0.1);
+                let mut w_di = w_down.clone();
+                w_di.extend_from_slice(&w_inj);
+                t_unfused.push((
+                    format!("blk.{il}.hc_{kind}_down.weight"),
+                    vec![hc_dim, hc_lr],
+                    0,
+                    w_down,
+                ));
+                t_unfused.push((
+                    format!("blk.{il}.hc_{kind}_inject.weight"),
+                    vec![hc_dim, hc],
+                    0,
+                    w_inj,
+                ));
+                t_fused.push((
+                    format!("blk.{il}.hc_{kind}_down_inject.weight"),
+                    vec![hc_dim, hc_lr + hc],
+                    0,
+                    w_di,
+                ));
+            }
+            if il == 0 {
+                push_both(
+                    &mut t_unfused,
+                    &mut t_fused,
+                    "blk.0.ple_key.weight",
+                    &[d, hc_dim],
+                    det_f32_bytes(11, d * hc_dim, 0.1),
+                );
+                push_both(
+                    &mut t_unfused,
+                    &mut t_fused,
+                    "blk.0.ple_value.weight",
+                    &[d, d],
+                    det_f32_bytes(12, d * d, 0.1),
+                );
+                push_both(
+                    &mut t_unfused,
+                    &mut t_fused,
+                    "blk.0.ple_norm_key.weight",
+                    &[hc_dim],
+                    det_f32_bytes(13, hc_dim, 0.5),
+                );
+                push_both(
+                    &mut t_unfused,
+                    &mut t_fused,
+                    "blk.0.ple_norm_query.weight",
+                    &[hc_dim],
+                    det_f32_bytes(14, hc_dim, 0.5),
+                );
+                push_both(
+                    &mut t_unfused,
+                    &mut t_fused,
+                    "blk.0.ple_norm_conv.weight",
+                    &[hc_dim],
+                    det_f32_bytes(15, hc_dim, 0.5),
+                );
+                push_both(
+                    &mut t_unfused,
+                    &mut t_fused,
+                    "blk.0.ple_conv1d.weight",
+                    &[4, hc_dim],
+                    det_f32_bytes(16, 4 * hc_dim, 0.1),
+                );
+
+                let wqkv = det_f32_bytes(21, d * conv_dim, 0.1);
+                let wz = det_f32_bytes(22, d * d_inner, 0.1);
+                let mut wqkvz = wqkv.clone();
+                wqkvz.extend_from_slice(&wz);
+                t_unfused.push((
+                    "blk.0.attn_qkv.weight".to_string(),
+                    vec![d, conv_dim],
+                    0,
+                    wqkv,
+                ));
+                t_unfused.push((
+                    "blk.0.attn_gate.weight".to_string(),
+                    vec![d, d_inner],
+                    0,
+                    wz,
+                ));
+                t_fused.push((
+                    "blk.0.attn_qkv_gate.weight".to_string(),
+                    vec![d, conv_dim + d_inner],
+                    0,
+                    wqkvz,
+                ));
+
+                // Deliberately different seeds for beta vs alpha to catch any order inversion!
+                let w_beta = det_f32_bytes(23, d * hv, 0.2);
+                let w_alpha = det_f32_bytes(24, d * hv, 0.15);
+                let mut w_ba = w_beta.clone();
+                w_ba.extend_from_slice(&w_alpha);
+                t_unfused.push(("blk.0.ssm_beta.weight".to_string(), vec![d, hv], 0, w_beta));
+                t_unfused.push((
+                    "blk.0.ssm_alpha.weight".to_string(),
+                    vec![d, hv],
+                    0,
+                    w_alpha,
+                ));
+                t_fused.push((
+                    "blk.0.ssm_beta_alpha.weight".to_string(),
+                    vec![d, 2 * hv],
+                    0,
+                    w_ba,
+                ));
+
+                push_both(
+                    &mut t_unfused,
+                    &mut t_fused,
+                    "blk.0.ssm_conv1d.weight",
+                    &[d_conv, conv_dim],
+                    det_f32_bytes(25, d_conv * conv_dim, 0.1),
+                );
+                push_both(
+                    &mut t_unfused,
+                    &mut t_fused,
+                    "blk.0.ssm_a",
+                    &[hv],
+                    det_f32_bytes(26, hv, 0.5),
+                );
+                push_both(
+                    &mut t_unfused,
+                    &mut t_fused,
+                    "blk.0.ssm_dt.bias",
+                    &[hv],
+                    det_f32_bytes(27, hv, 0.2),
+                );
+                push_both(
+                    &mut t_unfused,
+                    &mut t_fused,
+                    "blk.0.ssm_norm.weight",
+                    &[s_dim],
+                    det_f32_bytes(28, s_dim, 0.5),
+                );
+                push_both(
+                    &mut t_unfused,
+                    &mut t_fused,
+                    "blk.0.ssm_out.weight",
+                    &[d_inner, d],
+                    det_f32_bytes(29, d_inner * d, 0.1),
+                );
+            } else {
+                push_both(
+                    &mut t_unfused,
+                    &mut t_fused,
+                    "blk.1.attn_q_norm.weight",
+                    &[head_dim],
+                    det_f32_bytes(31, head_dim, 0.5),
+                );
+                push_both(
+                    &mut t_unfused,
+                    &mut t_fused,
+                    "blk.1.attn_k_norm.weight",
+                    &[head_dim],
+                    det_f32_bytes(32, head_dim, 0.5),
+                );
+                push_both(
+                    &mut t_unfused,
+                    &mut t_fused,
+                    "blk.1.attn_q.weight",
+                    &[d, n_head * head_dim * 2],
+                    det_f32_bytes(33, d * n_head * head_dim * 2, 0.1),
+                );
+                push_both(
+                    &mut t_unfused,
+                    &mut t_fused,
+                    "blk.1.attn_k.weight",
+                    &[d, n_head_kv * head_dim],
+                    det_f32_bytes(34, d * n_head_kv * head_dim, 0.1),
+                );
+                push_both(
+                    &mut t_unfused,
+                    &mut t_fused,
+                    "blk.1.attn_v.weight",
+                    &[d, n_head_kv * head_dim],
+                    det_f32_bytes(35, d * n_head_kv * head_dim, 0.1),
+                );
+                push_both(
+                    &mut t_unfused,
+                    &mut t_fused,
+                    "blk.1.attn_output.weight",
+                    &[n_head * head_dim, d],
+                    det_f32_bytes(36, n_head * head_dim * d, 0.1),
+                );
+                push_both(
+                    &mut t_unfused,
+                    &mut t_fused,
+                    "blk.1.indexer.q_proj.weight",
+                    &[d, idx_nh * idx_d],
+                    det_f32_bytes(37, d * idx_nh * idx_d, 0.1),
+                );
+                push_both(
+                    &mut t_unfused,
+                    &mut t_fused,
+                    "blk.1.indexer.k_proj.weight",
+                    &[d, idx_d],
+                    det_f32_bytes(38, d * idx_d, 0.1),
+                );
+                push_both(
+                    &mut t_unfused,
+                    &mut t_fused,
+                    "blk.1.indexer.q_norm.weight",
+                    &[idx_d],
+                    det_f32_bytes(39, idx_d, 0.5),
+                );
+                push_both(
+                    &mut t_unfused,
+                    &mut t_fused,
+                    "blk.1.indexer.k_norm.weight",
+                    &[idx_d],
+                    det_f32_bytes(40, idx_d, 0.5),
+                );
+            }
+            push_both(
+                &mut t_unfused,
+                &mut t_fused,
+                &format!("blk.{il}.ffn_gate_inp.weight"),
+                &[d, n_exp],
+                det_f32_bytes(s0 + 60, d * n_exp, 0.1),
+            );
+            push_both(
+                &mut t_unfused,
+                &mut t_fused,
+                &format!("blk.{il}.ffn_gate_exps.weight"),
+                &[d, n_ff_exp, n_exp],
+                det_f32_bytes(s0 + 61, d * n_ff_exp * n_exp, 0.1),
+            );
+            push_both(
+                &mut t_unfused,
+                &mut t_fused,
+                &format!("blk.{il}.ffn_up_exps.weight"),
+                &[d, n_ff_exp, n_exp],
+                det_f32_bytes(s0 + 62, d * n_ff_exp * n_exp, 0.1),
+            );
+            push_both(
+                &mut t_unfused,
+                &mut t_fused,
+                &format!("blk.{il}.ffn_down_exps.weight"),
+                &[n_ff_exp, d, n_exp],
+                det_f32_bytes(s0 + 63, n_ff_exp * d * n_exp, 0.1),
+            );
+            push_both(
+                &mut t_unfused,
+                &mut t_fused,
+                &format!("blk.{il}.ffn_gate_inp_shexp.weight"),
+                &[d],
+                det_f32_bytes(s0 + 64, d, 0.1),
+            );
+            push_both(
+                &mut t_unfused,
+                &mut t_fused,
+                &format!("blk.{il}.ffn_gate_shexp.weight"),
+                &[d, n_ff_sh],
+                det_f32_bytes(s0 + 65, d * n_ff_sh, 0.1),
+            );
+            push_both(
+                &mut t_unfused,
+                &mut t_fused,
+                &format!("blk.{il}.ffn_up_shexp.weight"),
+                &[d, n_ff_sh],
+                det_f32_bytes(s0 + 66, d * n_ff_sh, 0.1),
+            );
+            push_both(
+                &mut t_unfused,
+                &mut t_fused,
+                &format!("blk.{il}.ffn_down_shexp.weight"),
+                &[n_ff_sh, d],
+                det_f32_bytes(s0 + 67, n_ff_sh * d, 0.1),
+            );
+        }
+
+        let p_unfused = dir.join("unfused.gguf");
+        let p_fused = dir.join("fused.gguf");
+        let refs_u: Vec<(&str, &[usize], u32, Vec<u8>)> = t_unfused
+            .into_iter()
+            .map(|(n, dims, dt, b)| {
+                (
+                    Box::leak(n.into_boxed_str()) as &str,
+                    Box::leak(dims.into_boxed_slice()) as &[usize],
+                    dt,
+                    b,
+                )
+            })
+            .collect();
+        let refs_f: Vec<(&str, &[usize], u32, Vec<u8>)> = t_fused
+            .into_iter()
+            .map(|(n, dims, dt, b)| {
+                (
+                    Box::leak(n.into_boxed_str()) as &str,
+                    Box::leak(dims.into_boxed_slice()) as &[usize],
+                    dt,
+                    b,
+                )
+            })
+            .collect();
+        write_test_gguf(&p_unfused, &kvs_unfused, &refs_u);
+        write_test_gguf(&p_fused, &base_kvs, &refs_f);
+
+        let gu = GgufFile::open(&p_unfused).unwrap();
+        let gf = GgufFile::open(&p_fused).unwrap();
+        let mu = Qwen4ExpModel::from_gguf(&gu).unwrap();
+        let mf = Qwen4ExpModel::from_gguf(&gf).unwrap();
+        assert_eq!(mu.cfg.n_layers, 2);
+        assert_eq!(mf.cfg.n_layers, 2);
+        assert_eq!(mf.cfg.nextn_predict_layers, 1);
+        assert!(mf.layers[0].hc_attn.down_inject.is_some());
+        assert!(mf.layers[0].hc_ffn.down_inject.is_some());
+        assert!(matches!(
+            mf.layers[0].attn,
+            Qwen4ExpAttnWeights::GdnSigmoid {
+                wqkv_gate: Some(_),
+                w_beta_alpha: Some(_),
+                ..
+            }
+        ));
+
+        let kt = tm_cpu::active_kernels();
+        for n_thr in [1usize, 4usize] {
+            let pool = ThreadPool::new(n_thr);
+            let mut su = Qwen4ExpState::new(&mu, 32);
+            let mut sf = Qwen4ExpState::new(&mf, 32);
+            for (pos, &tok) in [1u32, 5, 12, 3].iter().enumerate() {
+                mu.forward_token(&mut su, &pool, kt, tok, pos, true)
+                    .unwrap();
+                mf.forward_token(&mut sf, &pool, kt, tok, pos, true)
+                    .unwrap();
+                for (i, (&a, &b)) in su.logits().iter().zip(sf.logits().iter()).enumerate() {
+                    assert_eq!(
+                        a.to_bits(),
+                        b.to_bits(),
+                        "thr={n_thr} pos={pos} logit[{i}] diverged: unfused={a} vs fused={b}"
+                    );
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn det_q8_0_bytes(seed: u64, rows: usize, cols: usize, scale: f32) -> Vec<u8> {
+        assert_eq!(cols % 32, 0);
+        let f32_raw = det_f32_bytes(seed, rows * cols, scale);
+        let floats: Vec<f32> = f32_raw
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&c| f32::from_le_bytes(c))
+            .collect();
+        let n_blks = (rows * cols) / 32;
+        let mut out = Vec::with_capacity(n_blks * 34);
+        for blk in floats.as_chunks::<32>().0 {
+            let amax = blk.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
+            let d = amax / 127.0;
+            let inv_d = if d != 0.0 { 1.0 / d } else { 0.0 };
+            out.extend_from_slice(&f32_to_f16(d).to_le_bytes());
+            for &v in blk {
+                let q = (v * inv_d).round().clamp(-127.0, 127.0) as i8;
+                out.push(q as u8);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn qwen4exp_adr046_fused_single_dispatch_q8_0_multithread_0_ulp_and_bench() {
+        // Verifies `ADR-046` (`P3-1`): single-dispatch `Q8_0` `#33626` fused projections
+        // (`hc_{attn,ffn}_down_inject`, `attn_qkv_gate`, `ssm_beta_alpha`) match unfused
+        // 0-ULP across 4 threads & `KvType::Q8_0`, and benchmarks CPU single-dispatch latency.
+        let dir = std::env::temp_dir().join(format!("tm_qwen4exp_adr046_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let d = 256usize;
+        let hc = 4usize;
+        let hc_dim = hc * d;
+        let hc_lr = 64usize;
+        let vocab = 64usize;
+        let n_head = 4usize;
+        let n_head_kv = 2usize;
+        let head_dim = 32usize;
+        let rope_dim = 16usize;
+        let d_conv = 4usize;
+        let s_dim = 32usize;
+        let hk = 2usize;
+        let hv = 4usize;
+        let d_inner = hv * s_dim;
+        let conv_dim = 2 * hk * s_dim + d_inner;
+        let idx_nh = 2usize;
+        let idx_d = 32usize;
+        let n_exp = 4usize;
+        let top_k = 2usize;
+        let n_ff_exp = 64usize;
+        let n_ff_sh = 64usize;
+
+        let base_kvs: Vec<(&str, u32, Vec<u8>)> = vec![
+            ("general.architecture", 8, kv_str("qwen4exp")),
+            ("qwen4exp.block_count", 4, 2u32.to_le_bytes().to_vec()),
+            ("qwen4exp.context_length", 4, 64u32.to_le_bytes().to_vec()),
+            (
+                "qwen4exp.embedding_length",
+                4,
+                (d as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.hyper_connection.count",
+                4,
+                (hc as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.hyper_connection.low_rank",
+                4,
+                (hc_lr as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.expert_count",
+                4,
+                (n_exp as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.expert_used_count",
+                4,
+                (top_k as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.expert_feed_forward_length",
+                4,
+                (n_ff_exp as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.expert_shared_feed_forward_length",
+                4,
+                (n_ff_sh as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.attention.head_count",
+                4,
+                (n_head as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.attention.head_count_kv",
+                4,
+                (n_head_kv as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.attention.key_length",
+                4,
+                (head_dim as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.rope.dimension_count",
+                4,
+                (rope_dim as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.rope.freq_base",
+                6,
+                10_000_000.0f32.to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.attention.layer_norm_rms_epsilon",
+                6,
+                1e-6f32.to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.full_attention_interval",
+                4,
+                2u32.to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.ssm.conv_kernel",
+                4,
+                (d_conv as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.ssm.state_size",
+                4,
+                (s_dim as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.ssm.group_count",
+                4,
+                (hk as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.ssm.time_step_rank",
+                4,
+                (hv as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.ssm.inner_size",
+                4,
+                (d_inner as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.attention.indexer.head_count",
+                4,
+                (idx_nh as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.attention.indexer.key_length",
+                4,
+                (idx_d as u32).to_le_bytes().to_vec(),
+            ),
+            (
+                "qwen4exp.attention.indexer.top_k",
+                4,
+                8u32.to_le_bytes().to_vec(),
+            ),
+            ("qwen4exp.attention.compress_ratios", 9, kv_u32_arr(&[0, 2])),
+            (
+                "qwen4exp.attention.recurrent_layers",
+                9,
+                kv_bool_arr(&[true, false]),
+            ),
+        ];
+
+        let mut tu: Vec<(String, Vec<usize>, u32, Vec<u8>)> = Vec::new();
+        let mut tf: Vec<(String, Vec<usize>, u32, Vec<u8>)> = Vec::new();
+        let push_both = |tu: &mut Vec<(String, Vec<usize>, u32, Vec<u8>)>,
+                         tf: &mut Vec<(String, Vec<usize>, u32, Vec<u8>)>,
+                         name: &str,
+                         dims: &[usize],
+                         dt: u32,
+                         raw: Vec<u8>| {
+            tu.push((name.to_string(), dims.to_vec(), dt, raw.clone()));
+            tf.push((name.to_string(), dims.to_vec(), dt, raw));
+        };
+
+        push_both(
+            &mut tu,
+            &mut tf,
+            "token_embd.weight",
+            &[d, vocab],
+            8,
+            det_q8_0_bytes(1, vocab, d, 0.2),
+        );
+        push_both(
+            &mut tu,
+            &mut tf,
+            "output.weight",
+            &[d, vocab],
+            8,
+            det_q8_0_bytes(2, vocab, d, 0.2),
+        );
+        push_both(
+            &mut tu,
+            &mut tf,
+            "output_hc_norm.weight",
+            &[hc_dim],
+            0,
+            det_f32_bytes(3, hc_dim, 0.5),
+        );
+        push_both(
+            &mut tu,
+            &mut tf,
+            "output_hc_down.weight",
+            &[hc_dim, hc_lr],
+            8,
+            det_q8_0_bytes(4, hc_lr, hc_dim, 0.1),
+        );
+        push_both(
+            &mut tu,
+            &mut tf,
+            "output_hc_up.weight",
+            &[hc_lr, hc_dim],
+            8,
+            det_q8_0_bytes(5, hc_dim, hc_lr, 0.1),
+        );
+
+        for il in 0..2usize {
+            let s0 = (il as u64 + 1) * 1000;
+            for kind in ["attn", "ffn"] {
+                let sk = if kind == "attn" { s0 } else { s0 + 50 };
+                push_both(
+                    &mut tu,
+                    &mut tf,
+                    &format!("blk.{il}.hc_{kind}_norm.weight"),
+                    &[hc_dim],
+                    0,
+                    det_f32_bytes(sk + 1, hc_dim, 0.5),
+                );
+                push_both(
+                    &mut tu,
+                    &mut tf,
+                    &format!("blk.{il}.hc_{kind}_up.weight"),
+                    &[hc_lr, hc_dim],
+                    8,
+                    det_q8_0_bytes(sk + 2, hc_dim, hc_lr, 0.1),
+                );
+                let w_down = det_q8_0_bytes(sk + 3, hc_lr, hc_dim, 0.1);
+                let w_inj = det_q8_0_bytes(sk + 4, hc, hc_dim, 0.1);
+                let mut w_di = w_down.clone();
+                w_di.extend_from_slice(&w_inj);
+                tu.push((
+                    format!("blk.{il}.hc_{kind}_down.weight"),
+                    vec![hc_dim, hc_lr],
+                    8,
+                    w_down,
+                ));
+                tu.push((
+                    format!("blk.{il}.hc_{kind}_inject.weight"),
+                    vec![hc_dim, hc],
+                    8,
+                    w_inj,
+                ));
+                tf.push((
+                    format!("blk.{il}.hc_{kind}_down_inject.weight"),
+                    vec![hc_dim, hc_lr + hc],
+                    8,
+                    w_di,
+                ));
+            }
+            if il == 0 {
+                let wqkv = det_q8_0_bytes(21, conv_dim, d, 0.1);
+                let wz = det_q8_0_bytes(22, d_inner, d, 0.1);
+                let mut wqkvz = wqkv.clone();
+                wqkvz.extend_from_slice(&wz);
+                tu.push((
+                    "blk.0.attn_qkv.weight".to_string(),
+                    vec![d, conv_dim],
+                    8,
+                    wqkv,
+                ));
+                tu.push((
+                    "blk.0.attn_gate.weight".to_string(),
+                    vec![d, d_inner],
+                    8,
+                    wz,
+                ));
+                tf.push((
+                    "blk.0.attn_qkv_gate.weight".to_string(),
+                    vec![d, conv_dim + d_inner],
+                    8,
+                    wqkvz,
+                ));
+
+                let w_beta = det_q8_0_bytes(23, hv, d, 0.2);
+                let w_alpha = det_q8_0_bytes(24, hv, d, 0.15);
+                let mut w_ba = w_beta.clone();
+                w_ba.extend_from_slice(&w_alpha);
+                tu.push(("blk.0.ssm_beta.weight".to_string(), vec![d, hv], 8, w_beta));
+                tu.push((
+                    "blk.0.ssm_alpha.weight".to_string(),
+                    vec![d, hv],
+                    8,
+                    w_alpha,
+                ));
+                tf.push((
+                    "blk.0.ssm_beta_alpha.weight".to_string(),
+                    vec![d, 2 * hv],
+                    8,
+                    w_ba,
+                ));
+
+                push_both(
+                    &mut tu,
+                    &mut tf,
+                    "blk.0.ssm_conv1d.weight",
+                    &[d_conv, conv_dim],
+                    0,
+                    det_f32_bytes(25, d_conv * conv_dim, 0.1),
+                );
+                push_both(
+                    &mut tu,
+                    &mut tf,
+                    "blk.0.ssm_a",
+                    &[hv],
+                    0,
+                    det_f32_bytes(26, hv, 0.5),
+                );
+                push_both(
+                    &mut tu,
+                    &mut tf,
+                    "blk.0.ssm_dt.bias",
+                    &[hv],
+                    0,
+                    det_f32_bytes(27, hv, 0.2),
+                );
+                push_both(
+                    &mut tu,
+                    &mut tf,
+                    "blk.0.ssm_norm.weight",
+                    &[s_dim],
+                    0,
+                    det_f32_bytes(28, s_dim, 0.5),
+                );
+                push_both(
+                    &mut tu,
+                    &mut tf,
+                    "blk.0.ssm_out.weight",
+                    &[d_inner, d],
+                    8,
+                    det_q8_0_bytes(29, d, d_inner, 0.1),
+                );
+            } else {
+                push_both(
+                    &mut tu,
+                    &mut tf,
+                    "blk.1.attn_q_norm.weight",
+                    &[head_dim],
+                    0,
+                    det_f32_bytes(31, head_dim, 0.5),
+                );
+                push_both(
+                    &mut tu,
+                    &mut tf,
+                    "blk.1.attn_k_norm.weight",
+                    &[head_dim],
+                    0,
+                    det_f32_bytes(32, head_dim, 0.5),
+                );
+                push_both(
+                    &mut tu,
+                    &mut tf,
+                    "blk.1.attn_q.weight",
+                    &[d, n_head * head_dim * 2],
+                    8,
+                    det_q8_0_bytes(33, n_head * head_dim * 2, d, 0.1),
+                );
+                push_both(
+                    &mut tu,
+                    &mut tf,
+                    "blk.1.attn_k.weight",
+                    &[d, n_head_kv * head_dim],
+                    8,
+                    det_q8_0_bytes(34, n_head_kv * head_dim, d, 0.1),
+                );
+                push_both(
+                    &mut tu,
+                    &mut tf,
+                    "blk.1.attn_v.weight",
+                    &[d, n_head_kv * head_dim],
+                    8,
+                    det_q8_0_bytes(35, n_head_kv * head_dim, d, 0.1),
+                );
+                push_both(
+                    &mut tu,
+                    &mut tf,
+                    "blk.1.attn_output.weight",
+                    &[n_head * head_dim, d],
+                    8,
+                    det_q8_0_bytes(36, d, n_head * head_dim, 0.1),
+                );
+                push_both(
+                    &mut tu,
+                    &mut tf,
+                    "blk.1.indexer.q_proj.weight",
+                    &[d, idx_nh * idx_d],
+                    8,
+                    det_q8_0_bytes(37, idx_nh * idx_d, d, 0.1),
+                );
+                push_both(
+                    &mut tu,
+                    &mut tf,
+                    "blk.1.indexer.k_proj.weight",
+                    &[d, idx_d],
+                    8,
+                    det_q8_0_bytes(38, idx_d, d, 0.1),
+                );
+                push_both(
+                    &mut tu,
+                    &mut tf,
+                    "blk.1.indexer.q_norm.weight",
+                    &[idx_d],
+                    0,
+                    det_f32_bytes(39, idx_d, 0.5),
+                );
+                push_both(
+                    &mut tu,
+                    &mut tf,
+                    "blk.1.indexer.k_norm.weight",
+                    &[idx_d],
+                    0,
+                    det_f32_bytes(40, idx_d, 0.5),
+                );
+            }
+            push_both(
+                &mut tu,
+                &mut tf,
+                &format!("blk.{il}.ffn_gate_inp.weight"),
+                &[d, n_exp],
+                0,
+                det_f32_bytes(s0 + 60, d * n_exp, 0.1),
+            );
+            push_both(
+                &mut tu,
+                &mut tf,
+                &format!("blk.{il}.ffn_gate_exps.weight"),
+                &[d, n_ff_exp, n_exp],
+                8,
+                det_q8_0_bytes(s0 + 61, n_ff_exp * n_exp, d, 0.1),
+            );
+            push_both(
+                &mut tu,
+                &mut tf,
+                &format!("blk.{il}.ffn_up_exps.weight"),
+                &[d, n_ff_exp, n_exp],
+                8,
+                det_q8_0_bytes(s0 + 62, n_ff_exp * n_exp, d, 0.1),
+            );
+            push_both(
+                &mut tu,
+                &mut tf,
+                &format!("blk.{il}.ffn_down_exps.weight"),
+                &[n_ff_exp, d, n_exp],
+                8,
+                det_q8_0_bytes(s0 + 63, d * n_exp, n_ff_exp, 0.1),
+            );
+            push_both(
+                &mut tu,
+                &mut tf,
+                &format!("blk.{il}.ffn_gate_inp_shexp.weight"),
+                &[d],
+                0,
+                det_f32_bytes(s0 + 64, d, 0.1),
+            );
+            push_both(
+                &mut tu,
+                &mut tf,
+                &format!("blk.{il}.ffn_gate_shexp.weight"),
+                &[d, n_ff_sh],
+                8,
+                det_q8_0_bytes(s0 + 65, n_ff_sh, d, 0.1),
+            );
+            push_both(
+                &mut tu,
+                &mut tf,
+                &format!("blk.{il}.ffn_up_shexp.weight"),
+                &[d, n_ff_sh],
+                8,
+                det_q8_0_bytes(s0 + 66, n_ff_sh, d, 0.1),
+            );
+            push_both(
+                &mut tu,
+                &mut tf,
+                &format!("blk.{il}.ffn_down_shexp.weight"),
+                &[n_ff_sh, d],
+                8,
+                det_q8_0_bytes(s0 + 67, d, n_ff_sh, 0.1),
+            );
+        }
+
+        let p_u = dir.join("q8_unfused.gguf");
+        let p_f = dir.join("q8_fused.gguf");
+        let refs_u: Vec<(&str, &[usize], u32, Vec<u8>)> = tu
+            .into_iter()
+            .map(|(n, dims, dt, b)| {
+                (
+                    Box::leak(n.into_boxed_str()) as &str,
+                    Box::leak(dims.into_boxed_slice()) as &[usize],
+                    dt,
+                    b,
+                )
+            })
+            .collect();
+        let refs_f: Vec<(&str, &[usize], u32, Vec<u8>)> = tf
+            .into_iter()
+            .map(|(n, dims, dt, b)| {
+                (
+                    Box::leak(n.into_boxed_str()) as &str,
+                    Box::leak(dims.into_boxed_slice()) as &[usize],
+                    dt,
+                    b,
+                )
+            })
+            .collect();
+        write_test_gguf(&p_u, &base_kvs, &refs_u);
+        write_test_gguf(&p_f, &base_kvs, &refs_f);
+
+        let gu = GgufFile::open(&p_u).unwrap();
+        let gf = GgufFile::open(&p_f).unwrap();
+        let mu = Qwen4ExpModel::from_gguf(&gu).unwrap();
+        let mf = Qwen4ExpModel::from_gguf(&gf).unwrap();
+
+        let kt = tm_cpu::active_kernels();
+        let pool = ThreadPool::new(4);
+        let mut su = Qwen4ExpState::new_with_kv_type(&mu, 64, KvType::Q8_0);
+        let mut sf = Qwen4ExpState::new_with_kv_type(&mf, 64, KvType::Q8_0);
+        for (pos, &tok) in [3u32, 17, 42, 9, 55, 11].iter().enumerate() {
+            mu.forward_token(&mut su, &pool, kt, tok, pos, true)
+                .unwrap();
+            mf.forward_token(&mut sf, &pool, kt, tok, pos, true)
+                .unwrap();
+            for (i, (&a, &b)) in su.logits().iter().zip(sf.logits().iter()).enumerate() {
+                assert_eq!(
+                    a.to_bits(),
+                    b.to_bits(),
+                    "Q8_0 fused single-dispatch pos={pos} logit[{i}] diverged: {a} vs {b}"
+                );
+            }
+        }
+
+        // Fast CPU microbenchmark (unfused vs fused single-dispatch across 32 tokens, 4 threads)
+        let n_bench = 32usize;
+        su.reset();
+        let t0 = std::time::Instant::now();
+        for pos in 0..n_bench {
+            mu.forward_token(&mut su, &pool, kt, (pos as u32) % (vocab as u32), pos, true)
+                .unwrap();
+        }
+        let dt_unfused = t0.elapsed().as_secs_f64() * 1e3;
+
+        sf.reset();
+        let t1 = std::time::Instant::now();
+        for pos in 0..n_bench {
+            mf.forward_token(&mut sf, &pool, kt, (pos as u32) % (vocab as u32), pos, true)
+                .unwrap();
+        }
+        let dt_fused = t1.elapsed().as_secs_f64() * 1e3;
+        eprintln!(
+            "[ADR-046 P3-1 CPU] 4T Q8_0 2L ({n_bench} toks): unfused={dt_unfused:.2}ms vs fused={dt_fused:.2}ms ({:.2}x)",
+            dt_unfused / dt_fused.max(1e-6)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

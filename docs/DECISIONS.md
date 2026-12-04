@@ -398,3 +398,275 @@
     - **Apple M4（16GB，macOS）**：UMA 后端路径无变更，`metal,vulkan,cuda` 全特性 `clippy -D warnings` 零警告通过；`O(1)` 共享内存分块秩统计与免分配复用 `ple_key_buf` 的 Split-KV 设计可直接移植至 `tm-metal` 的长上下文稀疏注意力核。
     - **Google Pixel 8（Tensor G3，Android）** 与 **Rockchip RK3588（`4×A76 + 4×A55`，Linux SBC）**：端侧编译完全隔离 `tm-cuda`；本轮落地的 **逐张量 `posix_fadvise(DONTNEED)` 流式清页** 对 Android 后台 LMK 防护与 8GB/16GB RK3588 容器在 cgroup v2 下加载多分片 GGUF / PLE 表具有直接工程复用价值，可避免初始化阶段双倍占用文件页缓存。
     - **Raspberry Pi 5（`4×A76`）** 与 **Raspberry Pi 4B / Zero 2W（`micro` 档 `ARMv8.0 NEON`）**：`edge`/`micro` 交叉构建零受影响，生成路径零堆分配与 `micro` `≤ 2 MiB` 纯静态 ELF 门禁严格保持。
+
+## ADR-037：`Inkling2` `DEVICEMAP` 层 GPU 波次暂存预填充与可变波宽（2026-12-02）
+
+- **状态**：Accepted（2026-12-02）
+- **背景**：在 Google Colab **NVIDIA Tesla T4（15 GiB VRAM，`sm_75`，`320 GB/s`）+ 8 vCPU Xeon + `50.99 GiB` RAM** 上同机对比 `tinymodel --cuda` 与 `Strata v0.2.24 (strata-inkling 0.1.72)` 运行 `Inkling-2-Mini-UD-Q4_K_M.gguf`（`15.47 GiB`，Pure 模式 `max_ctx=2048, kv=fp16`）时发现：
+  - `tinymodel` 在解码速度（代码 `25.09` vs `23.91 tok/s`、散文 `25.70` vs `24.94 tok/s`）、加载速度（`16.29 s` vs `51.56 s`，快 `3.17×`）、主机内存（`2.51 GiB` vs `18.88 GiB`，省 `7.5×`）和功耗（`40.8 W` vs `48.9 W`）全面占优，且凭借原生 `Q8_0` 稠密主干将 `21/24` 层（`2,688` 专家）常驻显存（多出 `Strata` `477` 个专家）；
+  - 但预填充存在严重短板（`bench512` `39.99` vs `326.59 tok/s`，`p_code 117t` `36.93` vs `133.91 tok/s`，`p_prose 70t` `25.21` vs `95.81 tok/s`）。根因在于 `Inkling2CudaRunner::run_layer_hybrid` 对 `n_tok >= 16` 的 `DEVICEMAP` 主机层仅让 GPU 零拷贝处理 `ne / 4` 个专家，将其余 `3/4` 专家交给 CPU 回调串行计算，8 vCPU 计算成为绝对瓶颈。
+- **决策**：
+  1. **CUDA 波次暂存内核可变波宽参数化（`crates/tm-cuda/kernels/cuda_ops.cu`、`crates/tm-cuda/src/kernels.rs`）**：为 `moe_stage_miss_wave` 与 `wmma_moe_grouped_filtered_f32`（及 `wmma_moe_grouped_impl`）新增 `int wave_slots` 参数，将原先硬编码的 `64` 槽（`rank >> 6` / `rank & 63`）推广为通用 `rank / wave_slots` 与 `rank % wave_slots`，`moe_stage_miss_wave` 的发射网格改为 `(wave_slots, 4, 1)`；`llama_runner` 透传 `MOE_STAGE_SLOTS = 64` 保持完全向后兼容，并同步更新预编译 `crates/tm-cuda/ptx/cuda_ops.ptx`。
+  2. **零挤占剩余显存的 `InklingPrefillStage`（`crates/tm-cuda/src/inkling2_runner.rs`）**：在全部层放置与 scratch 缓冲分配完成后，仅利用剩余 VRAM（扣留 `256 MiB` 安全余量）自动计算 `W = min(64, budget / slot_cap_bytes)`（`W < 4` 自动禁用，分配失败静默降级不报错）；新增 `TM_CUDA_PREFILL_STAGE_SLOTS` 环境变量（未设置=自动，`0`=禁用，`N`=强制 `min(N, 64)`），严格禁止改动 VRAM 层放置规划器，确保不挤占任何常驻显存层。
+  3. **100% GPU 波次暂存 WMMA 预填充（`encode_moe_staged`）**：在 `run_layer_hybrid` 中对 `n_tok >= 16 && ne <= 512` 且已注册 `host_imported_experts` 的层直通 `encode_moe_staged`——先 `moe_build_expert_buckets` + `moe_build_active_miss_list`（`slot_of_exp = 0`），按 `n_waves = ceil(min(ne, n_tok*ku) / W)` 无主机同步循环执行 `moe_stage_miss_wave`（16B `uint4` 合并 PCIe 拷贝 `1.0×` 权重进 VRAM 暂存区）+ `wmma_moe_grouped_filtered_f32`（`filter_mode = 2`），复用抽离的 `launch_situ_glu` 与 `moe_reduce_slots`，与全显存路径共用同一 WMMA 内核实现 `0-ULP` 逐位一致且生成/预填充路径零堆分配。
+- **后果与全参考设备分析**：
+  - **Colab `NVIDIA Tesla T4 15 GiB` 实机验证（2026-12-02，详见 `docs/research/22-inkling2-mini-t4-15gb-strata-comparison.md` 与 `bench/results/nvidia-t4/2026-12-02-inkling2-mini-pure-prefill-staging.json`）**：
+    - `parity_cuda_inkling2_mixed_nvfp4_q5k_vram_and_devicemap` 覆盖 `auto (W=64)`、`W=3`（2 波）、`W=1`（4 波）全部与全显存 WMMA **`0-ULP` 逐位一致**通过，`parity_cuda_l3_qwen4exp_multishard_ple_qsa_gdn_moe` 回归通过。
+    - T4 自动分配 `W = 64 × 3.48 MiB` 且严格维持 `tiered_cuda(vram=21,devmap=3,nvme=0)`；同会话 A/B（`auto` vs `TM_CUDA_PREFILL_STAGE_SLOTS=0`）实测预填充全线飙升 **`2.75×–3.15×`**：`bench512` `38.84 → 113.40 tok/s`（`2.92×`，TTFT `13.18 s → 4.51 s`）、`p_code (117t)` `36.61 → 100.79 tok/s`（`2.75×`，TTFT `1.16 s`）、`p_prose (70t)` `24.67 → 77.78 tok/s`（`3.15×`，TTFT `0.90 s` 达 `Strata 0.1.72` 的 `81.2%`）；同会话解码零回退（`22.84 / 24.40 / 24.78` vs `22.15 / 24.51 / 24.63 tok/s`），三类负载 128-token 贪心哈希 100% 逐位一致，峰值主机 RSS 保持 `2.50 GiB`（`Strata` 的 `1/7.5`），平均功耗降至 `41.3 W`。
+    - 同步完成 `TM_CUDA_HYBRID_GPU_EXPS ∈ {0, 1, 2, 4, 8}` 扫描，验证 GPU+CPU 协同（`k=4` 达 `24.62 / 24.74 tok/s`，默认 `k=2` `24.03 / 24.53 tok/s`）显著优于纯 CPU（`k=0` `23.16 / 23.93`）和纯 PCIe GPU（`k=8` `21.30 / 21.55`）。
+  - **六类固定参考设备影响分析**：
+    - **独立 PCIe CUDA 主机（`Tesla T4 15GB` / `RTX 2080 Ti 22GB` / `T1000 8GB`）**：所有触发 `DEVICEMAP` 混合卸载的 `Inkling-2-Mini` 配置均直接获得 `2.7×–3.2×` 预填充加速与 `0-ULP` 全 GPU 一致性；小显存卡通过可变波宽 `W` 自适应剩余 VRAM。
+    - **Apple M4（16GB，macOS）**：无 PCIe 卸载路径，Metal 后端零改动；全特性 `clippy -D warnings` 零警告通过。
+    - **Google Pixel 8（Tensor G3，Android）** 与 **Rockchip RK3588（`4×A76 + 4×A55`，Linux SBC）**：端侧编译完全隔离 `tm-cuda`，二进制体积与零拷贝 `mmap` 零变化；可变波宽按剩余预算动态分块的设计模式可直接复用于后续 RK3588 `Mali-G610` Vulkan / NVMe 混合卸载路径。
+    - **Raspberry Pi 5（`4×A76`）** 与 **Raspberry Pi 4B / Zero 2W（`micro` 档 `ARMv8.0 NEON`）**：`edge`/`micro` 交叉编译不受影响，`micro` 纯静态 ELF `≤ 2 MiB` 与生成路径零堆分配不变。
+
+## ADR-038：`Inkling2` 混合卸载自适应 `batch_cap`（`128 → 512`）与 `host` 窗口分块（2026-12-02）
+
+- **状态**：Accepted（2026-12-02）
+- **背景**：`ADR-037` 在 Colab **NVIDIA Tesla T4（15 GiB VRAM，`sm_75`）** 上通过 100% GPU 波次暂存将 `Inkling-2-Mini-UD-Q4_K_M` Pure 混合卸载预填充提升 `2.75×–3.15×`（`bench512` 达 `114.76 tok/s`），但因混合模式（`all_fit == false`）硬编码 `batch_cap = 128`，512 token 预填充仍被拆成 `4` 个 `128-token` chunk，导致：
+  1. 每个 `DEVICEMAP` 主机层在一次 `pp512` 中重复执行 `4` 次完整 PCIe 专家波次暂存；
+  2. 每个专家平均仅分到约 `8` 个 token（不满单个 `16`-token WMMA tile），所有 24 层的专家权重反量化与加载次数放大至单批时的 `4×`。
+- **决策**：
+  1. **精确线性每 token 显存估算（`hybrid_scratch_bytes_per_token`）**：在 `crates/tm-cuda/src/inkling2_runner.rs` 中逐项对齐 `from_gguf_with_draft_reserve` 全部随 `batch_cap` 线性分配的 VRAM scratch 缓冲（`Inkling-2-Mini` 约 `663 KiB/token`）并加 `+5%` 对齐余量，严禁与下方分配列表漂移。
+  2. **零挤占常驻层的自适应 `batch_cap`（`512 / 384 / 256 / 128`）**：在混合模式层放置循环完成后，仅用剩余预算 `rem` 计算是否满足 `(c - 128) * per_tok + stage_reserve <= rem`（其中 `stage_reserve = 16 × max_offload_exp_bytes` 保障波次暂存至少可用 16 槽的量级，且 `draft_reserve_bytes > 0` 的 `DSpark` 模式保持 `128` 不变）；同步将 `(batch_cap - 128) * per_tok` 纳入逐层 `live_ok` 显存守卫，不改层放置逻辑与 `all_fit` 分支，不新增环境变量。
+  3. **旧 `host_win` 回调窗口分块（`MAX_INKLING2_WINDOW = 256`）**：在 `tm-models/src/lib.rs` 导出 `MAX_INKLING2_WINDOW`，并在 `run_layer_hybrid` 的 `n_tok > 1` 旧主机回调路径中按 `MAX_INKLING2_WINDOW` 步长对 token 切片循环调用 `cb_w`（因 MoE 逐 token 独立，数学完全等价），消除 `batch_cap > 256` 时旧路径（如 `TM_CUDA_PREFILL_STAGE_SLOTS=0` 或 NVMe 层）的越界风险。
+- **后果与全参考设备分析**：
+  - **Colab `NVIDIA Tesla T4 15 GiB` 同机同会话 A/B 实测（2026-12-02，见 `bench/results/nvidia-t4/2026-12-02-inkling2-mini-hybrid-batchcap.json` 与 `docs/research/22-inkling2-mini-t4-15gb-strata-comparison.md` §4.3）**：
+    - `parity_cuda_inkling2_mixed_nvfp4_q5k_vram_and_devicemap`（新增 `16 <= batch_cap <= 512` 断言 + `W=64/3/1` `0-ULP`）与 `parity_cuda_l3_qwen4exp_multishard_ple_qsa_gdn_moe` 全部 PASS。
+    - T4 自动选中 **`batch_cap = 512`**（`+255.2 MiB scratch, rem 399.4 MiB, stage reserve 98.7 MiB`）+ **`W = 14 × 3.48 MiB`** 波次暂存，**严格维持 `tiered_cuda(vram=21,devmap=3,nvme=0)`**，峰值显存仅微增 `+70 MiB`（`14,607 → 14,677 MiB`），主机峰值 RSS 仅 `2,575 MiB`（`2.51 GiB`，`Strata 0.1.72` 的 `1/7.5`），平均功耗进一步降至 **`39.8 W`**。
+    - **`bench512` 预填充跃升至 `158.83 tok/s`（TTFT `3.22 s`，较 `ADR-037` `114.76 tok/s` 再提速 `+38.4%`，较最初基线 `39.99 tok/s` 累计提速 `3.97×`！）**；单 chunk 短提示 `p_code (117t)` `105.10 tok/s`、`p_prose (70t)` `81.77 tok/s`（达 `Strata` 的 `85.3%`）持平；解码稳步小升至 `23.50 / 24.99 / 25.71 tok/s`（`p_code`/`p_prose` 领先 `Strata 0.1.72` `+4.5% / +3.1%`），且三类负载（含 `bench512`）128-token 贪心哈希 **100% 逐位一致**。
+  - **六类固定参考设备影响分析（M4 / Pi 5 / Pi 4B & Zero 2W / Google Pixel 8 / Rockchip RK3588 / 独立 CUDA 主机）**：
+    - **独立 PCIe CUDA 主机（`Tesla T4 15GB` / `RTX 2080 Ti 22GB` / `T1000 8GB`）**：混合卸载下只要剩余显存充足即可自动将 `batch_cap` 从 `128` 放宽至 `256/384/512`，长提示（`≥ 256` tokens）同时获得 PCIe 暂存次数减半/四分之一与 WMMA tile 满载双重红利；显存极紧的 `8 GB T1000` 自动回落 `128`，零 OOM 风险。
+    - **Apple M4（16GB，macOS）**：不走 CUDA 混合卸载，Metal 后端零改动；全特性 `clippy -D warnings` 通过。
+    - **Google Pixel 8（Tensor G3，Android）** 与 **Rockchip RK3588（`4×A76 + 4×A55`，Linux SBC）**：端侧编译完全隔离 `tm-cuda`，仅在 `tm-models` 公开导出既有常量 `MAX_INKLING2_WINDOW`，零二进制体积增量与零运行时开销；RK3588 `16/32 GB` 板纯 CPU 路径保持既有 `MAX_INKLING2_WINDOW = 256` 分块。
+    - **Raspberry Pi 5（`4×A76`）** 与 **Raspberry Pi 4B / Zero 2W（`micro` 档 `ARMv8.0 NEON`）**：`edge`/`micro` 交叉构建零受影响，`micro` 纯静态 ELF 体积与生成路径零堆分配不变。
+
+## ADR-039：`Inkling2` `DEVICEMAP` 热专家动态显存轮换缓存、缓存感知混合解码与 Prelude/Epilogue 图捕获（2026-12-03）
+
+- **状态**：Accepted（2026-12-03）
+- **背景**：`ADR-037` 与 `ADR-038` 已将混合卸载下 `Inkling-2-Mini-UD-Q4_K_M` 的预填充累计提速 `3.97×`，但 `DEVICEMAP` 主机层的 Decode 路径仍存在三类性能损耗：① 层放置与波次暂存后剩余的数百 MiB 显存未被用于缓存被卸载层的高频专家，导致每个 token 仍需全量通过 PCIe/DDR 读取 `ku = 8` 个专家；② `run_layer_hybrid` 的 GPU/CPU 拆分按固定槽位下标 `[0..k_gpu)` 切分，无法识别已在 VRAM 中的命中专家；③ 混合模式下仅对 `core` 前缀捕获了 `core_prefix_graphs`，`prelude`（`embed + rms_norm + blk.0..4`）与 `epilogue` 驻留 VRAM 层每步仍逐内核由 CPU 发射。同时代码审查发现既有内核中 `moe_cache_tick_promote` 驱逐旧专家时错写 `slot_of_exp[old_e] = -1`（应为 `-1 - int32_t(old_e)`）且 `moe_stage_decode_misses` 在 `opt_slot_of_exp == nullptr` 时提前返回。
+- **决策**：
+  1. **CUDA 内核修复与缓存感知切分（`crates/tm-cuda/kernels/cuda_ops.cu`、`crates/tm-cuda/src/kernels.rs`、`crates/tm-cuda/ptx/cuda_ops.ptx`）**：
+     - 修复 `moe_cache_tick_promote` 驱逐索引 bug（`slot_of_exp[old_e] = -1 - int32_t(old_e)`），将扫描上限提至 `4096`（覆盖多 token 预填充批量热度统计）并升级为 16B `uint4` 合并拷贝；
+     - 为 `moe_indexed_gemv_q8_1_impl`、`moe_indexed_dual_gu_act_impl` 与 `moe_stage_decode_misses` 增加 `0xFFFFFFFFu` 跳过哨兵（并移除 `opt_slot_of_exp == nullptr` 提前返回）；
+     - 新增 `moe_select_gpu_hybrid_slots` 内核：保留全部 VRAM 命中专家（`c_slot >= 0`）及前 `k_gpu_miss` 个冷缺失交由 GPU 执行，其余冷缺失标 `0xFFFFFFFFu`（权重 `0.0`）交由主机 CPU 并行计算。
+  2. **零挤占剩余显存的每层 `CudaInklingMoeCache`（`crates/tm-cuda/src/inkling2_runner.rs`）**：
+     - 复用既有环境变量 `TM_CUDA_MOE_CACHE_EXPERTS`（不新增开关）：在 `prefill_stage` 中为缓存预留余量（启用缓存时自适应收紧 `W` 至 `24/32`），随后在 `register_host_moe_layer` 中仅按扣除 `144 MiB` 安全水位与 `vram_free_floor` 后的剩余显存自动规划每层热专家槽位（`<2` 自动禁用，分配失败静默降级，零挤占常驻显存层），保持 `weights_mode()` 格式完全兼容。
+     - `encode_moe_staged`（预填充）同步升级为两段式：`filter_mode = 1` 直读 VRAM 缓存命中 + `filter_mode = 2` 波次暂存冷缺失 + `moe_cache_tick_promote` 预热缓存。
+  3. **缓存感知混合解码 + Prelude/Epilogue `CudaGraphExec` + 全 GPU 启发式切换**：
+     - 新增 `encode_moe_devmap_gpu`（支持 `vram_cache` + 满 SM `uint4` 突发 `moe_stage_decode_misses` + 可选 `moe_cache_tick_promote`）；
+     - `run_layer_hybrid`（`n_tok == 1`）通过 `pinned_slot_of_exp` 同步快照保证 GPU 与 CPU 看到严格一致的 `slot_of_exp`（晋升推迟到单步末尾执行，零竞争），若 `n_cpu == 0` 则完全跳过 CPU 回调与 H2D；
+     - `encode_chunk_hybrid` 为 `prelude_vram_prefix` 与 `epilogue_vram_prefix` 补齐 `prelude_graph` 与 `epilogue_prefix_graph`；仅当 `hybrid_gpu_exps >= ku` 或所有卸载层缓存覆盖 `≥ 75%`（`can_run_all_gpu_decode()`）时自动切入整网 48-visit `decode_graphs`，避免低缓存命中率下 PCIe Gen3 纯 GPU 解码劣于双通道协同。
+- **后果与全参考设备分析**：
+  - **Colab `NVIDIA L4 24 GiB`（`sm_89`，PCIe Gen3 ×16，12 vCPU Xeon）实机验证（2026-12-03，详见 `docs/research/23-inkling2-mini-l4-24gb-adr039-hot-cache-and-strata.md` 与 `bench/results/nvidia-l4/2026-12-03-inkling2-mini-adr039-and-strata-comparison.json`）**：
+    - **0-ULP 对齐门禁**：`parity_cuda_inkling2_mixed_nvfp4_q5k_vram_and_devicemap` 新增 `Sub-test 2b`（`cache_slots = 2`，`W = 1/6` 预填充 + 6 步全图 `decode_graphs` 含晋升与驱逐 `-1 - old_e` 逐位 `to_bits()` 一致 + `HYBRID_GPU_EXPS = 1` 缓存感知混合解码 Top-1 一致）一次通过（`18.16 s`），`parity_cuda_l3_qwen4exp` 回归通过（`7.86 s`）。
+    - **14 GiB 预算（`vram=20, devmap=4`）同机 A/B**：`ADR-039 auto` 自动分配 `W=24 + 8/128` 热缓存/层，四项负载 Decode 全面领先 `ADR-038` **`+1.6%–3.7%`**（`bench512` `28.18 → 29.21 tok/s`、`p_code` `32.09 → 32.97`、`p_prose` `32.63 → 33.14`、`bench512_n256` `27.83 → 28.62`），128-token 贪心哈希 100% 一致；同时实测强制 `HYBRID_GPU_EXPS=8` 仅 `25.95–28.91 tok/s`，定量印证了 `can_run_all_gpu_decode()` 阈值的正确性。
+    - **15 GiB T4 等效预算（`vram=21, devmap=3`）同机 A/B**：`ADR-039 auto` 自动分配 `W=24 + 10/128` 热缓存/层 + Prelude/Core/Epilogue 全图，**Prefill（`+1.1%–1.9%`：`326.35 / 195.61 / 152.74 tok/s`）与 Decode（`+1.6%–2.9%`：`30.53 / 34.24 / 34.95 tok/s`）双向全胜 `ADR-038`**，峰值显存仅增 `+54 MiB`（`14,994 MiB`）、功耗持平 `39.5 W`。
+    - **L4 23 GiB 全显存 vs `Strata 0.1.72` Pure 同机对比**：`tinymodel` 在 `p_code`/`p_prose` Decode 以 **`39.15 / 39.74` vs `34.90 / 34.94 tok/s`** **反超 `+12.2% / +13.7%`**（`bench512` `34.11` vs `34.52` 持平）、冷加载快 **`6.12×`**（`4.55 s` vs `27.86 s`）、显存少占 **`2.86 GiB`**（`17,090` vs `20,020 MiB`）、功耗更低（`49.4 W` vs `52.8 W`）。
+  - **六类固定参考设备影响分析**：
+    - **独立 PCIe CUDA 主机（`NVIDIA L4 24GB` / `Tesla T4 15GB` / `RTX 2080 Ti 22GB` / `T1000 8GB`）**：所有混合卸载配置零手动调参即可自动获益，且在高缓存命中或 C2C/高带宽主机上平滑切换全图全 GPU 解码。
+    - **Apple M4（16GB，macOS）**：无 PCIe 卸载路径，`tm-metal` 零改动；工作空间 `clippy -D warnings` 全绿。
+    - **Google Pixel 8（Tensor G3，Android）** 与 **Rockchip RK3588（`4×A76 + 4×A55`，Linux SBC）**：端侧编译完全隔离 `tm-cuda`，二进制体积、零拷贝 `mmap` 与功耗包络零变化；频率衰减老化热缓存与 `slot_of_exp` 驱逐状态机可直接复用于后续 Vulkan / UFS / NVMe 分级 MoE 卸载。
+    - **Raspberry Pi 5（`4×A76`）** 与 **Raspberry Pi 4B / Zero 2W（`micro` 档 `ARMv8.0 NEON`）**：`edge`/`micro` 交叉构建零受影响，`micro` 纯静态 ELF `≤ 2 MiB` 与生成路径零堆分配不变。
+
+## ADR-040：`Qwen35CudaRunner` 零 PTX 改动原生接入 `VARIANT_DFLASH`（`Qwen3.8-27B-UBTree`）块扩散投机解码（2026-12-03）
+
+- **状态**：Accepted（2026-12-03）
+- **背景**：`inclusionAI/Qwen3.8-27B-UBTree` 为 27B 稠密 3:1 GDN + Full-Attention 混合主模型 `Qwen/Qwen3.8-27B` 提供了 `1.842B` 参数的 5 层非因果 DFlash 块扩散 + 二元语法树投机草稿模型（`fc [5120, 25600]` 融合主模型第 `[5, 19, 33, 47, 61]` 层隐状态，`block_size = 16`，`mask_token_id = 248319`）。上游 SGLang 实现需 **8×80GB TP8 BF16**，而 `Basalt` 仅限 Blackwell `sm_120`；同时在 48 层线性递归 GDN 主模型上做多分支树验证需克隆/回溯多份递归状态（单轨迹已占 `~9.4 MiB`），反不如在单卡 24 GB GPU 上使用线性块扩散窗口（`k = 6..8`）直接复用既有 `verify_graphs` 与三枚 DFlash PTX 内核。此前 `tm-cuda` 仅在 `Qwen35CudaRunner` 中支持内置单层 `nextn` MTP（`blk.64`），未支持外部 `-md` `dflash` GGUF 草稿头。
+- **决策**：
+  1. **零 PTX 改动实现 `CudaQwen35DFlash`（`crates/tm-cuda/src/qwen35_runner.rs`、`crates/tm-cuda/src/lib.rs`）**：
+     - 复用既有三枚 PTX 内核（`dflash_k_ctx_norm_rope_kv_f16`、`dflash_qk_norm_rope_f16round_f32`、`dflash_noncausal_attn_f32`），零新增 `.cu`/`.ptx` 代码；
+     - 在 `attach_dflash_gguf()` 加载 58 个 `dflash` GGUF 张量前主动释放内置 `self.mtp = None`（回收 `~400 MiB` 显存）并清空图缓存，并为 `fc` 分配 `enc_dim = 25,600` 专用量化激活缓冲 `xq_scratch`；
+     - 在主模型前向（含 `verify_graphs` 捕获路径内）通过捕获安全的 `maybe_capture_dflash_tap` 采集 `[5, 19, 33, 47, 61]` 层隐状态，采用惰性 `pending_inj` 批量注入上下文 KV；在 `CudaRunner::builtin_spec_name()` 与 `spec_step_builtin_greedy()` 中让外挂 `dflash` 优先于内置 `nextn` MTP。
+  2. **CLI 与基准接入（`crates/tm-cli/src/main.rs`）**：
+     - 将 `--draft-max` 上限放宽至 `tm_models::MAX_SPEC_WINDOW`（`9`），传入 `-md` 时默认启用 `--spec auto` 与 `--draft-max 6`，在 `run` 与 `bench` 中打通 `runner.attach_dflash_gguf()`（`--spec mtp` 固定窗口、`--spec auto` 使用 `DSparkAdaptiveCtrl` 自适应防负优化）。
+  3. **对齐门禁与全矩阵实测（`crates/tm-cuda/tests/parity_cuda.rs`）**：
+     - 在 `parity_cuda_l3_qwen35_hybrid_gdn_and_full_attn` 中新增 2 层 `VARIANT_DFLASH` 合成端到端测试（验证贪心输出与 Pure 100% 一致）；将 `Qwen3.8-27B-UBTree` 转为 `Q8_0`（`1.826 GiB`）与 `Q4_0`（`1.033 GiB`，`fc.weight` 保留 `Q8_0`）标准 `dflash` GGUF 并在 Colab NVIDIA L4 上同机对比 `llama.cpp b12937 CUDA` 与 `Strata 0.1.72`。
+- **后果与全参考设备分析**：
+  - **Colab `NVIDIA L4 24GB`（`sm_89`，`300 GB/s`）同机实测（2026-12-03，详见 `docs/research/24-qwen38-27b-ubtree-l4-comparison.md` 与 `bench/results/nvidia-l4/2026-12-03-qwen38-27b-ubtree-comparison.json`）**：
+    - **对齐与确定性**：合成 `parity_cuda` L4 `1.65 s` 通过；真实 27B 模型下 `tinymodel` 与 `llama.cpp b12937` 对同一份自转换 `UBTree` GGUF 的投机接受长度几乎逐 token 一致（`p_math` `k=6` 均 `97` accepted / `τ = 4.13`、`k=8` 均 `101` accepted / `τ = 4.74`），且 `tinymodel` 在 `p_code`/`p_json` 全 8 组配置下 128-token 贪心哈希 **100% 逐位一致**（`e4cdc7b19b9f9976` / `dbef2f92de64075d`）。
+    - **端到端推理效率**：`tinymodel --cuda` + `UBTree (k=6)` 将 `p_json` 从 `14.02` 提速 **`2.56×`** 至 **`35.95 tok/s`**、`p_code`/`p_math` 提速 **`2.03×–2.04×`** 至 **`29.49 / 29.33 tok/s`**（`Q4_0` 省 `820 MiB` 显存且反超 `Q8_0` `+2.7%–2.9%`），冷加载快于 `llama.cpp` **`1.31×–1.45×`**（`4.48–5.01 s` vs `5.85–7.27 s`）；`llama.cpp b12937` + `UBTree (k=8)` 在代码/数学/JSON 上达 **`47.78 / 49.01 / 53.58 tok/s`（`3.12×–3.50×` Pure，能效升 `3.56×` 至 `0.758–0.770 tok/J`）**；高熵开放散文（`bench512`）上内置 `nextn` MTP（`k=3`）以 **`22.83 / 30.61 tok/s`** 反超 `UBTree`；`Strata 0.1.72` 实测不支持稠密 `Qwen3.8-27B`。
+    - **暴露出的下一轮精准优化靶点**：`crates/tm-cuda/src/kernels.rs` 中 `MMVQ_MAX_TOK = 8` 导致 `tinymodel` 在 `k=8`（`w = 9 > 8`）跌出 `__dp4a MMVQ` 退回 FP16 反量化 WMMA（吞吐腰斩至 `15–18 tok/s`）；后续将 `MMVQ_MAX_TOK` 扩至 `16` 并补齐 `Q4_0 dp4a MMQ` 即可同步解锁 `k=8` 与 3× Prefill 提速。
+  - **六类固定参考设备影响分析**：
+    - **独立 CUDA GPU 主机（`NVIDIA L4 24GB` / `RTX 4090 24GB` / `Blackwell`）**：单卡 24 GB 完整装入 `27B Q4_0 + UBTree Q4_0`（`17.4–17.6 GiB` 峰值，留足 `4.6–5.5 GiB` KV 余量），实现 `2.0×–3.5×` 结构化推理提速。
+    - **Apple M4（16GB，macOS）**：`15.98 GiB` 权重超出 `16 GB` 可用 wired 上限（需 `24–48 GB` M4 Pro/Max 挂载 `UBTree Q4_0`）；`tm-metal` 零改动，全工作空间 `clippy -D warnings` 全绿。
+    - **Google Pixel 8（Tensor G3，Android）**：27B 超出手机 RAM 边界，但 `ADR-040` `DFlash` 机制可直接迁移至端侧 `2B–4B` `qwen35` 模型；Android 交叉构建完全隔离 `tm-cuda`，零体积与功耗影响。
+    - **Rockchip RK3588（`4×A76 + 4×A55`，16/32GB Linux SBC）**：`32 GB` RK3588 是唯一可完整离线驻留 `27B Q4_0 + UBTree Q4_0`（占 `50%` RAM）的低功耗 ARM SBC，后续将 `DFlash` 下沉 `tm-cpu` 并配合 `Q4_0x4` `W=7` 批 GEMM 可将 27B 离线生成从 `~2.0` 推至 `~4.2–5.2 tok/s`（`~12 W`）。
+    - **Raspberry Pi 5（`4×A76`）** 与 **Raspberry Pi 4B / Zero 2W（`micro` 档 `ARMv8.0 NEON`）**：`edge`/`micro` 交叉构建零受影响，`micro` 纯静态 ELF `≤ 2 MiB` 与生成路径零堆分配不变。
+
+## ADR-041：零本地溢出寄存器模板化 `MMVQ-16` 与原生 `m16n8k32.s8` / `dp4a` `MMQ` 量化矩阵乘（2026-12-03）
+
+- **状态**：Accepted（2026-12-03）
+- **背景**：`ADR-040` 在 Colab NVIDIA L4 24GB 上实测 `Qwen3.8-27B-Q4_0 + UBTree` 时暴露出三类底层 CUDA 内核瓶颈：① PTX 检查发现 `mmvq_*_q8_1` 因动态下标 `acc[t]` 触发 `__local_depot[32]` 本地显存溢出，且 `__launch_bounds__(128, 1)` 限制每 SM 仅驻留 1 个 block；② `MMVQ_MAX_TOK = 8` 导致 `UBTree k=8`（验证窗 `w = 9`）跌出 MMVQ 退回 FP16 反量化 WMMA，吞吐腰斩至 `15–18 tok/s`；③ `wmma_gemm_mixed_64x64_f32` 跨行非合并字节加载并实时反量化为 FP16，`bench512` 预填充仅 `232.5 tok/s`（仅为 `llama.cpp` `707.0 tok/s` 的 `1/3`）。
+- **决策**：
+  1. **零 `__local_depot` 溢出寄存器模板化 `MMVQ-16`（`crates/tm-cuda/kernels/cuda_ops.cu`、`crates/tm-cuda/src/kernels.rs`）**：
+     - 将 `MMVQ_MAX_TOK` 由 `8` 扩至 `16`，把 `mmvq_{q4_0,q4_1,q8_0,q4_k,q5_k,q6_k}_q8_1` 的多 token 路径重构为 `template<int MAX_T>`（`<2>/<4>/<8>/<16>`）编译期展开，并将 `__launch_bounds__(128, 1)` 提至 `__launch_bounds__(128, 4)`；PTX 静态核验确认全部 6 个 `mmvq` 内核 `local_spill = False`（`0` 字节 `__local_depot`）、`.minnctapersm 4`。
+  2. **原生 INT8 Tensor Core（`mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32`）/ `dp4a` `MMQ` 双规格内核与零 `u16` 对齐向量加载**：
+     - 在 `cuda_ops.cu` 中新增 `mmq_q8_1_gemm_bn16_f32`（`BM=64, BN=16, BK=128`，`.minnctapersm 3`）与经 `nsys` 剖析调优后的宽 M `mmq_q8_1_gemm_bn64_f32`（`BM=128, BN=64, BK=64`，`21 KiB` 共享内存，`32` 条 `m16n8k32.s8`/屏障，`blockIdx.x = tok_tile` L2 复用顺序，`.minnctapersm 2`），覆盖 `Q4_0`、`Q4_1`、`Q8_0`、`Q4_K`、`Q5_K`；
+     - `unpack_mmq_w_block` 采用 4 字节对齐 `uint32_t` + `__funnelshift_r`（彻底消除 `Q4_0`/`Q8_0`/`Q4_K`/`Q5_K` 的 `ld.global.u16`）与 `SMEM_MMQ_STRIDE4 = 12` `int4` 无冲突共享内存写入，`Q4_0` 统一采用 `mw = -8.0 * dw` 与 `MMVQ` 数学严格等价；`compute_75`（Turing）自动编译为 bit-exact `0-ULP` 等价 `dp4a_i8` 内核；同步重编译预置 `crates/tm-cuda/ptx/cuda_ops.ptx`。
+  3. **实测最优分派阈值与全批次 `Q8_1` 融合（`crates/tm-cuda/src/kernels.rs`、`crates/tm-cuda/src/qwen35_runner.rs`）**：
+     - 在 L4 实机 A/B 对比 `n_tok >= 5` vs `>= 9` vs `> 16` 后，锁定 `((n_tok >= 9 && w.rows >= 256) || n_tok > MMVQ_MAX_TOK)` 走 `MMQ`（`w <= 8` 走零溢出 `MMVQ`，`9 <= w <= 32` 走 `MMQ bn16`，`n_tok > 32` 走 `MMQ bn64`），不新增环境变量；
+     - 在 `Qwen35CudaRunner` 主干与 `DFlash` 草稿器中将 `can_share_xq` 与融合 `launch_swiglu_quantize_q8_1` 放宽至 `n_tok <= MAX_CUDA_BATCH`（`512`），消除 `bench512` 预填充 `4.56 GB` 中间 FP32 激活读写。
+- **后果与全参考设备分析**：
+  - **Colab `NVIDIA L4 24GB`（`sm_89`）同机 A/B 实测（2026-12-03，详见 `docs/research/24-qwen38-27b-ubtree-l4-comparison.md` §7 与 `bench/results/nvidia-l4/2026-12-03-qwen38-27b-ubtree-adr041.json`）**：
+    - **全栈对齐门禁**：新增 `parity_cuda_l1_adr041_mmvq16_and_mmq_dp4a`（验证 `MMVQ-16` `2..16` `0-ULP` 确定性及 `MMQ bn16/bn64` 在 `rows = 300` 非 64 倍数尾部下 `Q4_0: 1.91e-6`、`Q4_1: 1.43e-6`、`Q8_0: 4.77e-6`、`Q4K: 3.81e-5`、`Q5K: 9.16e-5` 精度），与 `mmvq_and_wmma`、`qwen35_hybrid`（含 `DFlash`）、`qlora_20_steps_loss_curve` 共 4 项 L4 实机测试全绿。
+    - **Prefill 全线提速 `+54.3%` 至 `+83.6%`（`1.54×–1.84×`）**：`bench512` 由 `232.53 → 426.55 tok/s`（`+83.4%`），`p_json` 由 `212.33 → 361.67 tok/s`（`+70.3%`），`p_code`/`p_math` 达 `296.69 / 280.24 tok/s`（达 `llama.cpp` 的 `80.6%–81.5%`）。
+    - **`UBTree k=8` 断崖彻底消除（`+52.2%` 至 `+110.5%`）**：`UBTree Q4_0 k=8` `p_json` 由 `16.48 → 34.69 tok/s`（**`2.10×`**）、`p_code` 由 `14.88 → 29.70 tok/s`（**`2.00×`**）；`UBTree Q8_0 k=8` `p_json` 由 `17.63 → 33.89 tok/s`（`+92.2%`）；`UBTree k=6` `p_code` 升至 **`31.51 tok/s`（`+9.9%`）**，`MTP k=1` 全负载提速 `+2.1%–6.0%`，峰值显存反降 `-10 MiB`、`UBTree Q4_0` 冷加载仅 `4.83 s`（快 `llama.cpp` `1.45×`）。
+  - **六类固定参考设备影响分析**：
+    - **独立 CUDA GPU 主机（`NVIDIA L4` / `RTX 4090` / `A100` / `Blackwell` / `Tesla T4`）**：所有 `sm_80+` 显卡自动启用原生 `m16n8k32.s8` INT8 Tensor Core `MMQ`（`Q4_0/Q4_1/Q8_0/Q4_K/Q5_K` 全架构受益），`sm_75` Turing（`T4` / `2080 Ti` / `T1000`）自动走 `0-ULP` 等价 `dp4a` 路径及零溢出 `MMVQ-16`。
+    - **Apple M4（16GB，macOS）**：无 CUDA 路径，`tm-metal` 零改动；工作空间 `clippy -D warnings` 全绿。
+    - **Google Pixel 8（Tensor G3，Android）** 与 **Rockchip RK3588（`4×A76 + 4×A55`，Linux SBC）**：端侧编译完全隔离 `tm-cuda`，二进制体积、零拷贝 `mmap` 与功耗零变化；寄存器模板化消除栈溢出的写法可直接指导后续 Vulkan Subgroup 多 token 内核优化。
+    - **Raspberry Pi 5（`4×A76`）** 与 **Raspberry Pi 4B / Zero 2W（`micro` 档 `ARMv8.0 NEON`）**：`edge`/`micro` 交叉构建零受影响，`micro` 纯静态 ELF `≤ 2 MiB` 与生成路径零堆分配不变。
+
+## ADR-042：基于节点级 `nsys` 的 `mmvq_float` 2D 向量化、8-Warp FlashAttn、64B 合并 GDN 转置与无分支 `MMQ`/`MMVQ` 精调（2026-12-03）
+
+- **状态**：Accepted（2026-12-03）
+- **背景**：`ADR-041` 消除 `k=8` 断崖并将预填充拉升 `+54%–84%` 后，在 Colab NVIDIA L4 24GB 上执行节点级 `nsys --cuda-graph-trace=node` 剖析暴露出四处被主线性层掩盖的重大瓶颈：① `mmvq_float_f32`（`w_alpha`/`w_beta` `[48, 5120]` F32）在 `n_tok > 1` 时仅启 `12` 个 CTA 导致 `79%` SM 空转且存在 `__local_depot` 溢出（耗时 `14.43 ms/step`，预填充退回 8-CTA `wmma` 耗 `44 ms`）；② `flash_attn_gqa_f16_kv` 仅 4 warp 标量 `u16` 读取（`9.61 ms/step`、`62.6 ms/pp512`）；③ `gdn_recurrence_{step,batch}_f32` 沿 `s_dim` 以 `512B` 跨步读写 `[h_v, 128, 128]` 状态矩阵，GDDR6 扇区利用率仅 `12.5%`（`36.7 GB/s`）；④ `mmq_q8_1_gemm_bn64_f32` 在 `kb0` 内层存在 5 路运行时 `dtype` 分支且重复 `LDS` 加载 `A`/`B` 片段。此外，实机 `nsys` 实验证伪了两项误判：对大行数 `MMVQ`（`rows ≥ 5120`）在 `n_tok > 1` 启用 4-warp/行反因 CTA 爆炸与 6 KiB SMEM 屏障拖慢 `2.1×`；对 2 字节对齐的 `BlockQ4_0`（`18B`）/`BlockQ6K`（`210B`）做运行时 `addr & 3` 分支会因同 warp 奇偶块交替触发 50%/50% warp 分化串行（拖慢 `1.56×–1.80×`）。
+- **决策**：
+  1. **2D 分块 4-Warp 128-bit `mmvq_float_f32` 与小行数快路径（`crates/tm-cuda/kernels/cuda_ops.cu`、`crates/tm-cuda/src/kernels.rs`）**：
+     - 将 `mmvq_float_f32` 升级为 `grid = (rows, ceil(n_tok/16), 1)` 2D 分块 4-warp `float4`/`uint4`（`__ldg`）模板 `<1>/<2>/<4>/<8>/<10>/<16>`（单 6 KiB `partial` SMEM，0 溢出），并为 `rows ≤ 64 && cols ≥ 1024` 16B 对齐浮点矩阵绕开欠占用 `wmma`；1-warp 回退同样改为零溢出寄存器模板。
+  2. **8-Warp 128-bit `uint4` `flash_attn_gqa_f16_kv`**：
+     - 升级为 `__launch_bounds__(256, 2)`、`Block = (32, 8, 1)`，在 `(head_dim & 7) == 0 && head_dim <= 256` 16B 对齐下使用 `lane * 8` 128-bit `__ldg`（单条指令拉取 512B 连续 KV）+ 4× `__half22float2` + 全 256 线程合并写回；回退分支静态 `#pragma unroll 8` 消除 `__local_depot`。
+  3. **64B 合并访存 SMEM 转置 `gdn_recurrence_{step,batch}_f32`（`0-ULP` 严格逐位一致）**：
+     - 将 `gdn_recurrence_step_f32`（`qwen35_runner.rs`、`qwen4exp_runner.rs`）与 `gdn_recurrence_batch_f32`（`kernels.rs`）统一升级为 `Grid = (hv, ceil(dv_dim/16), 1)`、`Block = (32, 8, 1)`，在 `s_dim == 128 && col_base + 16 <= dv_dim` 下通过 `8.25 KiB` 无冲突 `smem_s[16][132]` 以 16 连续列（`64B` = 2 完整 GDDR6 sector）合并读写状态与快照，每 warp 处理双列复用 `q`/`k`/`decay` 且保持 `r=0..3` + `warp_reduce_sum` 完全相同的浮点规约顺序。
+  4. **编译期 `DTYPE` 特化 `mmq_q8_1_gemm_bn64_f32`、无分支 `__ldg` `load_i32_2b` 与 `n_tok > 16` `MMQ` 分界**：
+     - 将 `load_i32_2b` 保持 100% 无分支并改用只读缓存 `__ldg(&u[0..1])`，清除 `mmvq_q4_0`/`q8_0`/`q6_k` 与 `unpack_mmq_w_block` 的 `addr & 3` warp 分化分支；
+     - 保持 `MMVQ` 在 `n_tok > 1` 为 1-warp/行（`384 B` SMEM、`0` 屏障）并新增 `<10>` 模板，将 `use_mmq` 边界设为 `n_tok > MMVQ_MAX_TOK`（`n_tok ≥ 17` 切 `bn16`，`n_tok > 32` 切 `bn64`）；
+     - `mmq_q8_1_gemm_bn64_f32` 入口单次分发 `mmq_bn64_typed_loop<DTYPE>`（复用单份 `21.5 KiB` SMEM），`sm_80+` 提升 `A`/`B`/`dx` 片段至寄存器（减 `75%` 权重与 `50%` 激活 `LDS`），同步更新 `crates/tm-cuda/ptx/cuda_ops.ptx`（`sm_75`/`sm_80` 全部 12 目标内核 `0` 溢出、`0` `nvcc` 警告）。
+- **后果与全参考设备分析**：
+  - **Colab `NVIDIA L4 24GB`（`sm_89`）同机 A/B/C 实测（2026-12-03，详见 `docs/research/24-qwen38-27b-ubtree-l4-comparison.md` §8 与 `bench/results/nvidia-l4/2026-12-03-qwen38-27b-ubtree-adr042.json`）**：
+    - **7/7 `parity_cuda` 实机全绿**：新增 `parity_cuda_l1_adr042_coop4w_pipelined_mmq_and_flash_attn` 实机验证 64B 合并 GDN `step == batch` **`0-ULP`（vs FP64 `2.13e-8`）**、8-warp FlashAttn **`0.00e0`–`1.12e-7`**、2D `mmvq_float` **`1.12e-6`–`2.69e-6`**、`MMVQ` `nt=7..16` **`0.00e0`**、`bn16/bn64` `1.05e-5`–`2.20e-3`；真实 27B 模型下 `bench512`/`p_math` 全 8 组配置 100% 单一贪心哈希，全部 7 组投机配置四负载 100% 逐位一致。
+    - **节点级 `nsys` 实测加速**：`mmvq_float_f32` **`8.20×`**（`2,164 → 264 ms`）、`flash_attn_gqa_f16_kv` **`5.69×`**（`1,400 → 246 ms`）、`gdn_recurrence_step_f32` **`4.76×`**（`81.0 → 17.0 µs`）、`gdn_recurrence_batch_f32` **`2.54×`**（`1,711 → 673 ms`）、`mmq_q8_1_gemm_bn64_f32` **`-6.4%`**。
+    - **端到端突破**：**`tinymodel Pure` 全 4 负载首次反超 `llama.cpp b12937 CUDA`**（`15.47–15.62` vs `15.28–15.31 tok/s`，`+1.2%..+2.0%`，较 `ADR-041` `+8.3%..+16.7%`）；`MTP k=1` 升至 **`23.83–25.99 tok/s`（`+21.2%..+28.5%`）**，`MTP k=3` 升至 **`25.68–36.22 tok/s`（`+8.1%..+25.9%`）**；`UBTree Q8_0 k=6` 刷新全负载纪录（`36.62 / 32.24 / 30.39 / 19.85 tok/s`），`UBTree Q4_0 k=6` `bench512`/`p_json` 提速 `+16.8% / +11.1%`；全负载 Prefill 再提 `+9.6%..+15.6%`（`bench512` **`467.6 tok/s` = `2.01×` `ADR-040`**，短提示达 `llama.cpp UBTree` `95.0%–97.4%`）；冷加载保持 `4.50–5.08 s`（快 `llama.cpp` `1.30×–1.45×`）。
+  - **六类固定参考设备影响分析**：
+    - **独立 CUDA GPU 主机（`NVIDIA L4` / `RTX 4090` / `A100` / `Blackwell` / `Tesla T4`）**：全线 `sm_80+` 显卡自动获得全部 5 项加速，`sm_75`（T4 / 2080 Ti / T1000）同步受益于 2D 4-warp `mmvq_float`、8-warp 128-bit `flash_attn`、64B 合并 `gdn_recurrence` 与无分支 `__ldg` `load_i32_2b`。
+    - **Apple M4（16GB，macOS）**：无 CUDA 路径，`tm-metal` 零改动；GDN `16×132` 共享内存合并转置模式可直接复用于后续 Metal GDN 优化。
+    - **Google Pixel 8（Tensor G3，Android）** 与 **Rockchip RK3588（`4×A76 + 4×A55`，Linux SBC）**：端侧编译完全隔离 `tm-cuda`，二进制体积、零拷贝 `mmap` 与功耗零回退；8-warp 128-bit KV 向量化与 SMEM 状态转置思想同样适用于 Mali-G715 / Mali-G610 Vulkan 后端。
+    - **Raspberry Pi 5（`4×A76`）** 与 **Raspberry Pi 4B / Zero 2W（`micro` 档 `ARMv8.0 NEON`）**：`edge`/`micro` 交叉构建零受影响，`micro` 纯静态 ELF `≤ 2 MiB` 与生成路径零堆分配不变。
+
+## ADR-043：`qwen4exp` 上游 `llama.cpp #33626` 融合张量零拷贝切片、内置 `blk.40.nextn` MTP 按需挂载与 50–64 GiB 宿主 PLE 预缺页守卫（2026-12-04）
+
+- **状态**：Accepted（2026-12-04）
+- **背景**：社区发布的 `unsloth/Qwen4-35B-A3B-GGUF`（`Q8_0` 双分片共 `59.993 GB` / `55.873 GiB`，其中 Shard 2 为 `21.760 GB` / `20.266 GiB` 的 `per_layer_token_embd.weight` Engram 大表）采用上游 `llama.cpp #33626` `qwen4exp` 规范，与早期 `Strata` 分离张量格式存在三处关键差异：① 将 HyperConnections 下投影与注入（`hc_{attn,ffn}_down_inject.weight`）、QSA QKV+Gate（`attn_qkv_gate.weight`）以及 GDN Beta+Alpha（`ssm_beta_alpha.weight`，按 `qwen4exp.cpp:443,912` 为 **beta 在前、alpha 在后**）合并为单张融合张量；② 将 MTP 草稿层作为第 41 层（`blk.40`，`block_count = 41`、`nextn_predict_layers = 1`）直接内嵌于主模型 Shard 1，且其 `eh_proj [4096, 2048]` 拼接了 token embedding 与分组 HyperConnections 隐状态；③ 在 `50–64 GiB` 主机内存且零 Swap 的受限环境（如 Colab Tesla T4 `15 GB` VRAM + `50 GiB` RAM）下，启动期若盲目预缺页 `20.27 GiB` PLE Engram 会从 SSD 扫描整表并击穿主机页缓存，且默认挂载内置 `nextn` MTP 会挤占本就紧张的 15 GB 显存热专家槽位。
+- **决策**：
+  1. **零拷贝行切片兼容上游融合与非融合双布局（`crates/tm-models/src/qwen4exp.rs`）**：
+     - 在 `Qwen4ExpConfig` 增加 `nextn_predict_layers` 与 `recurrent_layers: Vec<bool>`，主干层数固定为 `n_layers = block_count - nextn_predict_layers`（`41 - 1 = 40`），并抽离 `Qwen4ExpModel::load_extra_block` 供按需加载 `blk.{n_layers}`。
+     - 新增零拷贝行切片辅助 `load_merged_or_pair` 并升级 `load_hc_weights`，透明适配 `hc_{attn,ffn}_down_inject.weight`、`attn_qkv_gate.weight` 与 `ssm_beta_alpha.weight`（严格保持 beta 在前、alpha 在后），同时 100% 保留既有分离张量模型的向后兼容。
+  2. **多 GiB PLE Engram `16 GiB` 主机内存余量守卫（`crates/tm-cuda/src/qwen4exp_runner.rs`）**：
+     - 当 PLE 权重 `≥ 4 GiB` 时，仅在主机可用物理内存扣除 PLE 体积后仍保留至少 `16 GiB` 安全余量时才执行启动预缺页；否则保持 `mmap` 零拷贝按需缺页，配合 `32,768` 槽 `ple_cache` 行缓存与逐层 `POSIX_FADV_DONTNEED`，杜绝 `50–64 GiB` 宿主启动抖动与 OOM。
+  3. **内置 `blk.40.nextn` MTP 按需挂载与 `512 MiB` 显存裕度预留（`qwen4exp_runner.rs`、`crates/tm-cuda/src/lib.rs`、`crates/tm-cli/src/main.rs`）**：
+     - 仅在显式启用 `--spec mtp` 时调用 `try_attach_builtin_nextn` -> `attach_upstream_nextn_mtp`（启用 `norm_hid_grouped = true` 走 `qwen4exp_hc_rms_norm_f32`、按行零拷贝拆分 `eh_proj` 为 `fc_emb` + `fc_hid`、支持 MTP MoE 自动卸载到 `DEVICEMAP` 与 `fadvise`），确保 `--spec off` Pure 模式零额外显存/内存开销；
+     - 当 `cfg.nextn_predict_layers >= 1` 时，将 `sibling_mtp_reserve` 从 `224 MiB` 提升至 `512 MiB`，避免 15 GB 显卡在 `--spec mtp` 下因 `cuGraphInstantiateWithFlags` 显存余量不足而 OOM。
+- **后果与全参考设备分析**：
+  - **Colab `NVIDIA Tesla T4 15GB`（`sm_75`，`50 GiB` 0-Swap RAM）实测验证（2026-12-04，详见 `docs/research/25-qwen4-35b-a3b-q8-t4-9engines-comparison.md` 与 `bench/results/nvidia-t4/2026-12-04-qwen4-35b-a3b-q8-9engines-comparison.json`）**：
+    - **0-ULP 与 Live CUDA 门禁全绿**：本地 `qwen4exp_upstream_33626_fused_layout_matches_unfused_0_ulp` 4-token 逐位 `0-ULP` 一致；T4 实机 `parity_cuda_l3_qwen4exp_adr043_upstream_fused_and_nextn_mtp` + `parity_cuda_l3_qwen4exp_multishard_ple_qsa_gdn_moe` **`2/2` 全绿（`10.68 s`）**；真实 `59.99 GB` 模型四负载 3 轮贪心哈希 100% 一致，且 `p_code` 前 `34+` token 与 `llama.cpp b12973` 完全一致。
+    - **10 大推理框架（含 `Strata v0.2.25`）同机实测全面领先**：`tinymodel --cuda` Pure 依托 `~88/256` 动态热专家 VRAM 缓存 + 互补 `DEVICEMAP` + `aux_stream` 重叠 + 零拷贝 Engram，四负载中位数达 **`216.22 / 77.21 / 86.97 / 79.07 tok/s`（Prefill）** 与 **`30.24 / 30.02 / 30.09 / 30.65 tok/s`（Decode，r3 峰值 `32.70 tok/s` / `118.04 GB/s`）**，全面领先手动最优调优的 `llama.cpp b12973 -ncmoe 27`（`115.13 / 23.03–29.50 pp`，`19.19–19.41 tg`）达 **`1.88×–3.35×`（Prefill）** 与 **`1.56×–1.58×`（Decode）**（领先 `-fit on` `1.95×–3.52×` / `1.63×–1.71×`），同时主机 RSS 仅 **`24.56 GiB`（比 `llama.cpp` 省 `11.41 GiB` / `-31.7%`）**、能效 **`0.68 tok/J`（`1.57×–1.76×`）**；`tinymodel MTP (k=1)` 仍领先 `llama.cpp MTP (-ncmoe 30)` **`1.58×–1.92×` Decode** 与 **`2.09×–3.56×` Prefill**；官方最新 **`Strata v0.2.25`（`0.1.73` CUDA 13，含原生 `sm_75` SASS）**实机被 `strata launch` `rc=5`（仅发布 `--geometry=flash_next` 48L/2560d，无 `strata-q4-lite`）、`iq_pack.py` `UnknownPreTokenizer('qwen4')`（`rc=1`）及非融合 `.pack` / 50 GiB 锁页约束拦截；其余 7 框架（`Ollama`、`Unsloth Python`、`LiteRT-LM`、`vLLM`、`SGLang`、`TokenSpeed`、`MLX-VLM`）均在 T4 实机探针中因多片 GGUF 导入、`sm_75` 硬件代差、`≥24–80 GB` 显存门槛或平台独占而被阻塞。
+  - **六类固定参考设备影响分析**：
+    - **独立 CUDA GPU 主机（`Tesla T4 15GB` 实测；`L4/4090 24GB`、`A100/H100/Blackwell 80–96GB`）**：全部 CUDA 显卡直接原生加载上游 `unsloth/Qwen4-35B-A3B-GGUF` 与内置 `blk.40` MTP；15–32 GB 卡默认推荐 `--spec off`（Pure）最大化热专家槽位，80 GB+ 全显存卡可零卸载启用 `--spec mtp` 兑现 `77%+` 草稿接受率红利。
+    - **Apple M4（16GB，macOS）**：`16 GB` 统一内存无法常驻 `59.99 GB` `Q8_0`，`tm-metal` 零改动无回归；`64 GB+` M3/M4 Max 可共享 `tm-models` 上游融合张量零拷贝解析。
+    - **Google Pixel 8（Tensor G3，Android）** 与 **Rockchip RK3588（`4×A76 + 4×A55`，Linux SBC）**：端侧 `8–32 GB` 内存不以 `60 GB` `Q8_0` 为主目标；`tm-models` 零拷贝行切片为纯安全 Rust（`#![forbid(unsafe_code)]`），端侧二进制体积、零拷贝 `mmap` 与功耗零回退。
+    - **Raspberry Pi 5（`4×A76`）** 与 **Raspberry Pi 4B / Zero 2W（`micro` 档 `ARMv8.0 NEON`）**：`edge`/`micro` 构建完全隔离 `tm-cuda`，`micro` 纯静态 ELF `≤ 2 MiB` 与生成路径零堆分配不变。
+
+## ADR-044：`Qwen4-35B-A3B Q8_0`（`qwen4exp`）节点级 `nsys` 驱动的 `P0 + P1` 深度优化与 Turing `sm_75` 共驻并发调度（2026-12-04）
+
+- **状态**：Accepted（2026-12-04）
+- **背景**：`ADR-043` 使 `tinymodel --cuda` Pure 在 Colab **NVIDIA Tesla T4 15GB（`sm_75`，`50 GiB` 0-Swap RAM）** 上以 `1.56×–3.35×` 全面领先 `llama.cpp b12973 -ncmoe 27`，但在节点级 `nsys profile --trace=cuda --cuda-graph-trace=node` 剖析中暴露出五处可无损消除的瓶颈：① `mmvq_q8_0_q8_1` 对 `output.weight`（`248,320 × 2048`）误走 `coop_4w` 引发 `248,320`-CTA 屏障风暴（单步 `3.73 ms`，仅用到 T4 带宽的 `45%`）；② 上游 `#33626` 融合张量（`hc_down_inject`、`attn_qkv_gate`、`ssm_beta_alpha`）在 CUDA 端被拆成多次发射，令单步 `mmvq_q8_0` 高达 `397` 次；③ Pure 模式（`--spec off`）仍为未启用的 MTP 预留显存且无 profile 时盲选前 `0..cache_slots` 专家，令 `moe_stage_decode_misses` 占 `19.5%`；④ Prefill 阶段 `moe_stage_miss_wave`（`24.5%`）在 `main_stream` 与 `wmma_moe_grouped_filtered_f32`（`11.6%`）完全串行，且 `wmma` 庞大的 FP16 SMEM 独占 T4 的 40 个 SM 阻碍线程驱动零拷贝波次在 `aux_stream` 上共驻并发；⑤ `moe_indexed_*` 缺少 `__ldg` 只读缓存修饰与高行数 `NR=2` 复用。
+- **决策**：
+  1. **`mmvq_q8_0_q8_1` 黄金分界线 `rows ≤ 16384`（`crates/tm-cuda/kernels/cuda_ops.cu`、`crates/tm-cuda/src/kernels.rs`）**：
+     - 将 `Q8_0` 的 `coop_4w`（4-warp/行）条件精确约束为 `n_tok == 1 && cols >= 1024 && (rows <= 16384 || cols >= 8192)`：保持全部 `2048..12288` 行层内投影的高速 `4-warp` 合并访存，同时令 `output.weight`（`248,320 > 16384`）切换为 `1-warp/row`（CTA 数从 `248,320` 压降 `4×` 至 `62,080`，`output.weight` 延迟直降 `-414 µs/tok`）。
+  2. **上游 `#33626` 融合单次发射与 `0-ULP` `gdn_dual_ba_q8_0_gates_step_f32`（`cuda_ops.cu`、`kernels.rs`、`qwen4exp_runner.rs`）**：
+     - 对物理连续的 `hc_down_inject`、`wqkv_z`、`wqkv_all` 合并为单次线性投影发射，并新增 `gdn_dual_ba_q8_0_gates_step_f32` 单核融合 30 层 GDN 的 `w_alpha`/`w_beta` `Q8_0 × Q8_1` 投影与 softplus/sigmoid 门控（每步 `90 → 30` 次发射，`0-ULP` 逐位一致），整体将 `mmvq_q8_0_q8_1` 发射次数压缩 **`-47.8%`**（`58,004 → 30,264`）、`mmvq_float_f32` 压缩 **`-44.2%`**（`16,500 → 9,200`）。
+  3. **Pure 模式显存回收 + 路由器 L2 静态优先级排名 + `moe_indexed` 分化调优（`qwen4exp_runner.rs`、`llama_runner.rs`、`tm-cli/src/main.rs`、`cuda_ops.cu`）**：
+     - `Qwen4ExpCudaRunner::from_model` 显式接收 `want_spec: bool`，Pure 模式释放 MTP 预留池（使用 `608 MiB` 图实例化保护垫防止 2 MiB slab 碎片 OOM），每层额外回收 `+4` 个常驻热专家槽位；无 profile 时按 `gate_inp`（路由权重）行 L2 范数降序做静态热专家初选，配合 Prefill `max_swaps = 20, hyst = 16` 晋升策略，将 `moe_stage_decode_misses` 总耗时压降 **`-25.3%`**（中位数 **`-42.9%`**）；
+     - 经实机 `nsys` 消融验证：`moe_indexed_dual_gu_act_impl`（`n_ff_exp = 512`）保持 `NR=1 + __ldg`（避免 `NR=2` 将 Grid.x 砍半引发 `sm_75` 占用率劣化 `+250.6 ms`），而 `moe_indexed_gemv_q8_1_impl`（`down_exps`, `rows = 2048`）启用 `NR=2 + __ldg`。
+  4. **小 SMEM 自适应 `tile_n=8/16` 原生 INT8 `dp4a` `mmq_moe_grouped_q8_0_q8_1_f32` + 零额外显存 `2 × 32` 乒乓 `aux_stream` 波次暂存（`cuda_ops.cu`、`kernels.rs`、`driver.rs`、`llama_runner.rs`）**：
+     - 将既有 `64`-槽 `prefill_stage` 零开销对半切分为 `2 × 32` 乒乓双缓冲，搭配 `CudaEvent`（`stage_ready[2]` / `compute_done[2]`）与 `aux_stream` 异步重叠 `moe_stage_miss_wave` 与计算；
+     - 新增 `__launch_bounds__(128, 4)`、`~9 KiB` SMEM 的 `mmq_moe_grouped_q8_0_q8_1_f32` 与自适应 `moe_build_expert_buckets_tiled_u32`（`n_tok < 128` 选 `tile_n = 8`，`≥ 128` 选 `tile_n = 16`）：相比独占 SMEM 的 FP16 `wmma_moe_grouped`，极小 SMEM 允许线程驱动的 `aux_stream` `moe_stage_miss_wave` 在 Turing 40 个 SM 上真正共驻并发，端到端 `bench512` 预填充净胜 `+25 tok/s`。
+- **后果与全参考设备分析**：
+  - **Colab `NVIDIA Tesla T4 15GB`（`sm_75`，`50 GiB` 0-Swap RAM）三轮消融与验收实测（2026-12-04，详见 `docs/research/26-qwen4-35b-a3b-t4-optimization-roadmap.md` §5 与 `bench/results/nvidia-t4/2026-12-04-qwen4-35b-a3b-q8-adr044-ab.json`）**：
+    - **全栈对齐门禁全绿**：`sm_75` PTX/cubin 全部新增核 `0` 寄存器溢出；T4 真机 `parity_cuda_l1_adr044_qwen4exp_p0_p1_kernels`（`1-warp/row` `16640×2048`、`coop_4w` `2048×2048` & `260×8192`、`gdn_dual_ba`、`moe_indexed` 及 `3` 波乒乓 `mmq_moe_grouped` 均通过 `0-ULP` 与 `7.45e-7–1.32e-5` FP64 精度校验）与 `2/2` `parity_cuda_l3_qwen4exp` 全部通过（`3/3`）。
+    - **同机 4 负载 × 3 轮 A/B 实测全面刷新纪录**：
+      - `bench512`（488t）：Prefill 从 `216.22 / 219.18` 提至 **`249.84 / 256.80 tok/s`（`+15.5% / +17.2%`，领先 `llama.cpp -ncmoe 27` `2.23×`）**；Decode 从 `30.24 / 30.24` 提至 **`32.28 / 32.39 tok/s`（`+6.7% / +7.1%`，领先 `1.69×`）**；
+      - 短提示 `p_code` / `p_math` / `p_json`：Prefill 提至 **`82.30 / 88.96`**、**`92.65 / 100.58`**、**`86.40 / 90.44 tok/s`（`+6.5%–9.3%`，最高领先 `llama.cpp` `3.86×`）**；稳态 `r3` Decode 提至 **`31.93 / 34.14 / 32.73 tok/s`**（`p_math` 中位数 `+5.8%`、峰值达 `1.77×` `llama.cpp`）；
+      - 内存与能效：峰值 VRAM `14,881 MiB`（`0` OOM），峰值 Host RSS 从 `24.56` 再降至 **`23.17 GiB`（`-1.39 GiB`，比 `llama.cpp` 省 `12.80 GiB` / `-35.6%`）**，平均功耗从 `44.54 W` 降至 **`39.89 W`（能效跃升至 `0.81 tok/J` = `2.13×` `llama.cpp`）**；MTP 冒烟 `14,687 MiB` 零 OOM（`p_code_mtp_r2`: `82.60 pp / 30.49 tg`）。
+  - **六类固定参考设备影响分析**：
+    - **独立 CUDA GPU 主机（`Tesla T4 15GB` 实测；`L4/4090 24GB`、`A100/H100/Blackwell 80–96GB`）**：全系 `sm_75+` 显卡自动继承 `output.weight` 去屏障风暴、融合 GDN 门控、`NR=2` `down_exps`、路由器静态热排名与 `2 × 32` 乒乓并发分组 MoE 预填充；T4 15GB 已落地验收，`L4/4090` 与 `80 GB+` 卡在 `Q8_0` 大 MoE 上同样直接受益。
+    - **Apple M4（16GB，macOS）**：改动严格限定于 `tm-cuda` 与 `tm-cli` CUDA 传参，`tm-metal` 零改动无回归，`12–22 W` 功耗与 `Gemma 4 E2B` `52.3 tok/s` 保持不变。
+    - **Google Pixel 8（Tensor G3，Android）** 与 **Rockchip RK3588（`4×A76 + 4×A55`，Linux SBC）**：端侧编译完全隔离 `tm-cuda`，二进制体积、零拷贝 `mmap` 与 `<5 W` / `6.5–9.5 W` 功耗包络零回归；`coop_4w` 行数分界与小 SMEM 并发共驻原则可直接复用至后续 Vulkan Subgroup 优化。
+    - **Raspberry Pi 5（`4×A76`）** 与 **Raspberry Pi 4B / Zero 2W（`micro` 档 `ARMv8.0 NEON`）**：`edge`/`micro` 交叉构建零受影响，`micro` 纯静态 ELF `≤ 2 MiB`、`0` 条 `sdot`/`smmla` 指令及生成路径零堆分配不变。
+
+## ADR-045：单块连续 `DEVICEMAP` Arena 单遍顺序分流 `pread64` 加载与缺失感知自适应投机门控（`P2-1 + P2-2`，2026-12-04）
+
+- **状态**：Accepted（2026-12-04）
+- **背景**：`ADR-044` 在 Colab Tesla T4 15GB 上将 `Qwen4-35B-A3B Q8_0` 推理吞吐推至 `256.80 tok/s` Prefill / `34.14 tok/s` 峰值 Decode 后，仍残留两项可工程化解决的系统级痛点：① `40` 层稀疏 MoE 加载时逐子张量执行 `120` 次串行 `cuMemHostAlloc(DEVICEMAP)` IOMMU 锁页、`120` 次单线程 `Vec<u8>` 堆拷贝（`~11.5 GiB` 可分页中转）与约 `933` 万次 `4 KiB` `mmap` 用户页表缺页，且引入 `ADR-044` 路由器 L2 范数重排后，若按重排索引分两遍随机 `pread64` 会将云盘带宽从 `221.3 MiB/s` 顺序读劣化至 `186.7 MiB/s` 随机读（`193.03 s`）；② 15–24 GB 混合卸载卡上 `SpecController` 沿用全显存稠密模型先验（`14%` 验证开销），导致 `--spec auto` 在低接受率负载上过度探测拖慢解码，且外部/内置 MTP 层若未强制零显存专家槽与合理双图共存裕度会挤占主干 GDDR6 或在 `cuGraphInstantiateWithFlags` 处 OOM。
+- **决策**：
+  1. **单块连续 `CudaHostMappedArena` 与零堆分配单遍升序分流加载（`crates/tm-cuda/src/driver.rs`、`crates/tm-cuda/src/llama_runner.rs`、`crates/tm-cuda/src/qwen4exp_runner.rs`）**：
+     - 新增 `CudaHostMappedArena`（整模型冷专家池仅执行 **1 次** `cuMemHostAlloc(DEVICEMAP)` + **1 次** `cuMemFreeHost`），`CudaBuffer` 持有 `Option<Arc<CudaHostMappedArena>>` 256B 对齐原子子切片（`Drop` 仅在最后一个 `Arc` 释放时回收整块 Arena）；新增免零填充 `alloc_pinned_uninit` 供复用 `CudaPinnedBuffer`（`~105 MiB`）执行真异步 PCIe DMA；
+     - 在 `upload_moe_experts_and_cache` 中提前构造 `slot_of_exp_host` 双射路由表，新增 `load_compact_moe_proj_single_pass`：将 `0..ne` 拆为 `≤ 4` 个连续升序条带并由持久化 `ThreadPool` 并行以严格升序偏移 `e = e_start..e_end` 执行 `pread64`（`FileExt::read_exact_at`），**单遍顺序读盘**同时把热专家分流写入 `CudaPinnedBuffer`（随即 `copy_from_pinned_async` 上传 GDDR6）、冷专家分流写入 `CudaHostMappedArena`，彻底消除两遍随机寻道、阻塞式 `POSIX_FADV_WILLNEED`、`9.33M` 次 `mmap` PTE 缺页与 `11.5 GiB` 临时 `Vec<u8>` 分配。
+  2. **零挤占 `DEVICEMAP` MTP 与缺失感知自适应 `SpecController`（`qwen4exp_runner.rs`、`crates/tm-runtime/src/spec.rs`、`crates/tm-cli/src/main.rs`）**：
+     - 在 `attach_upstream_nextn_mtp` 与 `attach_mtp_gguf` 中，当主干存在 `host_offloaded_moe_layers > 0` 时强制 MTP 稀疏专家 `100%` 驻留单块 `DEVICEMAP`（`cache_slots = 0`），同时融合 MTP 的 `wqkv_all` / `idx_qk_proj`（`-4` 次发射/草稿步），并在卸载卡将 `sibling_mtp_reserve` 精确设为 `480 MiB` 以保证 `decode_graphs` + `verify_graphs` 双图共存零 OOM；
+     - 在 `tm-runtime/src/spec.rs` 新增 `SpecController::new_with_offload(max_draft, offloaded_moe)`（`SpecController::new` 保持 100% 向后兼容）：卸载 MoE 模式下启用真实 PCIe 先验（`ema_mtp_overhead_per_tok = 0.58`、`ema_mtp_draft_ratio = 0.14`、`probe_interval = 48`），`SpecMode::Auto` 仅以 `k=1` 探测 `2` 步（且在 `tm-cli` 中跳过首步图捕获耗时污染）即在净收益 `< 5%` 时自动熔断回退至纯 `CudaGraph`；`tm-cli` 在全显存卡（`host_offloaded_moe_layers == 0`）上 `--spec auto` 自动挂载内置 `blk.40.nextn` MTP，而在 15–24 GB 卸载卡上无 `--mtp` 时自动走零 MTP 权重 `SuffixDrafter`。
+- **后果与全参考设备分析**：
+  - **Colab `NVIDIA Tesla T4 15GB`（`sm_75`，`50 GiB` 0-Swap RAM，`221.3 MiB/s` `pd-standard` 云盘）实测验收（2026-12-04，详见 `docs/research/26-qwen4-35b-a3b-t4-optimization-roadmap.md` §6 与 `bench/results/nvidia-t4/2026-12-04-qwen4-35b-a3b-q8-adr045-p2.json`）**：
+    - **全栈对齐门禁全绿**：T4 真机 `parity_cuda_l1_adr045_arena_pread_and_offload_spec`（`0.52 s`，单块 Arena + `pread64` + 复用 `CudaPinnedBuffer` 相对旧版 `mmap` 解码与预填充均为 **`0-ULP` 逐位一致**，36 子张量 RAM-cached 实测 `1.88 vs 1.78 GiB/s`）+ `2/2` `parity_cuda_l3_qwen4exp`（`9.61 s`）+ `tm-runtime` `spec_controller` 单测全绿。
+    - **冷加载跑满云盘物理上限**：`59.99 GB` `Q8_0` 驱逐页缓存冷加载从 `ADR-045` v1 双遍乱序的 `193.03 s` 压降至 **`147.20 s`（`-45.83 s` / `1.31×`）**，并快于无热排序的 `ADR-043`（`160.31 s`，`-13.11 s` / `1.09×`），等效 `247.7 MiB/s` 跑满 Colab 云盘硬件上限；外挂 `2.01 GB` MTP 总加载仅 `158.57 s`（增量 `11.37 s`）；在本地 PCIe Gen4 NVMe 主机（`3.5–7.0 GB/s`）上可消除云盘瓶颈直接释放多 GB/s 加载能力。
+    - **自适应投机零 OOM 验证**：`--spec auto`（无 MTP）峰值 `14,763 MiB` 零 OOM（`p_json_auto_r2 = 30.35 tok/s` 哈希 100% 一致）；`--mtp --spec auto/mtp` 双图共存稳定 `14,687 MiB` 零 OOM，`auto` 仅探测 `4` 次即触发 `48` 步冷却（`96.9%` 步回归纯 `CudaGraph`），`pp` 达 `81.60 / 86.58 tok/s`（快于强制 `mtp` `77.29 / 83.43`）。
+  - **六类固定参考设备影响分析**：
+    - **独立 CUDA GPU 主机（`Tesla T4 15GB` 实测；`L4/4090 24GB`、`A100/H100/Blackwell 80–96GB`）**：全系 CUDA 显卡直接受益于单块 `DEVICEMAP` Arena、单遍升序 `pread64` 与自适应 `SpecController`；15–24 GB 卡 `--spec auto` 零 OOM 自动熔断，80 GB+ 全显存卡 `--spec auto` 自动启用内置 `blk.40.nextn` MTP。
+    - **Apple M4（16GB，macOS）**：`tm-runtime` 为纯安全 Rust、`tm-metal` 零改动无回归，`12–22 W` 功耗与 `Gemma 4 E2B` `52.3 tok/s` 不变。
+    - **Google Pixel 8（Tensor G3，Android）** 与 **Rockchip RK3588（`4×A76 + 4×A55`，Linux SBC）**：端侧编译完全隔离 `tm-cuda`，二进制体积、`mmap` 零拷贝与 `<5 W` / `6.5–9.5 W` 功耗包络零回退。
+    - **Raspberry Pi 5（`4×A76`）** 与 **Raspberry Pi 4B / Zero 2W（`micro` 档 `ARMv8.0 NEON`）**：`edge`/`micro` 构建完全隔离 `tm-cuda`，`micro` 纯静态 ELF `≤ 2 MiB`、`0` 条 `sdot`/`smmla` 指令及生成路径零堆分配不变。
+
+## ADR-046：跨后端 `#33626` 单次派发与 `UD-Q4_K_XL` / `--kv-type q8_0` 甜点档全栈内核优化（`P3-1 + P3-2`，2026-12-04）
+
+- **状态**：Accepted（2026-12-04）
+- **背景**：完成 `ADR-044`（`P0+P1`）与 `ADR-045`（`P2`）后，路线图最后阶段 `P3` 聚焦两类跨平台与量化档位瓶颈：① CPU 跨平台前向（`tm-models/src/qwen4exp.rs`）仍将上游 `#33626` 融合张量拆为两次 `matvec_f32`，每 token 多出 `140` 次输入激活量化与 `ThreadPool` 双屏障唤醒；② 扫描 `unsloth/Qwen4-35B-A3B-GGUF` `UD-Q4_K_XL`（`36.24 GB`）暴露四处 CUDA 瓶颈与边界缺陷：`Q6_K`/`Q5_K`/`Q4_K` `output.weight`（`248,320` 行）仍触发 `coop_4w` 屏障风暴、`moe_indexed_gemv_q8_1` 的 `NR=2` 与 `mmq_moe_grouped` 仅支持 `Q8_0`（导致 K-quant 预填充回落大 SMEM FP16 `wmma` 阻塞 `aux_stream`）、`--kv-type q8_0` 在 QSA 层回落 5 核拆分与单 CTA 16-head 注意力、以及 `cuMemAlloc` 2 MiB 物理页对齐未被计入 `total_state_bytes` 导致紧边界卡 `--kv-type q8_0` 触发 5 MiB OOM。
+- **决策**：
+  1. **跨后端 `#33626` 单次派发（`crates/tm-models/src/qwen4exp.rs`，100% safe Rust `#![forbid(unsafe_code)]`）**：
+     - 保留零拷贝 `down_inject`、`wqkv_gate`、`w_beta_alpha` 可选融合视图，在 `Qwen4ExpState` 加载期预分配连续输出切片（`hc_lo` 扩容至 `hc_lr + hc`、`qkv_buf` 扩容至 `conv_dim + d_inner`、新增 `ba_buf` 长度 `2 * hv`），无活跃 LoRA 时以单次 `matvec_f32` 完成融合投影（每 token 省 `140` 次量化与线程池屏障，零堆分配、`0-ULP` 逐位一致）。
+  2. **K-quant `MMVQ`/`MoE` 与 `Q8_0-KV` CUDA 内核全栈补齐（`crates/tm-cuda/kernels/cuda_ops.cu`、`kernels.rs`、`llama_runner.rs`、`qwen4exp_runner.rs`）**：
+     - 为全部 K-quant 与低比特 `mmvq_*_q8_1` 加上 `(rows <= 16384 || cols >= 8192)` 守卫与 `<1>` 单 token 模板分支；
+     - 在 `moe_indexed_gemv_q8_1{_staged}` 新增 `DTYPE_Q6_K`/`Q5_K`/`Q4_K` `NR=2 + __ldg` 双行寄存器复用，并在 `moe_indexed_dual_gu_act` `Q4_K`/`Q5_K` 分支加 `__ldg`；
+     - 新增 `mmq_moe_grouped_kquant_q8_1_f32`（`BM = 8`、`4.74 KiB` SMEM、`__launch_bounds__(128, 4)`、自适应 `tile_n = 8 / 16`、`0` 溢出），支持 `{Q8_0, Q4_K, Q5_K, Q6_K}` 混合层统一走原生 INT8 `dp4a` 分组预填充 + `2 × 32` 乒乓 `aux_stream` 并发共驻；
+     - 新增 `qwen4exp_qsa_prep_qkv_q8_0_f32`（5 合 1 消除 `+40` 次发射/tok、`0-ULP` 对齐 `write_kv_cache_q8_0`）与 `qwen4exp_qsa_sparse_attn_q8_0_split_kv`（`8-Split` 128 CTA 铺满 T4 40 SM + `__ldg` 复用 `merge_f32`），并在 `qwen4exp_runner.rs` 对 `≥ 2 MiB` 单个 `kv_layer_bytes` 按 `2 MiB` 向上对齐计入显存预算；双 PTX（`compute_75`/`compute_80`）全部新增核 `0` 寄存器溢出。
+- **后果与全参考设备分析**：
+  - **Colab `NVIDIA Tesla T4 15GB`（`sm_75`，`50 GiB` 0-Swap RAM）实测验收（2026-12-04，详见 `docs/research/26-qwen4-35b-a3b-t4-optimization-roadmap.md` §7 与 `bench/results/nvidia-t4/2026-12-04-qwen4-35b-a3b-ud-q4kxl-p3.json`）**：
+    - **全栈门禁全绿**：`tm-models` `qwen4exp` release 与 `TM_FORCE_ISA=generic` `2/2` 全绿（`1T/4T`、`F32/Q8_0`、`F16/Q8_0-KV` 均 `0-ULP`，4T `Q8_0` 提速 **`1.18×`**）；Colab T4 `parity_cuda_l1_adr046_ud_q4kxl_and_q8_kv_kernels`（`0.61 s`，`mmvq_q{4,5,6}_k`、`NR=2`、`mmq_moe_grouped_kquant` 乒乓波次、`qsa_prep_qkv_q8_0`、`8-Split Q8_0 KV` 均通过 `0-ULP` 与 `9.69e-8–6.03e-5` 精度校验）+ `2/2` `parity_cuda_l3_qwen4exp`（`9.92 s`）全部通过（`3/3`）。
+    - **`UD-Q4_K_XL`（`36.24 GB`）同机全面大胜 `llama.cpp b12973 CUDA`（`-ncmoe 19`，`-ncmoe 17/18` OOM）**：
+      - Pure `F16-KV`：`bench512` **`280.22 / 289.68 pp`**（`1.14×`）、**`42.18 / 42.18 tg`**（**`1.59×`** `26.51`，冷首轮 `r1=39.55`）；短提示 `p_code`/`p_math`/`p_json` `pp` 达 **`127.98–146.95 tok/s`（`2.07×–2.46×`）**、`tg` 达 **`39.26–40.46 tok/s`（`1.50×–1.55×`）**；平均功耗 `40.05 W`，能效首次突破 **`1.05 tok/J`（`2.19×` `llama.cpp -ncmoe 19` `0.48 tok/J`）**；驱逐冷加载 `109.38 s`；峰值 VRAM `14,831 MiB`、`Private Dirty` 仅 **`9.35 GiB`**（`Q8_0-KV` RSS 仅 `18.96 GiB`，比 `llama.cpp` 省 **`5.10 GiB`**）；
+      - `--mtp`（外挂 `2.01 GB` MTP，`14,665 MiB` 零 OOM）首次在 15 GB T4 兑现净正加速：`p_code`/`p_math`/`p_json` 稳态解码提至 **`42.13 / 43.70 / 43.46 tok/s`（`+4.1%` 至 `+9.0%` vs Pure，`1.60×–1.61×` `llama.cpp`）**；
+      - `Q8_0` `--kv-type q8_0` 零 OOM（`14,881 MiB`）且反超 `ADR-044` `F16-KV`：`bench512 tg = 33.49 tok/s`（`+3.4%`，`0.84 tok/J` = `2.21×` `llama.cpp`）、`p_math tg = 34.32 tok/s` 刷新 `Q8_0` 纪录。
+  - **六类固定参考设备影响分析**：
+    - **独立 CUDA GPU 主机（`Tesla T4 15GB` 实测；`L4/4090 24GB`、`A100/H100/Blackwell 80–96GB`）**：全系 `sm_75+` 显卡全面受益于 K-quant `1-warp/row`、`NR=2`、原生 `dp4a` 分组预填充与 `8-Split Q8_0 KV`；T4 15GB 以 `9.35 GiB` 私有脏内存实现 `42–43.7 tok/s` 与 `1.05 tok/J`，`L4/4090 24GB` 可近似全显存常驻 `UD-Q4_K_XL` 并满速跑 MTP。
+    - **Apple M4（`16 GB` macOS / `64 GB+` M4 Max）**：`P3-1` `tm-models` CPU 单次派发直接提速 `qwen4exp`（4T `1.18×`，`0-ULP`），`tm-metal` 零改动无回归（`Gemma 4 E2B` `52.3 tok/s`，`12–22 W`）。
+    - **Google Pixel 8（Tensor G3，Android）** 与 **Rockchip RK3588（`4×A76 + 4×A55`，Linux SBC）**：`P3-1` 为纯安全 Rust 且预分配缓冲零堆分配，减少 `tm-cpu` 双屏障唤醒次数（利好 `32 GB` RK3588 运行 MoE，`6.5–9.5 W`），端侧构建完整隔离 `tm-cuda`，Pixel 8 `<5 W` / `1.47 GiB` RSS 零回归。
+    - **Raspberry Pi 5（`4×A76`）** 与 **Raspberry Pi 4B / Zero 2W（`micro` 档 `ARMv8.0 NEON`）**：Pi 5 同步受益于 `P3-1` CPU 单次派发，`micro` 构建完整隔离 `tm-cuda`，纯静态 ELF `≤ 2 MiB`、`0` 条 `sdot`/`smmla` 指令及生成路径零堆分配不变。
+
+## ADR-047：`Qwen4-35B-A3B Q8_0` Blackwell 全显存三阶段优化（`B-P0 → B-P2`：Split-K `MMQ`、Tensor Core 融合分组 MoE、图化链式 MTP 与 6 路 `0-ULP` 确定性，2026-12-04）
+
+- **状态**：Accepted（2026-12-04）
+- **背景**：在 `NVIDIA RTX PRO 6000 Blackwell Server Edition`（`96 GB` GDDR7 `1,792 GB/s`、`188 SMs`、`sm_120`）上完成 `Qwen4-35B-A3B Q8_0`（`59.99 GB`）十大推理框架同机对比与 `nsys` 节点剖析（`docs/research/27-qwen4-35b-a3b-q8-blackwell-comparison-and-roadmap.md`）后，定位到三类全显存瓶颈：① Prefill 阶段 `hc_down`/`hc_inject` 未融合且落入 `BM=128, BN=64` `mmq_q8_1_gemm_bn64_f32`（`p_code 49t` 仅发 `1–2` CTA 令 `99%` SM 空转），`mmq_moe_grouped_q8_0_q8_1_f32` 仍走标量 `dp4a` 且 `gate`/`up`/`SwiGLU+Q8_1` 分 3 核落地，F32 路由/索引头回落 8-CTA `wmma_gemm_mixed`；② `MTP k=2/3` 阶段 `mmvq_q8_0_q8_1` 仅对 `n_tok=1` 启用 `coop_4w`（既导致 `w=2..4` 窄矩阵 SM 欠饱和，又破坏 `w=1` 与 `w=2..4` 的浮点归约顺序确定性），同时 `encode_mtp_chunk` 未捕获 CUDA Graph、拒绝回放多 `cuStreamSynchronize` 且 `SpecController::record_mtp_verify` 在 `draft_ns==0` 时仍保留 `0.08*k` 双重成本计费；③ 纯解码阶段 `hc_combine` 与下层 `hc_rms_norm_quant_q8_1` 存在 `79` 对可零损失融合的胶水核。
+- **决策**：
+  1. **`B-P0` 全显存 Prefill 高占用 Tensor Core 与 `#33626` 全批次融合（`cuda_ops.cu`、`kernels.rs`、`llama_runner.rs`、`qwen4exp_runner.rs`）**：
+     - 新增确定性块内 4-Warp Split-K INT8 Tensor Core GEMM `mmq_q8_1_gemm_bm32_bn16_k4_f32`（`BM=32, BN=16`、`10.75 KiB` SMEM、K 循环内仅 `__syncwarp()` 无 CTA 栅栏、尾声固定顺序 `((w0+w1)+w2)+w3` 零 `atomicAdd`、覆盖 `Q4_0/Q4_1/Q8_0/Q4_K/Q5_K`），在 `w.rows <= 512 || (n_tok > 32 && bn64_ctas * 2 < sm_count)` 时自动派发，兼顾 `p_code 49t` 满 SM 饱和与 `bench512` 宽矩阵 `BN=64` 高权重复用；
+     - 在 `mmq_moe_grouped_q8_0_impl<8/16>`（`#if __CUDA_ARCH__ >= 800`）以直接寄存器加载的硬件 `mma.sync.aligned.m16n8k32.s8`（`0` 权重 SMEM、`4×` 更少累加寄存器）替代标量 `dp4a`，并新增全显存融合双门控核 `mmq_moe_grouped_dual_gu_swiglu_q8_0_q8_1_f32`（单次读 `smem_xq` 直出 `SwiGLU -> BlockQ8_1` 到 `exp_xq`，消除 `560 MiB/pass` F32 往返与 `swiglu_quantize_q8_1_f32`）；
+     - 新增 `qwen4exp_split_lo_inject_silu_quant_q8_1_f32` 与步长化 `qwen4exp_qsa_prep_qkv_{f16,q8_0}_f32` / `qwen4exp_qsa_idx_prep_pool_f32`（`idx_q_out` 写独立缓冲零写后读竞争），将 `hc_down_inject`、`wqkv_all`、`idx_qk_proj`、`hc_rms_norm_quant_q8_1` 与 `sigmoid_gate_mul_quantize_q8_1` 融合全部延伸至 `n_tok = 1..512`，并放宽 `small_row_float_2d` 覆盖 `w.rows <= 512` 欠饱和 F32 路由/索引投影（T4 `host_offloaded_moe_layers > 0` 显存预算零增加）。
+  2. **`B-P1` 独立 `mmvq_q8_0_coop4w_q8_1`（`48` 寄存器）、全图捕获 `draft_graphs`/`rollback_graphs` 与 `SpecController` 修复（`cuda_ops.cu`、`kernels.rs`、`qwen4exp_runner.rs`、`crates/tm-runtime/src/spec.rs`）**：
+     - 保持 `mmvq_q8_0_q8_1` 单 token `coop_4w` 精简（`384 B` SMEM、`0` 溢出），拆分独立多 token 4-warp 协作核 `mmvq_q8_0_coop4w_q8_1`（仅 **`48` 寄存器、`1,536 B` SMEM、`0` 溢出**，严格复刻 `s += partial[0] + partial[1] + partial[2]` 归约结合顺序），使 `n_tok = 1..4` 在 `rows <= 16384 || cols >= 8192` 下达成 **`0-ULP` 逐位一致**；
+     - 扩展 `shexp_dual_q8_0_swiglu_step_f32` 支持 `blockIdx.y = tok`（`n_tok = 1..4`）；为 `CudaQwen4Mtp` 新增 `mtp_pos_buf` 与懒捕获 `draft_graphs[n_fix][dmax - 1]`（单次 `cuGraphLaunch` 覆盖修复+链式草稿全流程），为 `Qwen4ExpCudaRunner` 新增 `rollback_graphs[committed - 1]` 并删除 `verify_window_greedy` 末尾两处冗余 `ctx.synchronize()`；
+     - 修正 `SpecController::record_mtp_verify` 在合并计时（`draft_ns == 0 && verify_ns > 0`）时将 `ema_mtp_draft_ratio` 置 `0.0`，消除双重成本计费。
+  3. **`B-P2` 胶水融合与高 SM 波次均衡（`cuda_ops.cu`、`llama_runner.rs`、`qwen4exp_runner.rs`）**：
+     - 新增 `0-ULP` `qwen4exp_hc_combine_rms_norm_quant_q8_1_f32` 融合层内及跨层（含 `hc_head`）`79` 对 `hc_combine + hc_rms_norm_quant_q8_1`；
+     - 新增 `0-ULP` `moe_router_topk_quant_q8_1_f32`（用于 `n_tok >= 16` 预填充，解码保留早期 `aux_stream` 共享专家重叠）与 `moe_indexed_dual_gu_act_nr2_q8_0_f32`（当 `ceil(n_ff/8) * rows_slots >= 4 * sm_count` 即 `n_tok >= 2` 时启用，保持 `n_tok=1` `NR=1` 波次满载）；双 PTX（`compute_75`/`compute_80`）全部新增核 `0` 寄存器溢出。
+- **后果与全参考设备分析**：
+  - **Colab `NVIDIA RTX PRO 6000 Blackwell 96GB`（`sm_120`）实测验收（2026-12-04，详见 `docs/research/27-qwen4-35b-a3b-q8-blackwell-comparison-and-roadmap.md` §7 与 `bench/results/rtx_pro_6000_blackwell/2026-12-04-qwen4-35b-a3b-q8-adr047-ab.json`）**：
+    - **全栈门禁与 6 路端到端 128-token 确定性全绿**：`sm_120` `5/5` `parity_cuda`（`adr047` + `adr046` + `adr044` + `2/2 l3_qwen4exp`）与 `tm-runtime` 单测全部通过；真实 `59.99 GB` `Qwen4-35B-A3B Q8_0` 在 `pure_q8kv`、`mtp_builtin_k1/k2/k3`、`mtp_ext_k3`、`spec_auto_k3` **6 组模式**下全 4 负载 128-token 贪心哈希 **100% 逐位一致**（`bench512: 940049fda780794e`、`p_code: f531d353998ce6c1`、`p_math: 4d76aac33e0ab997`、`p_json: 54bd1ac287265a32` 与 `pure_f16kv` 7/7 一致）。
+    - **5 轮受控 A/B 全面超越 `ADR-046+` 与 `llama.cpp b12973`**：
+      - **Prefill（`pp`）**：`bench512 (437t)` `2,304.0 → 3,144.84 tok/s`（**`+36.5%`**）、`p_code (49t)` `401.3 → 912.52 tok/s`（**`2.27×`**）、`p_math (52t)` `421.4 → 944.13 tok/s`（**`2.24×`**）、`p_json (51t)` `886.1 → 1,666.96 tok/s`（**`1.88×`**）；`nsys` 实证 `bench512` 稠密 MMQ 总耗时 `178.8 → 92.5 ms`（`-48.3%`）、MoE 分组总耗时 `121.8 → 84.7 ms`（`-30.5%`）、`wmma_gemm_mixed` `17.9 → 2.8 ms`（`-84%`）。
+      - **Pure Decode（`tg`）**：`Q8_0-KV` 达 **`181.77 / 185.90 / 185.90 / 185.17 tok/s`**（`F16-KV` `180.47 / 185.78 / 185.74 / 184.70 tok/s`），全 4 负载刷新 `ADR-046+`（`180.2–184.8`）并领先 `llama.cpp all_vram`（`175.9–179.9`）`+3.1%–+3.7%`；VRAM 保持 `37.1 GiB`、RSS `22.32 GiB`（省 `13.66 GiB`）。
+      - **MTP 投机解码（`tg`，全 4 负载反超 `llama.cpp`）**：内置 `MTP k=1` 达 **`244.38 / 258.43 / 269.07 / 276.82 tok/s`**（较 `ADR-046+` `+10.4%..+20.8%`，领先 `llama.cpp mtp_k1` `+10.7%..+19.9%`、`1.19 tok/J`）；内置 `MTP k=2` 达 **`243.98 / 252.69 / 280.85 / 291.48 tok/s`**（`1,052.3 GB/s`、`1.23 tok/J`）；内置 `MTP k=3` 达 **`246.39 / 254.86 / 276.09 / 287.32 tok/s`**（较 `ADR-046+` 暴涨 **`+21.3% / +27.8% / +31.8% / +36.5%`**，全 4 负载领先 `llama.cpp mtp_k3` `204.1 / 218.1 / 266.2 / 254.0` **`+3.7%..+20.7%`**）；外挂 `MTP k=3` 峰值达 **`293.47 tok/s`（`1,059.5 GB/s`、`232.5 W`、`1.26 tok/J`）** 登顶十大框架；`--spec auto k=3` 消除误熔断达 `202.83 / 217.70 / 269.29 / 280.58 tok/s`（`221.7 W`、`1.27 tok/J`）；`nsys` 实证 `cuStreamSynchronize` 由 `391 → 150`（`-62%`）、`cuGraphLaunch = 130`。
+  - **六类固定参考设备影响分析**：
+    - **独立 CUDA GPU 主机（`RTX PRO 6000 Blackwell 96GB` 实测；`Tesla T4 15GB`、`L4/4090 24GB`、`A100/H100 80GB`）**：全系 `sm_80+` 显卡同步受益于 `m16n8k32.s8` 分组 MoE、Split-K `bm32_bn16_k4`、图化 MTP 与 `hc_combine_rms_norm_quant` 融合；T4 `15GB`（`sm_75`，`host_offloaded_moe_layers > 0`）严格保持零显存增长、`0` 溢出与 `NR=1` / 早期 `aux_stream` 路径无回退，同时享有 `bm32_bn16_k4` 与 `hc_combine_rms_norm_quant` 免费提速。
+    - **Apple M4（`16 GB` macOS / `64 GB+` M4 Max）**：CUDA 内核改动完整隔离在 `tm-cuda`，`tm-runtime` `SpecController` 修复纯安全 Rust 无回归，`12–22 W` 功耗与 `Gemma 4 E2B` `52.3 tok/s` 不变。
+    - **Google Pixel 8（Tensor G3，`8 GB` Android）** 与 **Rockchip RK3588（`4×A76 + 4×A55`，`16/32 GB` Linux SBC）**：端侧编译完全隔离 `tm-cuda`，`SpecController` 消除合并计时双重扣费使端侧自适应投机门控更精确，Pixel 8 `<5 W` / `1.47 GiB` RSS 与 RK3588 `6.5–9.5 W` / 零堆分配不变。
+    - **Raspberry Pi 5（`4×A76`）** 与 **Raspberry Pi 4B / Zero 2W（`micro` 档 `ARMv8.0 NEON`）**：`edge`/`micro` 构建完全隔离 `tm-cuda`，`micro` 纯静态 ELF `≤ 2 MiB`、`0` 条 `sdot`/`smmla` 指令及生成路径零堆分配不变。

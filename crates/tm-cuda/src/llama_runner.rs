@@ -107,6 +107,60 @@ pub(crate) fn upload_mat_host_mapped(
     upload_mat(ctx, m)
 }
 
+/// Uploads multiple same-dtype, same-width matrices concatenated along rows into a single
+/// contiguous `Arc<CudaBuffer>`, returning `(fused_mat, per_input_slices)` with `0 B` extra VRAM!
+pub(crate) fn upload_mat_concat(
+    ctx: &CudaContext,
+    mats: &[&RawMatView<'_>],
+) -> Result<Option<(CudaMat, Vec<CudaMat>)>, CudaError> {
+    let Some(first) = mats.first() else {
+        return Ok(None);
+    };
+    let dtype = first.dtype;
+    let cols = first.cols;
+    if dtype_cuda_tag(dtype).is_err() || cols == 0 {
+        return Ok(None);
+    }
+    let rb = dtype.row_bytes(cols);
+    let mut total_rows = 0usize;
+    let mut total_bytes = 0usize;
+    for m in mats {
+        let expected_bytes = m.rows.saturating_mul(rb);
+        if m.dtype != dtype || m.cols != cols || m.bytes.len() != expected_bytes {
+            return Ok(None);
+        }
+        total_rows = total_rows.saturating_add(m.rows);
+        total_bytes = total_bytes.saturating_add(expected_bytes);
+    }
+    let mut combined = Vec::with_capacity(total_bytes);
+    for m in mats {
+        combined.extend_from_slice(m.bytes);
+    }
+    let buf = Arc::new(ctx.alloc_from_bytes(&combined)?);
+    let fused = CudaMat {
+        buf: Arc::clone(&buf),
+        offset: 0,
+        dtype,
+        rows: total_rows,
+        cols,
+        row_bytes: rb,
+    };
+    let mut slices = Vec::with_capacity(mats.len());
+    let mut off = 0usize;
+    for m in mats {
+        slices.push(CudaMat {
+            buf: Arc::clone(&buf),
+            offset: off,
+            dtype,
+            rows: m.rows,
+            cols,
+            row_bytes: rb,
+        });
+        off += m.rows * rb;
+    }
+    Ok(Some((fused, slices)))
+}
+
 pub(crate) struct CudaSharedExpert {
     pub n_ff_shexp: usize,
     pub w_gate: CudaMat,
@@ -166,12 +220,15 @@ pub(crate) struct CudaMoePrefillStage {
     pub miss_exp_ids: CudaBuffer,
     pub stage_slot_of_exp: CudaBuffer,
     pub d_n_miss: CudaBuffer,
+    pub stage_ready: [CudaEvent; 2],
+    pub compute_done: [CudaEvent; 2],
 }
 
 pub(crate) struct CudaMoeLayer {
     pub cfg: SparseMoeConfig,
     pub host_mapped: bool,
     pub gate_inp: CudaMat,
+    pub gate_inp_shexp: Option<CudaMat>,
     pub gate_inp_bias: Option<CudaBuffer>,
     pub exp_probs_b: Option<CudaBuffer>,
     pub experts: CudaPackedExperts,
@@ -256,12 +313,20 @@ impl CudaMoeScratch {
                 miss_exp_ids: ctx.alloc_zeroed(ne.max(512) * 4)?,
                 stage_slot_of_exp: ctx.alloc_zeroed(ne.max(512) * 4)?,
                 d_n_miss: ctx.alloc_zeroed(16)?,
+                stage_ready: [
+                    CudaEvent::new_disable_timing(ctx)?,
+                    CudaEvent::new_disable_timing(ctx)?,
+                ],
+                compute_done: [
+                    CudaEvent::new_disable_timing(ctx)?,
+                    CudaEvent::new_disable_timing(ctx)?,
+                ],
             })
         } else {
             None
         };
         Ok(Self {
-            logits: ctx.alloc_zeroed(MAX_CUDA_BATCH * ne * 4)?,
+            logits: ctx.alloc_zeroed(MAX_CUDA_BATCH * (ne + 1) * 4)?,
             top_ids: ctx.alloc_zeroed(rows_slots * 4)?,
             top_weights: ctx.alloc_zeroed(rows_slots * 4)?,
             exp_offs: ctx.alloc_zeroed((ne + 2) * 4)?,
@@ -636,24 +701,261 @@ fn rank_moe_experts(moe: &SparseMoeFfn<'_>, profile_row: Option<&[u64]>) -> Vec<
         && b.len() >= ne
     {
         order.sort_by(|&a, &c| b[c].total_cmp(&b[a]).then_with(|| a.cmp(&c)));
+    } else if moe.gate_inp.rows >= ne && moe.gate_inp.cols > 0 {
+        // `ADR-044` (`P0-3`): Static router-row L2 norm seeding when no external `STRP` profile
+        // is present, placing high-variance/high-activation experts into VRAM from step 0!
+        let cols = moe.gate_inp.cols;
+        let rb = moe.gate_inp.dtype.row_bytes(cols);
+        if moe.gate_inp.bytes.len() >= ne.saturating_mul(rb) {
+            let mut row_f32 = vec![0.0f32; cols];
+            let mut norms = vec![0.0f64; ne];
+            for (e, slot) in norms.iter_mut().enumerate() {
+                let raw = &moe.gate_inp.bytes[e * rb..(e + 1) * rb];
+                dequantize_row_bytes(moe.gate_inp.dtype, raw, &mut row_f32);
+                *slot = row_f32
+                    .iter()
+                    .map(|&v| {
+                        let vf = f64::from(v);
+                        vf * vf
+                    })
+                    .sum();
+            }
+            order.sort_by(|&a, &c| norms[c].total_cmp(&norms[a]).then_with(|| a.cmp(&c)));
+        }
     }
     order
 }
 
-fn copy_vram_expert_slots(
+/// Optional `(open_shard_file, tensor_file_offset_bytes)` descriptors for zero-fault parallel
+/// `pread64` (`FileExt::read_at`) expert loading (`ADR-045` `P2-2`).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct MoeTensorFileSrc<'a> {
+    pub gate: Option<(&'a std::fs::File, usize)>,
+    pub up: Option<(&'a std::fs::File, usize)>,
+    pub down: Option<(&'a std::fs::File, usize)>,
+}
+
+/// Reusable multi-layer MoE loading accelerator (`ADR-045` `P2-2`):
+/// - `arena`: single contiguous `CU_MEMHOSTALLOC_DEVICEMAP` slab shared across all offloaded layers;
+/// - `pinned_stage`: reusable page-locked host staging buffer for zero-heap-alloc async H2D DMA;
+/// - `pool`: persistent worker thread pool for parallel `pread64` / scatter-gather across all layers.
+pub(crate) struct MoeLoadAccel {
+    pub arena: Option<std::sync::Arc<crate::driver::CudaHostMappedArena>>,
+    pub pinned_stage: Option<crate::driver::CudaPinnedBuffer>,
+    pub pool: tm_cpu::ThreadPool,
+}
+
+fn scatter_gather_experts_into(
+    dst: &mut [u8],
+    src: &[u8],
+    file_src: Option<(&std::fs::File, usize)>,
+    exp_bytes: usize,
+    indices: &[usize],
+    pool: &tm_cpu::ThreadPool,
+) -> Result<(), CudaError> {
+    let total_bytes = indices.len().saturating_mul(exp_bytes);
+    if total_bytes == 0 || exp_bytes == 0 {
+        return Ok(());
+    }
+    debug_assert_eq!(dst.len(), total_bytes);
+    let err_slot: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    let exps_per_chunk = indices.len().div_ceil(pool.num_threads() * 2).max(1);
+    let step_bytes = exps_per_chunk * exp_bytes;
+    pool.parallel_chunks_mut(dst, step_bytes, |chunk_idx, dst_chunk| {
+        let i_start = chunk_idx * exps_per_chunk;
+        let i_end = (i_start + exps_per_chunk).min(indices.len());
+        let sub_idx = &indices[i_start..i_end];
+        #[cfg(unix)]
+        if let Some((file, base_off)) = file_src {
+            use std::os::unix::fs::FileExt;
+            for (k, &e) in sub_idx.iter().enumerate() {
+                let d_off = k * exp_bytes;
+                let f_off = (base_off + e * exp_bytes) as u64;
+                if let Err(io_err) =
+                    file.read_exact_at(&mut dst_chunk[d_off..d_off + exp_bytes], f_off)
+                {
+                    if let Ok(mut g) = err_slot.lock()
+                        && g.is_none()
+                    {
+                        *g = Some(format!(
+                            "pread64 expert {e} at offset {f_off} ({exp_bytes} B) failed: {io_err}"
+                        ));
+                    }
+                    return;
+                }
+            }
+            return;
+        }
+        let _ = file_src;
+        for (k, &e) in sub_idx.iter().enumerate() {
+            let s_off = e * exp_bytes;
+            let d_off = k * exp_bytes;
+            dst_chunk[d_off..d_off + exp_bytes].copy_from_slice(&src[s_off..s_off + exp_bytes]);
+        }
+    });
+    if let Ok(mut g) = err_slot.lock()
+        && let Some(msg) = g.take()
+    {
+        return Err(CudaError::InvalidDimensions(msg));
+    }
+    Ok(())
+}
+
+fn copy_vram_expert_slots_with_accel(
     ctx: &CudaContext,
     src: &[u8],
+    file_src: Option<(&std::fs::File, usize)>,
     exp_bytes: usize,
     chosen: &[usize],
+    accel: Option<&mut MoeLoadAccel>,
 ) -> Result<CudaBuffer, CudaError> {
-    let mut init = Vec::with_capacity(chosen.len() * exp_bytes);
+    let total_bytes = chosen.len().saturating_mul(exp_bytes);
+    if total_bytes == 0 {
+        return ctx.alloc_zeroed(16);
+    }
+    if let Some(ac) = accel {
+        if let Some(ref mut pinned) = ac.pinned_stage
+            && pinned.byte_len() >= total_bytes
+        {
+            scatter_gather_experts_into(
+                &mut pinned.as_mut_slice()[..total_bytes],
+                src,
+                file_src,
+                exp_bytes,
+                chosen,
+                &ac.pool,
+            )?;
+            let dev = ctx.alloc_uninit(total_bytes)?;
+            dev.copy_from_pinned_async(0, pinned, 0, total_bytes)?;
+            ctx.synchronize()?;
+            return Ok(dev);
+        }
+        let mut init = vec![0u8; total_bytes];
+        scatter_gather_experts_into(&mut init, src, file_src, exp_bytes, chosen, &ac.pool)?;
+        return ctx.alloc_from_bytes(&init);
+    }
+    let mut init = Vec::with_capacity(total_bytes);
     for &e in chosen {
         init.extend_from_slice(&src[e * exp_bytes..(e + 1) * exp_bytes]);
     }
     ctx.alloc_from_bytes(&init)
 }
 
-#[allow(clippy::type_complexity)]
+/// `ADR-045` v2 (`P2-2`): Single-pass sequential ascending-offset (`e = 0..ne`) scatter-route
+/// loader that reads every expert once in contiguous ascending file order (`n_stripes <= 4`),
+/// routing hot experts directly into `pinned_stage` (`vram_slot = slot_of_exp[e] >= 0`) and cold
+/// experts directly into the single contiguous `CudaHostMappedArena` (`host_slot = -1 - slot`),
+/// then uploading the hot VRAM cache via true async pinned DMA (`0` random seeks, `0` second pass,
+/// `0` intermediate `Vec<u8>`, `0` user `mmap` page faults!).
+#[allow(clippy::too_many_arguments)]
+fn load_compact_moe_proj_single_pass(
+    ctx: &CudaContext,
+    src: &[u8],
+    file_src: Option<(&std::fs::File, usize)>,
+    exp_bytes: usize,
+    ne: usize,
+    slots: usize,
+    host_slots: usize,
+    slot_of_exp: &[i32],
+    ac: &mut MoeLoadAccel,
+) -> Result<(CudaBuffer, CudaBuffer), CudaError> {
+    let host_total = host_slots.saturating_mul(exp_bytes);
+    let vram_total = slots.saturating_mul(exp_bytes);
+    let arena = ac
+        .arena
+        .as_ref()
+        .ok_or_else(|| CudaError::InvalidDimensions("missing arena".into()))?;
+    let (host_buf, host_sub_ptr) = arena.sub_alloc_raw(host_total)?;
+
+    let use_pinned = ac
+        .pinned_stage
+        .as_ref()
+        .is_some_and(|p| p.byte_len() >= vram_total);
+    let mut fallback_vram: Vec<u8> = if use_pinned {
+        Vec::new()
+    } else {
+        vec![0u8; vram_total]
+    };
+    let vram_base_addr = if use_pinned {
+        ac.pinned_stage
+            .as_mut()
+            .expect("checked Some")
+            .as_mut_slice()
+            .as_mut_ptr() as usize
+    } else {
+        fallback_vram.as_mut_ptr() as usize
+    };
+    let host_base_addr = host_sub_ptr as usize;
+
+    let err_slot: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    let n_stripes = ac.pool.num_threads().clamp(1, 4).min(ne.max(1));
+    let exps_per_stripe = ne.div_ceil(n_stripes).max(1);
+    ac.pool.parallel_for(n_stripes, 1, |s_start, s_end| {
+        for stripe in s_start..s_end {
+            let e_start = stripe * exps_per_stripe;
+            let e_end = (e_start + exps_per_stripe).min(ne);
+            for (e, &slot_i32) in slot_of_exp
+                .iter()
+                .enumerate()
+                .take(e_end)
+                .skip(e_start)
+            {
+                let (dst_addr, dst_ok) = if slot_i32 >= 0 {
+                    let sv = slot_i32 as usize;
+                    (vram_base_addr + sv * exp_bytes, sv < slots)
+                } else {
+                    let sh = (-1 - slot_i32) as usize;
+                    (host_base_addr + sh * exp_bytes, sh < host_slots)
+                };
+                if !dst_ok {
+                    continue;
+                }
+                // SAFETY: `slot_of_exp` maps `0..ne` bijectively onto `0..slots` (VRAM) and
+                // `0..host_slots` (Host), so every `e` writes to a pairwise-disjoint `exp_bytes`
+                // slice inside `vram_base_addr` or `host_base_addr` with no aliasing across workers.
+                let dst = unsafe { core::slice::from_raw_parts_mut(dst_addr as *mut u8, exp_bytes) };
+                #[cfg(unix)]
+                if let Some((file, base_off)) = file_src {
+                    use std::os::unix::fs::FileExt;
+                    let f_off = (base_off + e * exp_bytes) as u64;
+                    if let Err(io_err) = file.read_exact_at(dst, f_off) {
+                        if let Ok(mut g) = err_slot.lock()
+                            && g.is_none()
+                        {
+                            *g = Some(format!(
+                                "single-pass pread64 expert {e} at {f_off} ({exp_bytes} B) failed: {io_err}"
+                            ));
+                        }
+                        return;
+                    }
+                    continue;
+                }
+                let _ = file_src;
+                dst.copy_from_slice(&src[e * exp_bytes..(e + 1) * exp_bytes]);
+            }
+        }
+    });
+    if let Ok(mut g) = err_slot.lock()
+        && let Some(msg) = g.take()
+    {
+        return Err(CudaError::InvalidDimensions(msg));
+    }
+
+    let vram_buf = if vram_total == 0 {
+        ctx.alloc_zeroed(16)?
+    } else if use_pinned {
+        let pinned = ac.pinned_stage.as_ref().expect("checked Some");
+        let dev = ctx.alloc_uninit(vram_total)?;
+        dev.copy_from_pinned_async(0, pinned, 0, vram_total)?;
+        ctx.synchronize()?;
+        dev
+    } else {
+        ctx.alloc_from_bytes(&fallback_vram)?
+    };
+    Ok((host_buf, vram_buf))
+}
+
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn upload_moe_experts_and_cache(
     ctx: &CudaContext,
     moe: &SparseMoeFfn<'_>,
@@ -661,6 +963,8 @@ fn upload_moe_experts_and_cache(
     host_mapped_req: bool,
     cache_slots_override: Option<usize>,
     profile_row: Option<&[u64]>,
+    mut accel: Option<&mut MoeLoadAccel>,
+    file_srcs: Option<MoeTensorFileSrc<'_>>,
 ) -> Result<(bool, CudaPackedExperts, Option<CudaMoeVramCache>), CudaError> {
     let ne = moe.cfg.n_expert;
     let n_ff_exp = moe.cfg.n_ff_exp;
@@ -684,62 +988,268 @@ fn upload_moe_experts_and_cache(
     } else {
         Vec::new()
     };
-
-    let alloc_host_proj = |src: &[u8], exp_bytes: usize| -> Result<CudaBuffer, CudaError> {
-        if can_compact_host {
-            ctx.alloc_host_mapped_selected_experts(src, exp_bytes, &order[slots..])
-        } else {
-            alloc_expert_buf(ctx, src, host_mapped)
-        }
+    let all_indices: Vec<usize> = if host_mapped && !can_compact_host {
+        (0..ne).collect()
+    } else {
+        Vec::new()
     };
+    let f_gate = file_srcs.and_then(|f| f.gate);
+    let f_up = file_srcs.and_then(|f| f.up);
+    let f_down = file_srcs.and_then(|f| f.down);
 
-    let experts = match &moe.experts {
-        PackedExperts::Separate {
-            gate_exps,
-            gate_dtype,
-            gate_exp_bytes,
-            up_exps,
-            up_dtype,
-            up_exp_bytes,
-            down_exps,
-            down_dtype,
-            down_exp_bytes,
-        } => CudaPackedExperts::Separate {
-            gate_exps: match gate_exps {
-                Some(b) => Some(alloc_host_proj(b, *gate_exp_bytes)?),
-                None => None,
+    // Pre-build hot/cold routing tables before disk I/O so `load_compact_moe_proj_single_pass`
+    // can stream each tensor once in strictly ascending file order (`e = 0..ne`).
+    let mut slot_of_exp_host = Vec::new();
+    let mut exp_of_slot_host = Vec::new();
+    let mut exp_of_host_slot_host = Vec::new();
+    let mut hit_counts_host = Vec::new();
+    let mut host_slots = 0usize;
+    if host_mapped && slots > 0 && slots < ne {
+        let chosen_vram = &order[..slots];
+        let chosen_host = &order[slots..];
+        host_slots = chosen_host.len();
+        slot_of_exp_host = vec![-1i32; ne];
+        exp_of_slot_host = vec![0u32; slots];
+        exp_of_host_slot_host = vec![0u32; host_slots.max(1)];
+        hit_counts_host = vec![0u32; ne + 1];
+
+        let core_slots = (slots * 88) / 100;
+        let tail_span = slots.saturating_sub(core_slots).max(1);
+        for (s_v, &e) in chosen_vram.iter().enumerate() {
+            slot_of_exp_host[e] = s_v as i32;
+            exp_of_slot_host[s_v] = e as u32;
+            if profile_row.is_some() {
+                // `ADR-035` + `ADR-036`: Decay-immune bit 30 (`0x40000000u`) shields the top 88% global
+                // `STRP` core experts permanently across multi-hundred/multi-thousand-token generations,
+                // while keeping the bottom 12% tail slots nimble (`4..14`) for fast 3-hit topic promotion!
+                let bonus = if s_v < core_slots {
+                    (64u32 + ((core_slots - s_v) * 128 / core_slots.max(1)) as u32) | 0x40000000u32
+                } else {
+                    4u32 + ((slots.saturating_sub(s_v)) * 10 / tail_span) as u32
+                };
+                hit_counts_host[e] = bonus;
+            } else {
+                // `ADR-044` (`P0-3`): Soft prior (`2u` vs `0u`, unlocked) so prefill warm-start evicts
+                // weak bottom-25% static router-norm slots first while preserving top-75% priors on ties.
+                hit_counts_host[e] = if s_v < (slots * 3) / 4 { 2u32 } else { 0u32 };
+            }
+        }
+        for (s_h, &e) in chosen_host.iter().enumerate() {
+            slot_of_exp_host[e] = if can_compact_host {
+                -1 - (s_h as i32)
+            } else {
+                -1 - (e as i32)
+            };
+            exp_of_host_slot_host[s_h] = e as u32;
+        }
+    }
+
+    let use_single_pass = can_compact_host && accel.as_ref().is_some_and(|ac| ac.arena.is_some());
+
+    let (experts, vram_caches) = if use_single_pass {
+        let ac = accel.as_deref_mut().expect("checked Some");
+        match &moe.experts {
+            PackedExperts::Separate {
+                gate_exps,
+                gate_dtype,
+                gate_exp_bytes,
+                up_exps,
+                up_dtype,
+                up_exp_bytes,
+                down_exps,
+                down_dtype,
+                down_exp_bytes,
+            } => {
+                let (hg, vg) = match gate_exps {
+                    Some(b) => {
+                        let (h, v) = load_compact_moe_proj_single_pass(
+                            ctx,
+                            b,
+                            f_gate,
+                            *gate_exp_bytes,
+                            ne,
+                            slots,
+                            host_slots,
+                            &slot_of_exp_host,
+                            ac,
+                        )?;
+                        (Some(h), Some(v))
+                    }
+                    None => (None, None),
+                };
+                let (hu, vu) = load_compact_moe_proj_single_pass(
+                    ctx,
+                    up_exps,
+                    f_up,
+                    *up_exp_bytes,
+                    ne,
+                    slots,
+                    host_slots,
+                    &slot_of_exp_host,
+                    ac,
+                )?;
+                let (hd, vd) = load_compact_moe_proj_single_pass(
+                    ctx,
+                    down_exps,
+                    f_down,
+                    *down_exp_bytes,
+                    ne,
+                    slots,
+                    host_slots,
+                    &slot_of_exp_host,
+                    ac,
+                )?;
+                (
+                    CudaPackedExperts::Separate {
+                        gate_exps: hg,
+                        gate_dtype: dtype_cuda_tag(*gate_dtype)?,
+                        gate_row_bytes: gate_dtype.row_bytes(n_embd),
+                        gate_exp_bytes: *gate_exp_bytes,
+                        up_exps: hu,
+                        up_dtype: dtype_cuda_tag(*up_dtype)?,
+                        up_row_bytes: up_dtype.row_bytes(n_embd),
+                        up_exp_bytes: *up_exp_bytes,
+                        down_exps: hd,
+                        down_dtype: dtype_cuda_tag(*down_dtype)?,
+                        down_row_bytes: down_dtype.row_bytes(n_ff_exp),
+                        down_exp_bytes: *down_exp_bytes,
+                    },
+                    Some((vg, vu, vd)),
+                )
+            }
+            PackedExperts::FusedGateUp {
+                gate_up_exps,
+                gate_up_dtype,
+                gate_up_exp_bytes,
+                half_exp_bytes,
+                down_exps,
+                down_dtype,
+                down_exp_bytes,
+            } => {
+                let (hgu, vgu) = load_compact_moe_proj_single_pass(
+                    ctx,
+                    gate_up_exps,
+                    f_up,
+                    *gate_up_exp_bytes,
+                    ne,
+                    slots,
+                    host_slots,
+                    &slot_of_exp_host,
+                    ac,
+                )?;
+                let (hd, vd) = load_compact_moe_proj_single_pass(
+                    ctx,
+                    down_exps,
+                    f_down,
+                    *down_exp_bytes,
+                    ne,
+                    slots,
+                    host_slots,
+                    &slot_of_exp_host,
+                    ac,
+                )?;
+                (
+                    CudaPackedExperts::FusedGateUp {
+                        gate_up_exps: hgu,
+                        gate_up_dtype: dtype_cuda_tag(*gate_up_dtype)?,
+                        gate_up_row_bytes: gate_up_dtype.row_bytes(n_embd),
+                        gate_up_exp_bytes: *gate_up_exp_bytes,
+                        half_exp_bytes: *half_exp_bytes,
+                        down_exps: hd,
+                        down_dtype: dtype_cuda_tag(*down_dtype)?,
+                        down_row_bytes: down_dtype.row_bytes(n_ff_exp),
+                        down_exp_bytes: *down_exp_bytes,
+                    },
+                    Some((None, vgu, vd)),
+                )
+            }
+        }
+    } else {
+        let mut alloc_host_proj = |src: &[u8],
+                                   file_src: Option<(&std::fs::File, usize)>,
+                                   exp_bytes: usize|
+         -> Result<CudaBuffer, CudaError> {
+            let sel: &[usize] = if can_compact_host {
+                &order[slots..]
+            } else if host_mapped {
+                &all_indices
+            } else {
+                &[]
+            };
+            if host_mapped
+                && let Some(ref mut ac) = accel
+                && let Some(ref arena) = ac.arena
+            {
+                let total_b = sel.len().saturating_mul(exp_bytes);
+                if let Ok((buf, sub_ptr)) = arena.sub_alloc_raw(total_b) {
+                    if total_b > 0 {
+                        // SAFETY: `sub_alloc_raw` handed out an exclusive disjoint `total_b`-byte
+                        // region inside `arena`, kept alive by `buf` until GPU work completes.
+                        let dst_slice =
+                            unsafe { core::slice::from_raw_parts_mut(sub_ptr, total_b) };
+                        scatter_gather_experts_into(
+                            dst_slice, src, file_src, exp_bytes, sel, &ac.pool,
+                        )?;
+                    }
+                    return Ok(buf);
+                }
+            }
+            if can_compact_host {
+                ctx.alloc_host_mapped_selected_experts(src, exp_bytes, sel)
+            } else {
+                alloc_expert_buf(ctx, src, host_mapped)
+            }
+        };
+
+        let exps = match &moe.experts {
+            PackedExperts::Separate {
+                gate_exps,
+                gate_dtype,
+                gate_exp_bytes,
+                up_exps,
+                up_dtype,
+                up_exp_bytes,
+                down_exps,
+                down_dtype,
+                down_exp_bytes,
+            } => CudaPackedExperts::Separate {
+                gate_exps: match gate_exps {
+                    Some(b) => Some(alloc_host_proj(b, f_gate, *gate_exp_bytes)?),
+                    None => None,
+                },
+                gate_dtype: dtype_cuda_tag(*gate_dtype)?,
+                gate_row_bytes: gate_dtype.row_bytes(n_embd),
+                gate_exp_bytes: *gate_exp_bytes,
+                up_exps: alloc_host_proj(up_exps, f_up, *up_exp_bytes)?,
+                up_dtype: dtype_cuda_tag(*up_dtype)?,
+                up_row_bytes: up_dtype.row_bytes(n_embd),
+                up_exp_bytes: *up_exp_bytes,
+                down_exps: alloc_host_proj(down_exps, f_down, *down_exp_bytes)?,
+                down_dtype: dtype_cuda_tag(*down_dtype)?,
+                down_row_bytes: down_dtype.row_bytes(n_ff_exp),
+                down_exp_bytes: *down_exp_bytes,
             },
-            gate_dtype: dtype_cuda_tag(*gate_dtype)?,
-            gate_row_bytes: gate_dtype.row_bytes(n_embd),
-            gate_exp_bytes: *gate_exp_bytes,
-            up_exps: alloc_host_proj(up_exps, *up_exp_bytes)?,
-            up_dtype: dtype_cuda_tag(*up_dtype)?,
-            up_row_bytes: up_dtype.row_bytes(n_embd),
-            up_exp_bytes: *up_exp_bytes,
-            down_exps: alloc_host_proj(down_exps, *down_exp_bytes)?,
-            down_dtype: dtype_cuda_tag(*down_dtype)?,
-            down_row_bytes: down_dtype.row_bytes(n_ff_exp),
-            down_exp_bytes: *down_exp_bytes,
-        },
-        PackedExperts::FusedGateUp {
-            gate_up_exps,
-            gate_up_dtype,
-            gate_up_exp_bytes,
-            half_exp_bytes,
-            down_exps,
-            down_dtype,
-            down_exp_bytes,
-        } => CudaPackedExperts::FusedGateUp {
-            gate_up_exps: alloc_host_proj(gate_up_exps, *gate_up_exp_bytes)?,
-            gate_up_dtype: dtype_cuda_tag(*gate_up_dtype)?,
-            gate_up_row_bytes: gate_up_dtype.row_bytes(n_embd),
-            gate_up_exp_bytes: *gate_up_exp_bytes,
-            half_exp_bytes: *half_exp_bytes,
-            down_exps: alloc_host_proj(down_exps, *down_exp_bytes)?,
-            down_dtype: dtype_cuda_tag(*down_dtype)?,
-            down_row_bytes: down_dtype.row_bytes(n_ff_exp),
-            down_exp_bytes: *down_exp_bytes,
-        },
+            PackedExperts::FusedGateUp {
+                gate_up_exps,
+                gate_up_dtype,
+                gate_up_exp_bytes,
+                half_exp_bytes,
+                down_exps,
+                down_dtype,
+                down_exp_bytes,
+            } => CudaPackedExperts::FusedGateUp {
+                gate_up_exps: alloc_host_proj(gate_up_exps, f_up, *gate_up_exp_bytes)?,
+                gate_up_dtype: dtype_cuda_tag(*gate_up_dtype)?,
+                gate_up_row_bytes: gate_up_dtype.row_bytes(n_embd),
+                gate_up_exp_bytes: *gate_up_exp_bytes,
+                half_exp_bytes: *half_exp_bytes,
+                down_exps: alloc_host_proj(down_exps, f_down, *down_exp_bytes)?,
+                down_dtype: dtype_cuda_tag(*down_dtype)?,
+                down_row_bytes: down_dtype.row_bytes(n_ff_exp),
+                down_exp_bytes: *down_exp_bytes,
+            },
+        };
+        (exps, None)
     };
 
     if !host_mapped || slots == 0 || slots >= ne {
@@ -747,73 +1257,73 @@ fn upload_moe_experts_and_cache(
     }
 
     let chosen_vram = &order[..slots];
-    let chosen_host = &order[slots..];
-    let host_slots = chosen_host.len();
-    let mut slot_of_exp_host = vec![-1i32; ne];
-    let mut exp_of_slot_host = vec![0u32; slots];
-    let mut exp_of_host_slot_host = vec![0u32; host_slots.max(1)];
-    let mut hit_counts_host = vec![0u32; ne + 1];
-
-    let core_slots = (slots * 88) / 100;
-    let tail_span = slots.saturating_sub(core_slots).max(1);
-    for (s_v, &e) in chosen_vram.iter().enumerate() {
-        slot_of_exp_host[e] = s_v as i32;
-        exp_of_slot_host[s_v] = e as u32;
-        if profile_row.is_some() {
-            // `ADR-035` + `ADR-036`: Decay-immune bit 30 (`0x40000000u`) shields the top 88% global
-            // `STRP` core experts permanently across multi-hundred/multi-thousand-token generations,
-            // while keeping the bottom 12% tail slots nimble (`4..14`) for fast 3-hit topic promotion!
-            let bonus = if s_v < core_slots {
-                (64u32 + ((core_slots - s_v) * 128 / core_slots.max(1)) as u32) | 0x40000000u32
-            } else {
-                4u32 + ((slots.saturating_sub(s_v)) * 10 / tail_span) as u32
-            };
-            hit_counts_host[e] = bonus;
-        }
-    }
-    for (s_h, &e) in chosen_host.iter().enumerate() {
-        slot_of_exp_host[e] = if can_compact_host {
-            -1 - (s_h as i32)
-        } else {
-            -1 - (e as i32)
-        };
-        exp_of_host_slot_host[s_h] = e as u32;
-    }
-
-    let (vram_gate_cache, vram_up_cache, vram_down_cache) = match &moe.experts {
-        PackedExperts::Separate {
-            gate_exps,
-            gate_exp_bytes,
-            up_exps,
-            up_exp_bytes,
-            down_exps,
-            down_exp_bytes,
-            ..
-        } => {
-            let vg = match gate_exps {
-                Some(ge) => Some(copy_vram_expert_slots(
+    let (vram_gate_cache, vram_up_cache, vram_down_cache) = match vram_caches {
+        Some(triple) => triple,
+        None => match &moe.experts {
+            PackedExperts::Separate {
+                gate_exps,
+                gate_exp_bytes,
+                up_exps,
+                up_exp_bytes,
+                down_exps,
+                down_exp_bytes,
+                ..
+            } => {
+                let vg = match gate_exps {
+                    Some(ge) => Some(copy_vram_expert_slots_with_accel(
+                        ctx,
+                        ge,
+                        f_gate,
+                        *gate_exp_bytes,
+                        chosen_vram,
+                        accel.as_deref_mut(),
+                    )?),
+                    None => None,
+                };
+                let vu = copy_vram_expert_slots_with_accel(
                     ctx,
-                    ge,
-                    *gate_exp_bytes,
+                    up_exps,
+                    f_up,
+                    *up_exp_bytes,
                     chosen_vram,
-                )?),
-                None => None,
-            };
-            let vu = copy_vram_expert_slots(ctx, up_exps, *up_exp_bytes, chosen_vram)?;
-            let vd = copy_vram_expert_slots(ctx, down_exps, *down_exp_bytes, chosen_vram)?;
-            (vg, vu, vd)
-        }
-        PackedExperts::FusedGateUp {
-            gate_up_exps,
-            gate_up_exp_bytes,
-            down_exps,
-            down_exp_bytes,
-            ..
-        } => {
-            let vgu = copy_vram_expert_slots(ctx, gate_up_exps, *gate_up_exp_bytes, chosen_vram)?;
-            let vd = copy_vram_expert_slots(ctx, down_exps, *down_exp_bytes, chosen_vram)?;
-            (None, vgu, vd)
-        }
+                    accel.as_deref_mut(),
+                )?;
+                let vd = copy_vram_expert_slots_with_accel(
+                    ctx,
+                    down_exps,
+                    f_down,
+                    *down_exp_bytes,
+                    chosen_vram,
+                    accel.as_deref_mut(),
+                )?;
+                (vg, vu, vd)
+            }
+            PackedExperts::FusedGateUp {
+                gate_up_exps,
+                gate_up_exp_bytes,
+                down_exps,
+                down_exp_bytes,
+                ..
+            } => {
+                let vgu = copy_vram_expert_slots_with_accel(
+                    ctx,
+                    gate_up_exps,
+                    f_up,
+                    *gate_up_exp_bytes,
+                    chosen_vram,
+                    accel.as_deref_mut(),
+                )?;
+                let vd = copy_vram_expert_slots_with_accel(
+                    ctx,
+                    down_exps,
+                    f_down,
+                    *down_exp_bytes,
+                    chosen_vram,
+                    accel,
+                )?;
+                (None, vgu, vd)
+            }
+        },
     };
 
     // SAFETY: `[i32]` is POD.
@@ -849,10 +1359,10 @@ fn upload_moe_experts_and_cache(
                 exp_of_host_slot_host.len() * 4,
             )
         };
-        let init_cmd = [-1i32; 32];
-        // SAFETY: `[i32; 32]` is POD.
+        let init_cmd = [-1i32; 64];
+        // SAFETY: `[i32; 64]` is POD (`32` `{host_slot, vram_slot}` pairs for full-prefill warm-start).
         let cmd_bytes =
-            unsafe { core::slice::from_raw_parts(init_cmd.as_ptr().cast::<u8>(), 32 * 4) };
+            unsafe { core::slice::from_raw_parts(init_cmd.as_ptr().cast::<u8>(), 64 * 4) };
         (
             Some(ctx.alloc_from_bytes(eh_bytes)?),
             Some(ctx.alloc_from_bytes(cmd_bytes)?),
@@ -994,7 +1504,40 @@ impl CudaMoeLayer {
         cache_slots_override: Option<usize>,
         profile_row: Option<&[u64]>,
     ) -> Result<Self, CudaError> {
-        let gate_inp = upload_mat(ctx, &moe.gate_inp)?;
+        Self::upload_with_offload_cache_and_accel(
+            ctx,
+            moe,
+            n_embd,
+            host_mapped,
+            cache_slots_override,
+            profile_row,
+            None,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn upload_with_offload_cache_and_accel(
+        ctx: &CudaContext,
+        moe: &SparseMoeFfn<'_>,
+        n_embd: usize,
+        host_mapped: bool,
+        cache_slots_override: Option<usize>,
+        profile_row: Option<&[u64]>,
+        accel: Option<&mut MoeLoadAccel>,
+        file_srcs: Option<MoeTensorFileSrc<'_>>,
+    ) -> Result<Self, CudaError> {
+        let (gate_inp, gate_inp_shexp, shared_w_gi_fused) = if let Some(ref sh) = moe.shared_expert
+            && let Some(ref w_gi) = sh.w_gate_inp_shexp
+            && w_gi.rows == 1
+            && let Some((fused, mut slices)) = upload_mat_concat(ctx, &[&moe.gate_inp, w_gi])?
+        {
+            let w_gi_mat = slices.pop().expect("2 slices");
+            let gate_mat = slices.pop().expect("2 slices");
+            (gate_mat, Some(fused), Some(w_gi_mat))
+        } else {
+            (upload_mat(ctx, &moe.gate_inp)?, None, None)
+        };
         let gate_inp_bias = match &moe.gate_inp_bias {
             Some(b) => Some(ctx.alloc_from_f32(b)?),
             None => None,
@@ -1010,6 +1553,8 @@ impl CudaMoeLayer {
             host_mapped,
             cache_slots_override,
             profile_row,
+            accel,
+            file_srcs,
         )?;
         let shared_expert = match &moe.shared_expert {
             Some(SharedExpertWeights {
@@ -1023,9 +1568,12 @@ impl CudaMoeLayer {
                 w_gate: upload_mat(ctx, w_gate)?,
                 w_up: upload_mat(ctx, w_up)?,
                 w_down: upload_mat(ctx, w_down)?,
-                w_gate_inp_shexp: match w_gate_inp_shexp {
-                    Some(w) => Some(upload_mat(ctx, w)?),
-                    None => None,
+                w_gate_inp_shexp: match shared_w_gi_fused {
+                    Some(m) => Some(m),
+                    None => match w_gate_inp_shexp {
+                        Some(w) => Some(upload_mat(ctx, w)?),
+                        None => None,
+                    },
                 },
             }),
             None => None,
@@ -1034,6 +1582,7 @@ impl CudaMoeLayer {
             cfg: moe.cfg.clone(),
             host_mapped: actual_host_mapped,
             gate_inp,
+            gate_inp_shexp,
             gate_inp_bias,
             exp_probs_b,
             experts,
@@ -1091,10 +1640,123 @@ impl CudaMoeLayer {
         out_mode: i32,
         use_wave_stage: bool,
         active_miss_waves: usize,
+        wave_slots: usize,
     ) -> Result<(), CudaError> {
         let ne = self.cfg.n_expert;
         let ku = self.cfg.n_expert_used;
         if use_wave_stage && let Some(ref st) = scratch.prefill_stage {
+            let ping_pong_aux = if active_miss_waves > 0 && wave_slots <= MOE_STAGE_SLOTS / 2 {
+                ctx.fork_aux_stream()?
+            } else {
+                None
+            };
+            if let Some(ref aux_ctx) = ping_pong_aux {
+                // `ADR-044` (`P1-1`): `2 x 32` ping-pong `aux_stream` staging overlapped with VRAM-hit & prior-wave compute!
+                let buf0 = st.stage_buf.device_ptr();
+                kernels.launch_moe_stage_miss_wave(
+                    aux_ctx,
+                    host_w_ptr,
+                    slot_of_exp_ptr,
+                    st.miss_exp_ids.device_ptr(),
+                    st.d_n_miss.device_ptr(),
+                    buf0,
+                    exp_bytes,
+                    0,
+                    wave_slots,
+                )?;
+                aux_ctx.record_event(&st.stage_ready[0])?;
+
+                if self.vram_cache.is_some() && vram_w_ptr != 0 && slot_of_exp_ptr != 0 {
+                    kernels.launch_wmma_moe_grouped_filtered(
+                        ctx,
+                        host_w_ptr,
+                        vram_w_ptr,
+                        slot_of_exp_ptr,
+                        x_in_ptr,
+                        scratch.exp_offs.device_ptr(),
+                        scratch.tile_offs.device_ptr(),
+                        scratch.sorted_ts.device_ptr(),
+                        scratch.top_weights.device_ptr(),
+                        0,
+                        out_ptr,
+                        dtype,
+                        rows,
+                        cols,
+                        row_bytes,
+                        exp_bytes,
+                        0,
+                        ne,
+                        ku,
+                        n_tok,
+                        x_mode,
+                        out_mode,
+                        0,
+                        1,
+                        0,
+                        wave_slots,
+                    )?;
+                }
+
+                for wave in 0..active_miss_waves {
+                    let cur_b = wave & 1;
+                    let cur_buf =
+                        st.stage_buf.device_ptr() + (cur_b * wave_slots * st.slot_cap_bytes) as u64;
+                    if wave + 1 < active_miss_waves {
+                        let next_b = (wave + 1) & 1;
+                        let next_buf = st.stage_buf.device_ptr()
+                            + (next_b * wave_slots * st.slot_cap_bytes) as u64;
+                        if wave + 1 >= 2 {
+                            aux_ctx.wait_event(&st.compute_done[next_b])?;
+                        }
+                        kernels.launch_moe_stage_miss_wave(
+                            aux_ctx,
+                            host_w_ptr,
+                            slot_of_exp_ptr,
+                            st.miss_exp_ids.device_ptr(),
+                            st.d_n_miss.device_ptr(),
+                            next_buf,
+                            exp_bytes,
+                            wave + 1,
+                            wave_slots,
+                        )?;
+                        aux_ctx.record_event(&st.stage_ready[next_b])?;
+                    }
+                    ctx.wait_event(&st.stage_ready[cur_b])?;
+                    kernels.launch_wmma_moe_grouped_filtered(
+                        ctx,
+                        host_w_ptr,
+                        cur_buf,
+                        st.stage_slot_of_exp.device_ptr(),
+                        x_in_ptr,
+                        scratch.exp_offs.device_ptr(),
+                        scratch.tile_offs.device_ptr(),
+                        scratch.sorted_ts.device_ptr(),
+                        scratch.top_weights.device_ptr(),
+                        0,
+                        out_ptr,
+                        dtype,
+                        rows,
+                        cols,
+                        row_bytes,
+                        exp_bytes,
+                        0,
+                        ne,
+                        ku,
+                        n_tok,
+                        x_mode,
+                        out_mode,
+                        st.d_n_miss.device_ptr(),
+                        2,
+                        wave,
+                        wave_slots,
+                    )?;
+                    if wave + 2 < active_miss_waves {
+                        ctx.record_event(&st.compute_done[cur_b])?;
+                    }
+                }
+                return Ok(());
+            }
+
             if self.vram_cache.is_some() && vram_w_ptr != 0 && slot_of_exp_ptr != 0 {
                 kernels.launch_wmma_moe_grouped_filtered(
                     ctx,
@@ -1122,6 +1784,7 @@ impl CudaMoeLayer {
                     0,
                     1,
                     0,
+                    wave_slots,
                 )?;
             }
             for wave in 0..active_miss_waves {
@@ -1134,6 +1797,7 @@ impl CudaMoeLayer {
                     st.stage_buf.device_ptr(),
                     exp_bytes,
                     wave,
+                    wave_slots,
                 )?;
                 kernels.launch_wmma_moe_grouped_filtered(
                     ctx,
@@ -1161,6 +1825,7 @@ impl CudaMoeLayer {
                     st.d_n_miss.device_ptr(),
                     2,
                     wave,
+                    wave_slots,
                 )?;
             }
             return Ok(());
@@ -1193,6 +1858,321 @@ impl CudaMoeLayer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn launch_grouped_mmq_q8_dispatch(
+        kernels: &CudaKernels,
+        ctx: &CudaContext,
+        host_w_ptr: CUdeviceptr,
+        vram_w_ptr: CUdeviceptr,
+        slot_of_exp_ptr: CUdeviceptr,
+        xq_in_ptr: CUdeviceptr,
+        scratch: &CudaMoeScratch,
+        out_ptr: CUdeviceptr,
+        dtype: i32,
+        rows: usize,
+        cols: usize,
+        row_bytes: usize,
+        exp_bytes: usize,
+        ne: usize,
+        ku: usize,
+        n_tok: usize,
+        x_mode: i32,
+        out_mode: i32,
+        opt_n_miss_ptr: CUdeviceptr,
+        filter_mode: i32,
+        wave_id: usize,
+        wave_slots: usize,
+        tile_n: usize,
+    ) -> Result<(), CudaError> {
+        if dtype == 8 {
+            kernels.launch_mmq_moe_grouped_q8_0(
+                ctx,
+                host_w_ptr,
+                vram_w_ptr,
+                slot_of_exp_ptr,
+                xq_in_ptr,
+                scratch.exp_offs.device_ptr(),
+                scratch.tile_offs.device_ptr(),
+                scratch.sorted_ts.device_ptr(),
+                scratch.top_weights.device_ptr(),
+                0,
+                out_ptr,
+                rows,
+                cols,
+                row_bytes,
+                exp_bytes,
+                0,
+                ne,
+                ku,
+                n_tok,
+                x_mode,
+                out_mode,
+                opt_n_miss_ptr,
+                filter_mode,
+                wave_id,
+                wave_slots,
+                tile_n,
+            )
+        } else {
+            kernels.launch_mmq_moe_grouped_kquant(
+                ctx,
+                host_w_ptr,
+                vram_w_ptr,
+                slot_of_exp_ptr,
+                xq_in_ptr,
+                scratch.exp_offs.device_ptr(),
+                scratch.tile_offs.device_ptr(),
+                scratch.sorted_ts.device_ptr(),
+                scratch.top_weights.device_ptr(),
+                0,
+                out_ptr,
+                dtype,
+                rows,
+                cols,
+                row_bytes,
+                exp_bytes,
+                0,
+                ne,
+                ku,
+                n_tok,
+                x_mode,
+                out_mode,
+                opt_n_miss_ptr,
+                filter_mode,
+                wave_id,
+                wave_slots,
+                tile_n,
+            )
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn launch_grouped_mmq_q8_proj(
+        &self,
+        ctx: &CudaContext,
+        kernels: &CudaKernels,
+        scratch: &CudaMoeScratch,
+        host_w_ptr: CUdeviceptr,
+        vram_w_ptr: CUdeviceptr,
+        slot_of_exp_ptr: CUdeviceptr,
+        xq_in_ptr: CUdeviceptr,
+        out_ptr: CUdeviceptr,
+        dtype: i32,
+        rows: usize,
+        cols: usize,
+        row_bytes: usize,
+        exp_bytes: usize,
+        n_tok: usize,
+        x_mode: i32,
+        out_mode: i32,
+        use_wave_stage: bool,
+        active_miss_waves: usize,
+        wave_slots: usize,
+        tile_n: usize,
+    ) -> Result<(), CudaError> {
+        let ne = self.cfg.n_expert;
+        let ku = self.cfg.n_expert_used;
+        if use_wave_stage && let Some(ref st) = scratch.prefill_stage {
+            let ping_pong_aux = if active_miss_waves > 0 && wave_slots <= MOE_STAGE_SLOTS / 2 {
+                ctx.fork_aux_stream()?
+            } else {
+                None
+            };
+            if let Some(ref aux_ctx) = ping_pong_aux {
+                let buf0 = st.stage_buf.device_ptr();
+                kernels.launch_moe_stage_miss_wave(
+                    aux_ctx,
+                    host_w_ptr,
+                    slot_of_exp_ptr,
+                    st.miss_exp_ids.device_ptr(),
+                    st.d_n_miss.device_ptr(),
+                    buf0,
+                    exp_bytes,
+                    0,
+                    wave_slots,
+                )?;
+                aux_ctx.record_event(&st.stage_ready[0])?;
+
+                if self.vram_cache.is_some() && vram_w_ptr != 0 && slot_of_exp_ptr != 0 {
+                    Self::launch_grouped_mmq_q8_dispatch(
+                        kernels,
+                        ctx,
+                        host_w_ptr,
+                        vram_w_ptr,
+                        slot_of_exp_ptr,
+                        xq_in_ptr,
+                        scratch,
+                        out_ptr,
+                        dtype,
+                        rows,
+                        cols,
+                        row_bytes,
+                        exp_bytes,
+                        ne,
+                        ku,
+                        n_tok,
+                        x_mode,
+                        out_mode,
+                        0,
+                        1,
+                        0,
+                        wave_slots,
+                        tile_n,
+                    )?;
+                }
+
+                for wave in 0..active_miss_waves {
+                    let cur_b = wave & 1;
+                    let cur_buf =
+                        st.stage_buf.device_ptr() + (cur_b * wave_slots * st.slot_cap_bytes) as u64;
+                    if wave + 1 < active_miss_waves {
+                        let next_b = (wave + 1) & 1;
+                        let next_buf = st.stage_buf.device_ptr()
+                            + (next_b * wave_slots * st.slot_cap_bytes) as u64;
+                        if wave + 1 >= 2 {
+                            aux_ctx.wait_event(&st.compute_done[next_b])?;
+                        }
+                        kernels.launch_moe_stage_miss_wave(
+                            aux_ctx,
+                            host_w_ptr,
+                            slot_of_exp_ptr,
+                            st.miss_exp_ids.device_ptr(),
+                            st.d_n_miss.device_ptr(),
+                            next_buf,
+                            exp_bytes,
+                            wave + 1,
+                            wave_slots,
+                        )?;
+                        aux_ctx.record_event(&st.stage_ready[next_b])?;
+                    }
+                    ctx.wait_event(&st.stage_ready[cur_b])?;
+                    Self::launch_grouped_mmq_q8_dispatch(
+                        kernels,
+                        ctx,
+                        host_w_ptr,
+                        cur_buf,
+                        st.stage_slot_of_exp.device_ptr(),
+                        xq_in_ptr,
+                        scratch,
+                        out_ptr,
+                        dtype,
+                        rows,
+                        cols,
+                        row_bytes,
+                        exp_bytes,
+                        ne,
+                        ku,
+                        n_tok,
+                        x_mode,
+                        out_mode,
+                        st.d_n_miss.device_ptr(),
+                        2,
+                        wave,
+                        wave_slots,
+                        tile_n,
+                    )?;
+                    if wave + 2 < active_miss_waves {
+                        ctx.record_event(&st.compute_done[cur_b])?;
+                    }
+                }
+                return Ok(());
+            }
+
+            if self.vram_cache.is_some() && vram_w_ptr != 0 && slot_of_exp_ptr != 0 {
+                Self::launch_grouped_mmq_q8_dispatch(
+                    kernels,
+                    ctx,
+                    host_w_ptr,
+                    vram_w_ptr,
+                    slot_of_exp_ptr,
+                    xq_in_ptr,
+                    scratch,
+                    out_ptr,
+                    dtype,
+                    rows,
+                    cols,
+                    row_bytes,
+                    exp_bytes,
+                    ne,
+                    ku,
+                    n_tok,
+                    x_mode,
+                    out_mode,
+                    0,
+                    1,
+                    0,
+                    wave_slots,
+                    tile_n,
+                )?;
+            }
+            for wave in 0..active_miss_waves {
+                kernels.launch_moe_stage_miss_wave(
+                    ctx,
+                    host_w_ptr,
+                    slot_of_exp_ptr,
+                    st.miss_exp_ids.device_ptr(),
+                    st.d_n_miss.device_ptr(),
+                    st.stage_buf.device_ptr(),
+                    exp_bytes,
+                    wave,
+                    wave_slots,
+                )?;
+                Self::launch_grouped_mmq_q8_dispatch(
+                    kernels,
+                    ctx,
+                    host_w_ptr,
+                    st.stage_buf.device_ptr(),
+                    st.stage_slot_of_exp.device_ptr(),
+                    xq_in_ptr,
+                    scratch,
+                    out_ptr,
+                    dtype,
+                    rows,
+                    cols,
+                    row_bytes,
+                    exp_bytes,
+                    ne,
+                    ku,
+                    n_tok,
+                    x_mode,
+                    out_mode,
+                    st.d_n_miss.device_ptr(),
+                    2,
+                    wave,
+                    wave_slots,
+                    tile_n,
+                )?;
+            }
+            return Ok(());
+        }
+
+        Self::launch_grouped_mmq_q8_dispatch(
+            kernels,
+            ctx,
+            host_w_ptr,
+            vram_w_ptr,
+            slot_of_exp_ptr,
+            xq_in_ptr,
+            scratch,
+            out_ptr,
+            dtype,
+            rows,
+            cols,
+            row_bytes,
+            exp_bytes,
+            ne,
+            ku,
+            n_tok,
+            x_mode,
+            out_mode,
+            0,
+            0,
+            0,
+            MOE_STAGE_SLOTS,
+            tile_n,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn encode_shared_expert_compute(
         sh: &CudaSharedExpert,
         sh_ctx: &CudaContext,
@@ -1206,8 +2186,9 @@ impl CudaMoeLayer {
         n_tok: usize,
         ffn_xq_ready: bool,
         on_aux_stream: bool,
+        skip_shexp_gate: bool,
     ) -> Result<(), CudaError> {
-        let can_share_xq = n_tok <= crate::kernels::MMVQ_MAX_TOK && d.is_multiple_of(32);
+        let can_share_xq = d.is_multiple_of(32);
         let sh_uses_q8 = crate::kernels::is_q8_1_mmvq_dtype(sh.w_gate.dtype);
         let up_uses_q8 = crate::kernels::is_q8_1_mmvq_dtype(sh.w_up.dtype);
         let gi_uses_q8 = sh
@@ -1232,14 +2213,14 @@ impl CudaMoeLayer {
             (scratch.shexp_xq.device_ptr(), false)
         };
 
-        let fused_gu_done = if n_tok == 1
+        let fused_gu_done = if n_tok <= 4
             && sh_xq_ready
             && sh.w_gate.dtype == DType::Q8_0
             && sh.w_up.dtype == DType::Q8_0
             && d >= 1024
             && d.is_multiple_of(32)
         {
-            kernels.launch_shexp_dual_q8_0_swiglu_step(
+            kernels.launch_shexp_dual_q8_0_swiglu(
                 sh_ctx,
                 sh.w_gate.ptr(),
                 sh.w_up.ptr(),
@@ -1247,6 +2228,7 @@ impl CudaMoeLayer {
                 hb_ptr,
                 sh.n_ff_shexp,
                 d,
+                n_tok,
             )?
         } else {
             false
@@ -1274,7 +2256,7 @@ impl CudaMoeLayer {
                 false,
             )?;
         }
-        if let Some(ref w_gi) = sh.w_gate_inp_shexp {
+        if !skip_shexp_gate && let Some(ref w_gi) = sh.w_gate_inp_shexp {
             kernels.launch_linear(
                 sh_ctx,
                 w_gi,
@@ -1390,7 +2372,17 @@ impl CudaMoeLayer {
                     .as_ref()
                     .is_some_and(|w| crate::kernels::is_q8_1_mmvq_dtype(w.dtype))
         });
-        let ffn_xq_ready = can_share_ffn_xq && (router_uses_q8 || exp_in_uses_q8 || sh_in_uses_q8);
+        let want_ffn_xq = d.is_multiple_of(32)
+            && xq_scratch_ptr != 0
+            && (router_uses_q8 || exp_in_uses_q8 || sh_in_uses_q8);
+        let fuse_topk_quant = n_tok >= 16
+            && !self.host_mapped
+            && !router_uses_q8
+            && want_ffn_xq
+            && kernels.moe_router_topk_quant_q8_1_f32.is_some();
+        let mut ffn_xq_ready = !fuse_topk_quant
+            && can_share_ffn_xq
+            && (router_uses_q8 || exp_in_uses_q8 || sh_in_uses_q8);
         if ffn_xq_ready {
             kernels.launch_quantize_q8_1(ctx, ffn_in_ptr, xq_scratch_ptr, d, n_tok)?;
         }
@@ -1401,17 +2393,23 @@ impl CudaMoeLayer {
             && d.is_multiple_of(32)
             && n_ff_exp.is_multiple_of(32);
 
+        let fuse_router_shexp_gate = n_tok == 1 && self.gate_inp_shexp.is_some();
+
         // `ADR-034` + `ADR-035`: When `shared_expert` is present on the decode/verify path (`!use_grouped_wmma`),
-        // fork `aux_stream` right after `ffn_in` quantization and queue `SharedExpert` immediately so it runs
-        // concurrently during `Router + TopK + Swap + stage_gu` (`0%` PCIe contention)!
+        // fork `aux_stream` right after `ffn_in` quantization (for `host_mapped` / `router_uses_q8`, before router;
+        // for `ADR-047` fused `moe_router_topk_quant_q8_1`, right after router+quant so `xq_scratch` is ready!).
         let mut shexp_queued_early = false;
         let mut aux_joined = false;
-        let aux_shexp_ctx = if !use_grouped_wmma && self.shared_expert.is_some() {
-            ctx.fork_aux_stream()?
-        } else {
-            None
-        };
-        if !use_grouped_wmma && let Some(ref sh) = self.shared_expert {
+        let mut aux_shexp_ctx =
+            if !use_grouped_wmma && !fuse_topk_quant && self.shared_expert.is_some() {
+                ctx.fork_aux_stream()?
+            } else {
+                None
+            };
+        if !use_grouped_wmma
+            && !fuse_topk_quant
+            && let Some(ref sh) = self.shared_expert
+        {
             let sh_ctx = aux_shexp_ctx.as_ref().unwrap_or(ctx);
             Self::encode_shared_expert_compute(
                 sh,
@@ -1426,14 +2424,20 @@ impl CudaMoeLayer {
                 n_tok,
                 ffn_xq_ready,
                 aux_shexp_ctx.is_some(),
+                fuse_router_shexp_gate,
             )?;
             shexp_queued_early = true;
         }
 
-        // 1. Router logits `[n_tok, n_expert]` (`force_mmvq = false` so `n_tok > 8` uses Tensor Cores!)
+        // 1. Router logits `[n_tok, n_expert]` (fused with 1-row `shexp_gate` on `n_tok == 1` when same dtype!)
+        let router_mat = if fuse_router_shexp_gate {
+            self.gate_inp_shexp.as_ref().expect("checked Some")
+        } else {
+            &self.gate_inp
+        };
         kernels.launch_linear(
             ctx,
-            &self.gate_inp,
+            router_mat,
             ffn_in_ptr,
             xq_scratch_ptr,
             ffn_xq_ready && router_uses_q8,
@@ -1445,27 +2449,69 @@ impl CudaMoeLayer {
             kernels.launch_add_bias(ctx, scratch.logits.device_ptr(), b.device_ptr(), ne, n_tok)?;
         }
 
-        // 2. Parallel 64-thread Top-K routing on GPU (`n_expert <= 512`)
+        // 2. Parallel 64-thread Top-K routing on GPU (`n_expert <= 512`) — fused with `quantize_q8_1(ffn_in)` (`ADR-047`)!
         let gating_code = match self.cfg.gating_func {
             ExpertGatingFunc::Softmax => 1i32,
             ExpertGatingFunc::Sigmoid => 2i32,
             ExpertGatingFunc::SoftmaxWeight => 3i32,
             ExpertGatingFunc::SqrtSoftplus => 4i32,
         };
-        kernels.launch_moe_router_topk(
-            ctx,
-            scratch.logits.device_ptr(),
-            self.exp_probs_b.as_ref().map_or(0, |b| b.device_ptr()),
-            scratch.top_ids.device_ptr(),
-            scratch.top_weights.device_ptr(),
-            ne,
-            ku,
-            gating_code,
-            self.cfg.norm_weights,
-            self.cfg.norm_weights_eps,
-            self.cfg.weights_scale,
-            n_tok,
-        )?;
+        if fuse_topk_quant
+            && kernels.launch_moe_router_topk_quant_q8_1(
+                ctx,
+                scratch.logits.device_ptr(),
+                self.exp_probs_b.as_ref().map_or(0, |b| b.device_ptr()),
+                scratch.top_ids.device_ptr(),
+                scratch.top_weights.device_ptr(),
+                ffn_in_ptr,
+                xq_scratch_ptr,
+                ne,
+                ku,
+                gating_code,
+                self.cfg.norm_weights,
+                self.cfg.norm_weights_eps,
+                self.cfg.weights_scale,
+                d,
+                n_tok,
+            )?
+        {
+            ffn_xq_ready = true;
+            if !use_grouped_wmma && let Some(ref sh) = self.shared_expert {
+                aux_shexp_ctx = ctx.fork_aux_stream()?;
+                let sh_ctx = aux_shexp_ctx.as_ref().unwrap_or(ctx);
+                Self::encode_shared_expert_compute(
+                    sh,
+                    sh_ctx,
+                    kernels,
+                    scratch,
+                    xq_scratch_ptr,
+                    hb_ptr,
+                    hb2_ptr,
+                    ffn_in_ptr,
+                    d,
+                    n_tok,
+                    true,
+                    aux_shexp_ctx.is_some(),
+                    fuse_router_shexp_gate,
+                )?;
+                shexp_queued_early = true;
+            }
+        } else {
+            kernels.launch_moe_router_topk(
+                ctx,
+                scratch.logits.device_ptr(),
+                self.exp_probs_b.as_ref().map_or(0, |b| b.device_ptr()),
+                scratch.top_ids.device_ptr(),
+                scratch.top_weights.device_ptr(),
+                ne,
+                ku,
+                gating_code,
+                self.cfg.norm_weights,
+                self.cfg.norm_weights_eps,
+                self.cfg.weights_scale,
+                n_tok,
+            )?;
+        }
 
         // `P2` + `ADR-034`: Capture-safe on-GPU frequency-aged hot-expert VRAM cache promotion!
         let (vram_g_ptr, vram_u_ptr, vram_d_ptr, slot_of_exp_ptr) =
@@ -1562,10 +2608,48 @@ impl CudaMoeLayer {
                 (0, 0, 0, 0)
             };
 
-        // 3a. `P0-A` + `ADR-032` + `ADR-034`: Grouped `wmma` Tensor Core prefill GEMM when `n_tok >= 16`
-        //     with exact active-miss wave count (skipping empty waves after 8-expert prefill promotion)!
+        // 3a. `P0-A` + `ADR-032` + `ADR-034` + `ADR-044`: Grouped MoE prefill (`n_tok >= 16`)
+        //     with native INT8 `dp4a` (`Q8_0 x Q8_1`, adaptive `tile_n = 8 / 16`) + `2 x 32` ping-pong
+        //     `aux_stream` wave staging overlapping PCIe H2D with compute!
         if use_grouped_wmma {
-            kernels.launch_moe_build_expert_buckets(
+            let mmq_dtype_ok = |dt: i32, cols: usize| -> bool {
+                (dt == 8
+                    && cols.is_multiple_of(32)
+                    && kernels.mmq_moe_grouped_q8_0_q8_1_f32.is_some())
+                    || (matches!(dt, 12..=14)
+                        && cols.is_multiple_of(256)
+                        && kernels.mmq_moe_grouped_kquant_q8_1_f32.is_some())
+            };
+            let all_mmq_supported = match &self.experts {
+                CudaPackedExperts::Separate {
+                    gate_exps,
+                    gate_dtype,
+                    up_dtype,
+                    down_dtype,
+                    ..
+                } => {
+                    mmq_dtype_ok(*up_dtype, d)
+                        && mmq_dtype_ok(*down_dtype, n_ff_exp)
+                        && (gate_exps.is_none() || mmq_dtype_ok(*gate_dtype, d))
+                }
+                CudaPackedExperts::FusedGateUp {
+                    gate_up_dtype,
+                    down_dtype,
+                    ..
+                } => mmq_dtype_ok(*gate_up_dtype, d) && mmq_dtype_ok(*down_dtype, n_ff_exp),
+            };
+            let use_mmq_q8 = all_mmq_supported
+                && xq_scratch_ptr != 0
+                && scratch.exp_xq.byte_len() >= rows_slots * (n_ff_exp / 32) * BLOCK_Q8_1_BYTES;
+            let tile_n = if use_mmq_q8
+                && n_tok < 128
+                && kernels.moe_build_expert_buckets_tiled_u32.is_some()
+            {
+                8usize
+            } else {
+                16usize
+            };
+            kernels.launch_moe_build_expert_buckets_tiled(
                 ctx,
                 scratch.top_ids.device_ptr(),
                 scratch.exp_offs.device_ptr(),
@@ -1573,6 +2657,7 @@ impl CudaMoeLayer {
                 scratch.sorted_ts.device_ptr(),
                 rows_slots,
                 ne,
+                tile_n,
             )?;
             let req_sub_bytes = self.max_single_sub_exp_bytes();
             let use_wave_stage = self.host_mapped
@@ -1582,6 +2667,11 @@ impl CudaMoeLayer {
                     .prefill_stage
                     .as_ref()
                     .is_some_and(|st| req_sub_bytes <= st.slot_cap_bytes);
+            let wave_slots = if use_wave_stage {
+                MOE_STAGE_SLOTS / 2
+            } else {
+                MOE_STAGE_SLOTS
+            };
             let mut active_miss_waves = 0usize;
             if use_wave_stage && let Some(ref st) = scratch.prefill_stage {
                 kernels.launch_moe_build_active_miss_list(
@@ -1594,155 +2684,364 @@ impl CudaMoeLayer {
                     ne,
                 )?;
                 let host_slots = self.vram_cache.as_ref().map_or(ne, |vc| vc.host_slots);
-                let max_waves = host_slots.min(rows_slots).div_ceil(MOE_STAGE_SLOTS);
+                let max_waves = host_slots.min(rows_slots).div_ceil(wave_slots);
                 let n_miss = (st.d_n_miss.read_u32()? as usize).min(host_slots.min(rows_slots));
-                active_miss_waves = n_miss.div_ceil(MOE_STAGE_SLOTS).min(max_waves);
+                active_miss_waves = n_miss.div_ceil(wave_slots).min(max_waves);
             }
-            match &self.experts {
-                CudaPackedExperts::Separate {
-                    gate_exps,
-                    gate_dtype,
-                    gate_row_bytes,
-                    gate_exp_bytes,
-                    up_exps,
-                    up_dtype,
-                    up_row_bytes,
-                    up_exp_bytes,
-                    down_exps,
-                    down_dtype,
-                    down_row_bytes,
-                    down_exp_bytes,
-                } => {
-                    self.launch_grouped_wmma_proj(
-                        ctx,
-                        kernels,
-                        scratch,
-                        up_exps.device_ptr(),
-                        vram_u_ptr,
-                        slot_of_exp_ptr,
-                        ffn_in_ptr,
-                        scratch.exp_up.device_ptr(),
-                        *up_dtype,
-                        n_ff_exp,
-                        d,
-                        *up_row_bytes,
-                        *up_exp_bytes,
-                        n_tok,
-                        0,
-                        0,
-                        use_wave_stage,
-                        active_miss_waves,
-                    )?;
-                    let down_f32_ptr = if let Some(ge) = gate_exps {
-                        self.launch_grouped_wmma_proj(
+            if use_mmq_q8 {
+                if !ffn_xq_ready {
+                    kernels.launch_quantize_q8_1(ctx, ffn_in_ptr, xq_scratch_ptr, d, n_tok)?;
+                }
+                match &self.experts {
+                    CudaPackedExperts::Separate {
+                        gate_exps,
+                        gate_dtype,
+                        gate_row_bytes,
+                        gate_exp_bytes,
+                        up_exps,
+                        up_dtype,
+                        up_row_bytes,
+                        up_exp_bytes,
+                        down_exps,
+                        down_dtype,
+                        down_row_bytes,
+                        down_exp_bytes,
+                    } => {
+                        let fused_dual_gu_done = if !self.host_mapped
+                            && self.vram_cache.is_none()
+                            && *gate_dtype == 8
+                            && *up_dtype == 8
+                            && n_ff_exp.is_multiple_of(32)
+                            && let Some(ge) = gate_exps
+                        {
+                            kernels.launch_mmq_moe_grouped_dual_gu_swiglu_q8_0(
+                                ctx,
+                                ge.device_ptr(),
+                                up_exps.device_ptr(),
+                                xq_scratch_ptr,
+                                scratch.exp_offs.device_ptr(),
+                                scratch.tile_offs.device_ptr(),
+                                scratch.sorted_ts.device_ptr(),
+                                0,
+                                0,
+                                scratch.exp_xq.device_ptr(),
+                                n_ff_exp,
+                                d,
+                                *gate_row_bytes,
+                                *up_row_bytes,
+                                *gate_exp_bytes,
+                                *up_exp_bytes,
+                                ne,
+                                ku,
+                                n_tok,
+                                tile_n,
+                            )?
+                        } else {
+                            false
+                        };
+                        if !fused_dual_gu_done {
+                            self.launch_grouped_mmq_q8_proj(
+                                ctx,
+                                kernels,
+                                scratch,
+                                up_exps.device_ptr(),
+                                vram_u_ptr,
+                                slot_of_exp_ptr,
+                                xq_scratch_ptr,
+                                scratch.exp_up.device_ptr(),
+                                *up_dtype,
+                                n_ff_exp,
+                                d,
+                                *up_row_bytes,
+                                *up_exp_bytes,
+                                n_tok,
+                                0,
+                                0,
+                                use_wave_stage,
+                                active_miss_waves,
+                                wave_slots,
+                                tile_n,
+                            )?;
+                            if let Some(ge) = gate_exps {
+                                self.launch_grouped_mmq_q8_proj(
+                                    ctx,
+                                    kernels,
+                                    scratch,
+                                    ge.device_ptr(),
+                                    vram_g_ptr,
+                                    slot_of_exp_ptr,
+                                    xq_scratch_ptr,
+                                    scratch.exp_gate.device_ptr(),
+                                    *gate_dtype,
+                                    n_ff_exp,
+                                    d,
+                                    *gate_row_bytes,
+                                    *gate_exp_bytes,
+                                    n_tok,
+                                    0,
+                                    0,
+                                    use_wave_stage,
+                                    active_miss_waves,
+                                    wave_slots,
+                                    tile_n,
+                                )?;
+                                kernels.launch_swiglu_quantize_q8_1(
+                                    ctx,
+                                    scratch.exp_gate.device_ptr(),
+                                    scratch.exp_up.device_ptr(),
+                                    scratch.exp_xq.device_ptr(),
+                                    n_ff_exp,
+                                    rows_slots,
+                                )?;
+                            } else {
+                                kernels.launch_quantize_q8_1(
+                                    ctx,
+                                    scratch.exp_up.device_ptr(),
+                                    scratch.exp_xq.device_ptr(),
+                                    n_ff_exp,
+                                    rows_slots,
+                                )?;
+                            }
+                        }
+                        self.launch_grouped_mmq_q8_proj(
                             ctx,
                             kernels,
                             scratch,
-                            ge.device_ptr(),
-                            vram_g_ptr,
+                            down_exps.device_ptr(),
+                            vram_d_ptr,
                             slot_of_exp_ptr,
-                            ffn_in_ptr,
-                            scratch.exp_gate.device_ptr(),
-                            *gate_dtype,
-                            n_ff_exp,
+                            scratch.exp_xq.device_ptr(),
+                            scratch.slot_outs.device_ptr(),
+                            *down_dtype,
                             d,
-                            *gate_row_bytes,
-                            *gate_exp_bytes,
+                            n_ff_exp,
+                            *down_row_bytes,
+                            *down_exp_bytes,
+                            n_tok,
+                            1,
+                            1,
+                            use_wave_stage,
+                            active_miss_waves,
+                            wave_slots,
+                            tile_n,
+                        )?;
+                    }
+                    CudaPackedExperts::FusedGateUp {
+                        gate_up_exps,
+                        gate_up_dtype,
+                        gate_up_row_bytes,
+                        gate_up_exp_bytes,
+                        down_exps,
+                        down_dtype,
+                        down_row_bytes,
+                        down_exp_bytes,
+                        ..
+                    } => {
+                        self.launch_grouped_mmq_q8_proj(
+                            ctx,
+                            kernels,
+                            scratch,
+                            gate_up_exps.device_ptr(),
+                            vram_u_ptr,
+                            slot_of_exp_ptr,
+                            xq_scratch_ptr,
+                            scratch.exp_gate.device_ptr(),
+                            *gate_up_dtype,
+                            2 * n_ff_exp,
+                            d,
+                            *gate_up_row_bytes,
+                            *gate_up_exp_bytes,
                             n_tok,
                             0,
                             0,
                             use_wave_stage,
                             active_miss_waves,
+                            wave_slots,
+                            tile_n,
                         )?;
-                        kernels.launch_swiglu(
+                        kernels.launch_swiglu_fused_quantize_q8_1(
+                            ctx,
+                            scratch.exp_gate.device_ptr(),
+                            scratch.exp_xq.device_ptr(),
+                            n_ff_exp,
+                            rows_slots,
+                        )?;
+                        self.launch_grouped_mmq_q8_proj(
+                            ctx,
+                            kernels,
+                            scratch,
+                            down_exps.device_ptr(),
+                            vram_d_ptr,
+                            slot_of_exp_ptr,
+                            scratch.exp_xq.device_ptr(),
+                            scratch.slot_outs.device_ptr(),
+                            *down_dtype,
+                            d,
+                            n_ff_exp,
+                            *down_row_bytes,
+                            *down_exp_bytes,
+                            n_tok,
+                            1,
+                            1,
+                            use_wave_stage,
+                            active_miss_waves,
+                            wave_slots,
+                            tile_n,
+                        )?;
+                    }
+                }
+            } else {
+                match &self.experts {
+                    CudaPackedExperts::Separate {
+                        gate_exps,
+                        gate_dtype,
+                        gate_row_bytes,
+                        gate_exp_bytes,
+                        up_exps,
+                        up_dtype,
+                        up_row_bytes,
+                        up_exp_bytes,
+                        down_exps,
+                        down_dtype,
+                        down_row_bytes,
+                        down_exp_bytes,
+                    } => {
+                        self.launch_grouped_wmma_proj(
+                            ctx,
+                            kernels,
+                            scratch,
+                            up_exps.device_ptr(),
+                            vram_u_ptr,
+                            slot_of_exp_ptr,
+                            ffn_in_ptr,
+                            scratch.exp_up.device_ptr(),
+                            *up_dtype,
+                            n_ff_exp,
+                            d,
+                            *up_row_bytes,
+                            *up_exp_bytes,
+                            n_tok,
+                            0,
+                            0,
+                            use_wave_stage,
+                            active_miss_waves,
+                            wave_slots,
+                        )?;
+                        let down_f32_ptr = if let Some(ge) = gate_exps {
+                            self.launch_grouped_wmma_proj(
+                                ctx,
+                                kernels,
+                                scratch,
+                                ge.device_ptr(),
+                                vram_g_ptr,
+                                slot_of_exp_ptr,
+                                ffn_in_ptr,
+                                scratch.exp_gate.device_ptr(),
+                                *gate_dtype,
+                                n_ff_exp,
+                                d,
+                                *gate_row_bytes,
+                                *gate_exp_bytes,
+                                n_tok,
+                                0,
+                                0,
+                                use_wave_stage,
+                                active_miss_waves,
+                                wave_slots,
+                            )?;
+                            kernels.launch_swiglu(
+                                ctx,
+                                scratch.exp_gate.device_ptr(),
+                                scratch.exp_up.device_ptr(),
+                                rows_slots * n_ff_exp,
+                            )?;
+                            scratch.exp_gate.device_ptr()
+                        } else {
+                            scratch.exp_up.device_ptr()
+                        };
+                        self.launch_grouped_wmma_proj(
+                            ctx,
+                            kernels,
+                            scratch,
+                            down_exps.device_ptr(),
+                            vram_d_ptr,
+                            slot_of_exp_ptr,
+                            down_f32_ptr,
+                            scratch.slot_outs.device_ptr(),
+                            *down_dtype,
+                            d,
+                            n_ff_exp,
+                            *down_row_bytes,
+                            *down_exp_bytes,
+                            n_tok,
+                            1,
+                            1,
+                            use_wave_stage,
+                            active_miss_waves,
+                            wave_slots,
+                        )?;
+                    }
+                    CudaPackedExperts::FusedGateUp {
+                        gate_up_exps,
+                        gate_up_dtype,
+                        gate_up_row_bytes,
+                        gate_up_exp_bytes,
+                        down_exps,
+                        down_dtype,
+                        down_row_bytes,
+                        down_exp_bytes,
+                        ..
+                    } => {
+                        self.launch_grouped_wmma_proj(
+                            ctx,
+                            kernels,
+                            scratch,
+                            gate_up_exps.device_ptr(),
+                            vram_u_ptr,
+                            slot_of_exp_ptr,
+                            ffn_in_ptr,
+                            scratch.exp_gate.device_ptr(),
+                            *gate_up_dtype,
+                            2 * n_ff_exp,
+                            d,
+                            *gate_up_row_bytes,
+                            *gate_up_exp_bytes,
+                            n_tok,
+                            0,
+                            0,
+                            use_wave_stage,
+                            active_miss_waves,
+                            wave_slots,
+                        )?;
+                        kernels.launch_swiglu_fused(
                             ctx,
                             scratch.exp_gate.device_ptr(),
                             scratch.exp_up.device_ptr(),
-                            rows_slots * n_ff_exp,
+                            n_ff_exp,
+                            rows_slots,
                         )?;
-                        scratch.exp_gate.device_ptr()
-                    } else {
-                        scratch.exp_up.device_ptr()
-                    };
-                    self.launch_grouped_wmma_proj(
-                        ctx,
-                        kernels,
-                        scratch,
-                        down_exps.device_ptr(),
-                        vram_d_ptr,
-                        slot_of_exp_ptr,
-                        down_f32_ptr,
-                        scratch.slot_outs.device_ptr(),
-                        *down_dtype,
-                        d,
-                        n_ff_exp,
-                        *down_row_bytes,
-                        *down_exp_bytes,
-                        n_tok,
-                        1,
-                        1,
-                        use_wave_stage,
-                        active_miss_waves,
-                    )?;
-                }
-                CudaPackedExperts::FusedGateUp {
-                    gate_up_exps,
-                    gate_up_dtype,
-                    gate_up_row_bytes,
-                    gate_up_exp_bytes,
-                    down_exps,
-                    down_dtype,
-                    down_row_bytes,
-                    down_exp_bytes,
-                    ..
-                } => {
-                    self.launch_grouped_wmma_proj(
-                        ctx,
-                        kernels,
-                        scratch,
-                        gate_up_exps.device_ptr(),
-                        vram_u_ptr,
-                        slot_of_exp_ptr,
-                        ffn_in_ptr,
-                        scratch.exp_gate.device_ptr(),
-                        *gate_up_dtype,
-                        2 * n_ff_exp,
-                        d,
-                        *gate_up_row_bytes,
-                        *gate_up_exp_bytes,
-                        n_tok,
-                        0,
-                        0,
-                        use_wave_stage,
-                        active_miss_waves,
-                    )?;
-                    kernels.launch_swiglu_fused(
-                        ctx,
-                        scratch.exp_gate.device_ptr(),
-                        scratch.exp_up.device_ptr(),
-                        n_ff_exp,
-                        rows_slots,
-                    )?;
-                    self.launch_grouped_wmma_proj(
-                        ctx,
-                        kernels,
-                        scratch,
-                        down_exps.device_ptr(),
-                        vram_d_ptr,
-                        slot_of_exp_ptr,
-                        scratch.exp_up.device_ptr(),
-                        scratch.slot_outs.device_ptr(),
-                        *down_dtype,
-                        d,
-                        n_ff_exp,
-                        *down_row_bytes,
-                        *down_exp_bytes,
-                        n_tok,
-                        1,
-                        1,
-                        use_wave_stage,
-                        active_miss_waves,
-                    )?;
+                        self.launch_grouped_wmma_proj(
+                            ctx,
+                            kernels,
+                            scratch,
+                            down_exps.device_ptr(),
+                            vram_d_ptr,
+                            slot_of_exp_ptr,
+                            scratch.exp_up.device_ptr(),
+                            scratch.slot_outs.device_ptr(),
+                            *down_dtype,
+                            d,
+                            n_ff_exp,
+                            *down_row_bytes,
+                            *down_exp_bytes,
+                            n_tok,
+                            1,
+                            1,
+                            use_wave_stage,
+                            active_miss_waves,
+                            wave_slots,
+                        )?;
+                    }
                 }
             }
         } else {
@@ -1914,6 +3213,39 @@ impl CudaMoeLayer {
                                 1.0,
                                 0.0,
                             )?;
+                        } else if !self.host_mapped
+                            && self.vram_cache.is_none()
+                            && ctx.info().sm_count >= 80
+                            && (n_ff_exp.div_ceil(8) * rows_slots)
+                                >= (ctx.info().sm_count as usize) * 4
+                            && *gate_dtype == 8
+                            && *up_dtype == 8
+                            && in_xq_ptr != 0
+                            && d.is_multiple_of(32)
+                            && kernels.launch_moe_indexed_dual_gu_act_nr2_q8_0(
+                                ctx,
+                                ge.device_ptr(),
+                                up_exps.device_ptr(),
+                                in_xq_ptr,
+                                scratch.top_ids.device_ptr(),
+                                0,
+                                0,
+                                scratch.exp_up.device_ptr(),
+                                n_ff_exp,
+                                d,
+                                *gate_row_bytes,
+                                *up_row_bytes,
+                                *gate_exp_bytes,
+                                *up_exp_bytes,
+                                0,
+                                ku,
+                                n_tok,
+                                0,
+                                1.0,
+                                0.0,
+                            )?
+                        {
+                            // `ADR-047` (`B-P2-3`): High-SM all-VRAM `NR=2` `Q8_0` dual Gate+Up+SwiGLU!
                         } else {
                             kernels.launch_moe_indexed_dual_gu_act(
                                 ctx,
@@ -2111,6 +3443,37 @@ impl CudaMoeLayer {
                             1.0,
                             0.0,
                         )?;
+                    } else if !self.host_mapped
+                        && self.vram_cache.is_none()
+                        && ctx.info().sm_count >= 80
+                        && (n_ff_exp.div_ceil(8) * rows_slots) >= (ctx.info().sm_count as usize) * 4
+                        && *gate_up_dtype == 8
+                        && in_xq_ptr != 0
+                        && d.is_multiple_of(32)
+                        && kernels.launch_moe_indexed_dual_gu_act_nr2_q8_0(
+                            ctx,
+                            gate_up_exps.device_ptr(),
+                            gate_up_exps.device_ptr(),
+                            in_xq_ptr,
+                            scratch.top_ids.device_ptr(),
+                            0,
+                            0,
+                            scratch.exp_up.device_ptr(),
+                            n_ff_exp,
+                            d,
+                            *gate_up_row_bytes,
+                            *gate_up_row_bytes,
+                            *gate_up_exp_bytes,
+                            *gate_up_exp_bytes,
+                            *half_exp_bytes,
+                            ku,
+                            n_tok,
+                            0,
+                            1.0,
+                            0.0,
+                        )?
+                    {
+                        // `ADR-047` (`B-P2-3`): High-SM all-VRAM `NR=2` `Q8_0` FusedGateUp!
                     } else {
                         kernels.launch_moe_indexed_dual_gu_act(
                             ctx,
@@ -2227,6 +3590,7 @@ impl CudaMoeLayer {
                     n_tok,
                     ffn_xq_ready,
                     aux_shexp_ctx.is_some(),
+                    fuse_router_shexp_gate,
                 )?;
             }
 
@@ -2234,7 +3598,9 @@ impl CudaMoeLayer {
                 ctx.join_aux_stream()?;
             }
 
-            let opt_gate_ptr = if sh.w_gate_inp_shexp.is_some() {
+            let opt_gate_ptr = if fuse_router_shexp_gate {
+                scratch.logits.device_ptr() + (ne * 4) as u64
+            } else if sh.w_gate_inp_shexp.is_some() {
                 scratch.shexp_gate.device_ptr()
             } else {
                 0

@@ -698,6 +698,7 @@ impl CudaContext {
             ptr: ptr_dev,
             host_mapped: ptr::null_mut(),
             bytes: alloc_bytes,
+            arena_keepalive: None,
         })
     }
 
@@ -723,6 +724,34 @@ impl CudaContext {
             ctx: self.clone(),
             ptr: ptr_dev,
             host_mapped: ptr::null_mut(),
+            bytes: alloc_bytes,
+            arena_keepalive: None,
+        })
+    }
+
+    /// Allocates page-locked host memory (`cuMemHostAlloc`) without zero-filling, for callers
+    /// that immediately overwrite every byte via parallel `pread64` / scatter-gather (`ADR-045`).
+    pub fn alloc_pinned_uninit(&self, bytes: usize) -> Result<CudaPinnedBuffer, CudaError> {
+        let alloc_bytes = bytes.max(16);
+        self.bind_current()?;
+        let (Some(alloc_fn), Some(_free_fn)) = (
+            self.inner.drv.cu_mem_host_alloc,
+            self.inner.drv.cu_mem_free_host,
+        ) else {
+            return Err(CudaError::DriverLoad(
+                "cuMemHostAlloc/cuMemFreeHost unavailable".to_string(),
+            ));
+        };
+        let mut host_ptr: *mut c_void = ptr::null_mut();
+        // SAFETY: Context is bound; `flags = 0` allocates page-locked host memory.
+        unsafe {
+            self.inner
+                .drv
+                .check("cuMemHostAlloc", alloc_fn(&mut host_ptr, alloc_bytes, 0))?;
+        }
+        Ok(CudaPinnedBuffer {
+            ctx: self.clone(),
+            ptr: host_ptr.cast::<u8>(),
             bytes: alloc_bytes,
         })
     }
@@ -795,7 +824,52 @@ impl CudaContext {
             ptr: ptr_dev,
             host_mapped: host_ptr,
             bytes: alloc_bytes,
+            arena_keepalive: None,
         })
+    }
+
+    /// Allocates a single contiguous `CU_MEMHOSTALLOC_DEVICEMAP` pinned host arena (`ADR-045` `P2-2`)
+    /// so all offloaded MoE layers sub-slice from one IOMMU-mapped VA region instead of issuing
+    /// 120+ sequential `cuMemHostAlloc(DEVICEMAP)` driver calls.
+    pub fn alloc_host_mapped_arena(
+        &self,
+        total_bytes: usize,
+    ) -> Result<Arc<CudaHostMappedArena>, CudaError> {
+        let alloc_bytes = total_bytes.max(256).next_multiple_of(256);
+        self.bind_current()?;
+        let (Some(alloc_fn), Some(free_fn), Some(dev_ptr_fn)) = (
+            self.inner.drv.cu_mem_host_alloc,
+            self.inner.drv.cu_mem_free_host,
+            self.inner.drv.cu_mem_host_get_device_pointer,
+        ) else {
+            return Err(CudaError::DriverLoad(
+                "cuMemHostAlloc/cuMemHostGetDevicePointer unavailable".to_string(),
+            ));
+        };
+        let mut host_ptr: *mut c_void = ptr::null_mut();
+        let mut ptr_dev: CUdeviceptr = 0;
+        // SAFETY: Allocates one contiguous page-locked `DEVICEMAP` slab and resolves its GPU VA;
+        // callers overwrite every sub-slice before GPU reads (no single-threaded multi-GiB memset).
+        unsafe {
+            self.inner.drv.check(
+                "cuMemHostAlloc(DEVICEMAP arena)",
+                alloc_fn(&mut host_ptr, alloc_bytes, CU_MEMHOSTALLOC_DEVICEMAP),
+            )?;
+            if let Err(e) = self.inner.drv.check(
+                "cuMemHostGetDevicePointer_v2(arena)",
+                dev_ptr_fn(&mut ptr_dev, host_ptr, 0),
+            ) {
+                let _ = free_fn(host_ptr);
+                return Err(e);
+            }
+        }
+        Ok(Arc::new(CudaHostMappedArena {
+            ctx: self.clone(),
+            host_ptr: host_ptr.cast::<u8>(),
+            dev_ptr: ptr_dev,
+            bytes: alloc_bytes,
+            cursor: std::sync::atomic::AtomicUsize::new(0),
+        }))
     }
 
     /// Allocates compact zero-copy `CU_MEMHOSTALLOC_DEVICEMAP` host memory for only `indices`
@@ -874,6 +948,7 @@ impl CudaContext {
             ptr: ptr_dev,
             host_mapped: host_ptr,
             bytes: alloc_bytes,
+            arena_keepalive: None,
         })
     }
 
@@ -1080,6 +1155,32 @@ impl CudaContext {
         }
     }
 
+    /// Records `ev` onto this context's active stream (`main` or `aux_stream`).
+    pub fn record_event(&self, ev: &CudaEvent) -> Result<(), CudaError> {
+        self.bind_current()?;
+        // SAFETY: Valid context, event, and stream handles belonging to `self.inner`.
+        unsafe {
+            self.inner.drv.check(
+                "cuEventRecord",
+                (self.inner.drv.cu_event_record)(ev.ev, self.stream()),
+            )
+        }
+    }
+
+    /// Makes this context's active stream wait on `ev` without blocking the host CPU.
+    pub fn wait_event(&self, ev: &CudaEvent) -> Result<(), CudaError> {
+        let Some(wait_fn) = self.inner.drv.cu_stream_wait_event else {
+            return ev.synchronize();
+        };
+        self.bind_current()?;
+        // SAFETY: Valid context, stream, and event handles belonging to `self.inner`.
+        unsafe {
+            self.inner
+                .drv
+                .check("cuStreamWaitEvent", wait_fn(self.stream(), ev.ev, 0))
+        }
+    }
+
     /// Validates block size & shared memory limits and launches `func` on the context's active stream.
     ///
     /// # Safety
@@ -1137,12 +1238,94 @@ impl CudaContext {
     }
 }
 
+/// Single contiguous `CU_MEMHOSTALLOC_DEVICEMAP` host arena (`ADR-045` `P2-2`) shared by
+/// sub-sliced [`CudaBuffer`] views so 40+ offloaded MoE layers pay only one `cuMemHostAlloc`
+/// and one `cuMemFreeHost` over the entire process lifetime.
+pub struct CudaHostMappedArena {
+    ctx: CudaContext,
+    host_ptr: *mut u8,
+    dev_ptr: CUdeviceptr,
+    bytes: usize,
+    cursor: std::sync::atomic::AtomicUsize,
+}
+
+// SAFETY: Pinned `DEVICEMAP` host memory is process-wide and safe to transfer across threads.
+unsafe impl Send for CudaHostMappedArena {}
+// SAFETY: `cursor` atomically hands out pairwise-disjoint 256B-aligned sub-slices.
+unsafe impl Sync for CudaHostMappedArena {}
+
+impl CudaHostMappedArena {
+    #[inline]
+    pub fn capacity_bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// Reserves a 256B-aligned sub-slice of `byte_len` bytes, returning a [`CudaBuffer`] view
+    /// that keeps this arena alive and a writable host pointer to the disjoint sub-slice.
+    pub fn sub_alloc_raw(
+        self: &Arc<Self>,
+        byte_len: usize,
+    ) -> Result<(CudaBuffer, *mut u8), CudaError> {
+        let alloc_len = byte_len.max(16);
+        let bump = alloc_len.next_multiple_of(256);
+        let off = self
+            .cursor
+            .try_update(
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+                |cur| {
+                    let end = cur.checked_add(bump)?;
+                    if end <= self.bytes { Some(end) } else { None }
+                },
+            )
+            .map_err(|cur| {
+                CudaError::InvalidDimensions(format!(
+                    "CudaHostMappedArena exhausted: cursor={cur} + {bump} > {}",
+                    self.bytes
+                ))
+            })?;
+        // SAFETY: `off + alloc_len <= self.bytes` is guaranteed by the atomic reservation above.
+        let sub_host = unsafe { self.host_ptr.add(off) };
+        if byte_len == 0 {
+            // SAFETY: Disjoint `alloc_len`-byte region reserved exclusively for this caller.
+            unsafe {
+                ptr::write_bytes(sub_host, 0, alloc_len);
+            }
+        }
+        let buf = CudaBuffer {
+            ctx: self.ctx.clone(),
+            ptr: self.dev_ptr + off as u64,
+            host_mapped: sub_host.cast::<c_void>(),
+            bytes: alloc_len,
+            arena_keepalive: Some(Arc::clone(self)),
+        };
+        Ok((buf, sub_host))
+    }
+}
+
+impl Drop for CudaHostMappedArena {
+    fn drop(&mut self) {
+        if !self.host_ptr.is_null() {
+            // SAFETY: All sub-sliced `CudaBuffer` views have already dropped (refcount == 0);
+            // synchronize stream and release the entire contiguous pinned arena once.
+            unsafe {
+                let _ = (self.ctx.inner.drv.cu_ctx_set_current)(self.ctx.inner.ctx);
+                let _ = (self.ctx.inner.drv.cu_stream_synchronize)(self.ctx.inner.stream);
+                if let Some(free_host) = self.ctx.inner.drv.cu_mem_free_host {
+                    let _ = free_host(self.host_ptr.cast::<c_void>());
+                }
+            }
+        }
+    }
+}
+
 /// RAII device (or zero-copy device-mapped host DDR) memory buffer (`CUdeviceptr`).
 pub struct CudaBuffer {
     ctx: CudaContext,
     ptr: CUdeviceptr,
     host_mapped: *mut c_void,
     bytes: usize,
+    arena_keepalive: Option<Arc<CudaHostMappedArena>>,
 }
 
 // SAFETY: `CUdeviceptr` and pinned `host_mapped` backing belong to `CudaContext` (thread-safe via `bind_current`).
@@ -1459,6 +1642,11 @@ impl CudaBuffer {
 
 impl Drop for CudaBuffer {
     fn drop(&mut self) {
+        if self.arena_keepalive.is_some() {
+            // Sub-slice of a shared `CudaHostMappedArena`; backing memory is freed once
+            // when the final `Arc<CudaHostMappedArena>` drops.
+            return;
+        }
         if !self.host_mapped.is_null() {
             // SAFETY: Releases device-mapped pinned host memory (`cuMemFreeHost`).
             unsafe {
@@ -1634,11 +1822,16 @@ impl Drop for CudaHostRegistered {
     }
 }
 
-/// RAII CUDA event for sub-microsecond hardware kernel timing.
+/// RAII CUDA event for sub-microsecond hardware kernel timing and inter-stream sync.
 pub struct CudaEvent {
     ctx: CudaContext,
     ev: CUevent,
 }
+
+// SAFETY: `CUevent` handles are valid across threads within the primary CUDA context.
+unsafe impl Send for CudaEvent {}
+// SAFETY: Event record/wait operations bind the primary context before calling Driver APIs.
+unsafe impl Sync for CudaEvent {}
 
 impl CudaEvent {
     pub fn new(ctx: &CudaContext) -> Result<Self, CudaError> {
@@ -1649,6 +1842,22 @@ impl CudaEvent {
             ctx.inner
                 .drv
                 .check("cuEventCreate", (ctx.inner.drv.cu_event_create)(&mut ev, 0))?;
+        }
+        Ok(Self {
+            ctx: ctx.clone(),
+            ev,
+        })
+    }
+
+    /// Creates a lightweight synchronization-only event (`CU_EVENT_DISABLE_TIMING = 2`).
+    pub fn new_disable_timing(ctx: &CudaContext) -> Result<Self, CudaError> {
+        ctx.bind_current()?;
+        let mut ev: CUevent = ptr::null_mut();
+        // SAFETY: `flags = 2` (`CU_EVENT_DISABLE_TIMING`) avoids timing overhead on stream syncs.
+        unsafe {
+            ctx.inner
+                .drv
+                .check("cuEventCreate", (ctx.inner.drv.cu_event_create)(&mut ev, 2))?;
         }
         Ok(Self {
             ctx: ctx.clone(),

@@ -1,0 +1,1343 @@
+{
+  "timestamp": "2026-12-03T01:46:00+0000",
+  "hardware": {
+    "gpu": "NVIDIA L4, 23034 MiB, 580.82.07, 3, 16",
+    "cpu": "12 vCPU Intel Xeon @ 2.20GHz (AVX2/AVX-512)",
+    "ram_gib": 52.0
+  },
+  "model": "Inkling-2-Mini-UD-Q4_K_M.gguf (15.47 GiB)",
+  "configs": {
+    "adr038_14gb": {
+      "label": "ADR-038 baseline (14 GiB budget: 20 VRAM + 4 DEVICEMAP)",
+      "binary": "tinymodel.adr038",
+      "env": {
+        "TM_CUDA_INKLING2_VRAM_MIB": "13800"
+      },
+      "workloads": {
+        "bench512": {
+          "pp_tokens": 512,
+          "tg_tokens": 128,
+          "median_pp_tps": 319.97,
+          "median_tg_tps": 28.18,
+          "median_pp_ms": 1600.2,
+          "median_ms_per_tok": 35.48,
+          "hashes": [
+            "d74e040f6d387304"
+          ],
+          "raw_runs": [
+            {
+              "pp_tokens": 512,
+              "tg_tokens": 128,
+              "load_ms": 30144.08,
+              "pp_ms": 1600.16,
+              "tg_ms": 4609.33,
+              "pp_tps": 319.97,
+              "tg_tps": 27.77,
+              "ms_per_tok": 36.01,
+              "hash": "d74e040f6d387304"
+            },
+            {
+              "pp_tokens": 512,
+              "tg_tokens": 128,
+              "load_ms": 15976.78,
+              "pp_ms": 1594.28,
+              "tg_ms": 4541.99,
+              "pp_tps": 321.15,
+              "tg_tps": 28.18,
+              "ms_per_tok": 35.484,
+              "hash": "d74e040f6d387304"
+            },
+            {
+              "pp_tokens": 512,
+              "tg_tokens": 128,
+              "load_ms": 15292.78,
+              "pp_ms": 1609.45,
+              "tg_ms": 4466.75,
+              "pp_tps": 318.12,
+              "tg_tps": 28.66,
+              "ms_per_tok": 34.896,
+              "hash": "d74e040f6d387304"
+            }
+          ]
+        },
+        "p_code": {
+          "pp_tokens": 117,
+          "tg_tokens": 128,
+          "median_pp_tps": 180.91,
+          "median_tg_tps": 32.09,
+          "median_pp_ms": 646.7,
+          "median_ms_per_tok": 31.16,
+          "hashes": [
+            "4db038ba0cf9011d"
+          ],
+          "raw_runs": [
+            {
+              "pp_tokens": 117,
+              "tg_tokens": 128,
+              "load_ms": 15334.34,
+              "pp_ms": 646.74,
+              "tg_ms": 4079.08,
+              "pp_tps": 180.91,
+              "tg_tps": 31.38,
+              "ms_per_tok": 31.868,
+              "hash": "4db038ba0cf9011d"
+            },
+            {
+              "pp_tokens": 117,
+              "tg_tokens": 128,
+              "load_ms": 15443.29,
+              "pp_ms": 645.8,
+              "tg_ms": 3945.42,
+              "pp_tps": 181.17,
+              "tg_tps": 32.44,
+              "ms_per_tok": 30.824,
+              "hash": "4db038ba0cf9011d"
+            },
+            {
+              "pp_tokens": 117,
+              "tg_tokens": 128,
+              "load_ms": 15350.43,
+              "pp_ms": 648.97,
+              "tg_ms": 3988.92,
+              "pp_tps": 180.29,
+              "tg_tps": 32.09,
+              "ms_per_tok": 31.163,
+              "hash": "4db038ba0cf9011d"
+            }
+          ]
+        },
+        "p_prose": {
+          "pp_tokens": 70,
+          "tg_tokens": 128,
+          "median_pp_tps": 137.28,
+          "median_tg_tps": 32.63,
+          "median_pp_ms": 509.9,
+          "median_ms_per_tok": 30.64,
+          "hashes": [
+            "84d731c1a3b694e3"
+          ],
+          "raw_runs": [
+            {
+              "pp_tokens": 70,
+              "tg_tokens": 128,
+              "load_ms": 15291.42,
+              "pp_ms": 510.78,
+              "tg_ms": 3922.39,
+              "pp_tps": 137.04,
+              "tg_tps": 32.63,
+              "ms_per_tok": 30.644,
+              "hash": "84d731c1a3b694e3"
+            },
+            {
+              "pp_tokens": 70,
+              "tg_tokens": 128,
+              "load_ms": 15392.46,
+              "pp_ms": 506.96,
+              "tg_ms": 3889.9,
+              "pp_tps": 138.08,
+              "tg_tps": 32.91,
+              "ms_per_tok": 30.39,
+              "hash": "84d731c1a3b694e3"
+            },
+            {
+              "pp_tokens": 70,
+              "tg_tokens": 128,
+              "load_ms": 15346.74,
+              "pp_ms": 509.92,
+              "tg_ms": 4028.08,
+              "pp_tps": 137.28,
+              "tg_tps": 31.78,
+              "ms_per_tok": 31.469,
+              "hash": "84d731c1a3b694e3"
+            }
+          ]
+        },
+        "bench512_n256": {
+          "pp_tokens": 512,
+          "tg_tokens": 256,
+          "median_pp_tps": 316.34,
+          "median_tg_tps": 27.83,
+          "median_pp_ms": 1618.5,
+          "median_ms_per_tok": 35.93,
+          "hashes": [
+            "3d4daafff2c1c5f6"
+          ],
+          "raw_runs": [
+            {
+              "pp_tokens": 512,
+              "tg_tokens": 256,
+              "load_ms": 15334.37,
+              "pp_ms": 1616.02,
+              "tg_ms": 9198.9,
+              "pp_tps": 316.83,
+              "tg_tps": 27.83,
+              "ms_per_tok": 35.933,
+              "hash": "3d4daafff2c1c5f6"
+            },
+            {
+              "pp_tokens": 512,
+              "tg_tokens": 256,
+              "load_ms": 15413.86,
+              "pp_ms": 1618.54,
+              "tg_ms": 9181.21,
+              "pp_tps": 316.34,
+              "tg_tps": 27.88,
+              "ms_per_tok": 35.864,
+              "hash": "3d4daafff2c1c5f6"
+            },
+            {
+              "pp_tokens": 512,
+              "tg_tokens": 256,
+              "load_ms": 15229.16,
+              "pp_ms": 1623.37,
+              "tg_ms": 9244.68,
+              "pp_tps": 315.39,
+              "tg_tps": 27.69,
+              "ms_per_tok": 36.112,
+              "hash": "3d4daafff2c1c5f6"
+            }
+          ]
+        }
+      },
+      "load_ms_samples": [
+        30144.08,
+        15976.78,
+        15292.78,
+        15334.34,
+        15443.29,
+        15350.43,
+        15291.42,
+        15392.46,
+        15346.74,
+        15334.37,
+        15413.86,
+        15229.16
+      ],
+      "weights_mode": "tiered_cuda(vram=20,devmap=4,nvme=0)",
+      "stderr_notes": [
+        "[tm-cuda] inkling2 hybrid batch_cap=512 (+255.2 MiB scratch, rem 525.4 MiB, stage reserve 98.7 MiB)",
+        "[tm-cuda] inkling2 prefill wave staging: W=64 x 3.48 MiB"
+      ],
+      "median_load_s": 15.35,
+      "telemetry": {
+        "vram_peak_mib": 14150.0,
+        "rss_peak_mib": 3562.6,
+        "swap_peak_mib": 0.0,
+        "gpu_power_avg_w": 39.6
+      }
+    },
+    "adr039_14gb_auto": {
+      "label": "ADR-039 auto (14 GiB budget: 20 VRAM + 4 DEVICEMAP + hot cache)",
+      "binary": "tinymodel",
+      "env": {
+        "TM_CUDA_INKLING2_VRAM_MIB": "13800"
+      },
+      "workloads": {
+        "bench512": {
+          "pp_tokens": 512,
+          "tg_tokens": 128,
+          "median_pp_tps": 317.63,
+          "median_tg_tps": 29.21,
+          "median_pp_ms": 1612.0,
+          "median_ms_per_tok": 34.24,
+          "hashes": [
+            "d74e040f6d387304"
+          ],
+          "raw_runs": [
+            {
+              "pp_tokens": 512,
+              "tg_tokens": 128,
+              "load_ms": 15316.96,
+              "pp_ms": 1611.96,
+              "tg_ms": 4346.39,
+              "pp_tps": 317.63,
+              "tg_tps": 29.45,
+              "ms_per_tok": 33.956,
+              "hash": "d74e040f6d387304"
+            },
+            {
+              "pp_tokens": 512,
+              "tg_tokens": 128,
+              "load_ms": 15348.08,
+              "pp_ms": 1617.9,
+              "tg_ms": 4382.67,
+              "pp_tps": 316.46,
+              "tg_tps": 29.21,
+              "ms_per_tok": 34.24,
+              "hash": "d74e040f6d387304"
+            },
+            {
+              "pp_tokens": 512,
+              "tg_tokens": 128,
+              "load_ms": 15301.01,
+              "pp_ms": 1610.53,
+              "tg_ms": 4382.58,
+              "pp_tps": 317.91,
+              "tg_tps": 29.21,
+              "ms_per_tok": 34.239,
+              "hash": "d74e040f6d387304"
+            }
+          ]
+        },
+        "p_code": {
+          "pp_tokens": 117,
+          "tg_tokens": 128,
+          "median_pp_tps": 182.23,
+          "median_tg_tps": 32.97,
+          "median_pp_ms": 642.1,
+          "median_ms_per_tok": 30.33,
+          "hashes": [
+            "4db038ba0cf9011d"
+          ],
+          "raw_runs": [
+            {
+              "pp_tokens": 117,
+              "tg_tokens": 128,
+              "load_ms": 15474.96,
+              "pp_ms": 639.05,
+              "tg_ms": 3854.27,
+              "pp_tps": 183.08,
+              "tg_tps": 33.21,
+              "ms_per_tok": 30.111,
+              "hash": "4db038ba0cf9011d"
+            },
+            {
+              "pp_tokens": 117,
+              "tg_tokens": 128,
+              "load_ms": 15322.12,
+              "pp_ms": 642.06,
+              "tg_ms": 3954.35,
+              "pp_tps": 182.23,
+              "tg_tps": 32.37,
+              "ms_per_tok": 30.893,
+              "hash": "4db038ba0cf9011d"
+            },
+            {
+              "pp_tokens": 117,
+              "tg_tokens": 128,
+              "load_ms": 15290.38,
+              "pp_ms": 642.55,
+              "tg_ms": 3882.24,
+              "pp_tps": 182.09,
+              "tg_tps": 32.97,
+              "ms_per_tok": 30.33,
+              "hash": "4db038ba0cf9011d"
+            }
+          ]
+        },
+        "p_prose": {
+          "pp_tokens": 70,
+          "tg_tokens": 128,
+          "median_pp_tps": 139.89,
+          "median_tg_tps": 33.14,
+          "median_pp_ms": 500.4,
+          "median_ms_per_tok": 30.17,
+          "hashes": [
+            "84d731c1a3b694e3"
+          ],
+          "raw_runs": [
+            {
+              "pp_tokens": 70,
+              "tg_tokens": 128,
+              "load_ms": 15314.04,
+              "pp_ms": 500.38,
+              "tg_ms": 3898.47,
+              "pp_tps": 139.89,
+              "tg_tps": 32.83,
+              "ms_per_tok": 30.457,
+              "hash": "84d731c1a3b694e3"
+            },
+            {
+              "pp_tokens": 70,
+              "tg_tokens": 128,
+              "load_ms": 15308.7,
+              "pp_ms": 499.54,
+              "tg_ms": 3814.48,
+              "pp_tps": 140.13,
+              "tg_tps": 33.56,
+              "ms_per_tok": 29.801,
+              "hash": "84d731c1a3b694e3"
+            },
+            {
+              "pp_tokens": 70,
+              "tg_tokens": 128,
+              "load_ms": 15333.6,
+              "pp_ms": 501.9,
+              "tg_ms": 3862.19,
+              "pp_tps": 139.47,
+              "tg_tps": 33.14,
+              "ms_per_tok": 30.173,
+              "hash": "84d731c1a3b694e3"
+            }
+          ]
+        },
+        "bench512_n256": {
+          "pp_tokens": 512,
+          "tg_tokens": 256,
+          "median_pp_tps": 316.83,
+          "median_tg_tps": 28.62,
+          "median_pp_ms": 1616.0,
+          "median_ms_per_tok": 34.94,
+          "hashes": [
+            "1009d05a1d0c8897"
+          ],
+          "raw_runs": [
+            {
+              "pp_tokens": 512,
+              "tg_tokens": 256,
+              "load_ms": 15302.54,
+              "pp_ms": 1614.31,
+              "tg_ms": 8917.32,
+              "pp_tps": 317.16,
+              "tg_tps": 28.71,
+              "ms_per_tok": 34.833,
+              "hash": "1009d05a1d0c8897"
+            },
+            {
+              "pp_tokens": 512,
+              "tg_tokens": 256,
+              "load_ms": 15385.72,
+              "pp_ms": 1616.02,
+              "tg_ms": 8943.74,
+              "pp_tps": 316.83,
+              "tg_tps": 28.62,
+              "ms_per_tok": 34.936,
+              "hash": "1009d05a1d0c8897"
+            },
+            {
+              "pp_tokens": 512,
+              "tg_tokens": 256,
+              "load_ms": 15293.56,
+              "pp_ms": 1624.75,
+              "tg_ms": 8982.24,
+              "pp_tps": 315.13,
+              "tg_tps": 28.5,
+              "ms_per_tok": 35.087,
+              "hash": "1009d05a1d0c8897"
+            }
+          ]
+        }
+      },
+      "load_ms_samples": [
+        15316.96,
+        15348.08,
+        15301.01,
+        15474.96,
+        15322.12,
+        15290.38,
+        15314.04,
+        15308.7,
+        15333.6,
+        15302.54,
+        15385.72,
+        15293.56
+      ],
+      "weights_mode": "tiered_cuda(vram=20,devmap=4,nvme=0)",
+      "stderr_notes": [
+        "[tm-cuda] inkling2 hybrid batch_cap=512 (+255.2 MiB scratch, rem 525.4 MiB, stage reserve 98.7 MiB)",
+        "[tm-cuda] inkling2 prefill wave staging: W=24 x 3.48 MiB",
+        "[tm-cuda] inkling2 devmap hot-expert cache: 8/128 experts/layer"
+      ],
+      "median_load_s": 15.32,
+      "telemetry": {
+        "vram_peak_mib": 14212.0,
+        "rss_peak_mib": 3360.9,
+        "swap_peak_mib": 0.0,
+        "gpu_power_avg_w": 41.6
+      }
+    },
+    "adr039_14gb_allgpu": {
+      "label": "ADR-039 all-GPU decode (14 GiB budget, HYBRID_GPU_EXPS=8)",
+      "binary": "tinymodel",
+      "env": {
+        "TM_CUDA_INKLING2_VRAM_MIB": "13800",
+        "TM_CUDA_HYBRID_GPU_EXPS": "8"
+      },
+      "workloads": {
+        "bench512": {
+          "pp_tokens": 512,
+          "tg_tokens": 128,
+          "median_pp_tps": 315.58,
+          "median_tg_tps": 25.95,
+          "median_pp_ms": 1622.4,
+          "median_ms_per_tok": 38.54,
+          "hashes": [
+            "d74e040f6d387304"
+          ],
+          "raw_runs": [
+            {
+              "pp_tokens": 512,
+              "tg_tokens": 128,
+              "load_ms": 15302.05,
+              "pp_ms": 1622.41,
+              "tg_ms": 4932.2,
+              "pp_tps": 315.58,
+              "tg_tps": 25.95,
+              "ms_per_tok": 38.533,
+              "hash": "d74e040f6d387304"
+            },
+            {
+              "pp_tokens": 512,
+              "tg_tokens": 128,
+              "load_ms": 15348.76,
+              "pp_ms": 1624.34,
+              "tg_ms": 4932.64,
+              "pp_tps": 315.2,
+              "tg_tps": 25.95,
+              "ms_per_tok": 38.536,
+              "hash": "d74e040f6d387304"
+            },
+            {
+              "pp_tokens": 512,
+              "tg_tokens": 128,
+              "load_ms": 15429.98,
+              "pp_ms": 1614.59,
+              "tg_ms": 4933.58,
+              "pp_tps": 317.11,
+              "tg_tps": 25.94,
+              "ms_per_tok": 38.544,
+              "hash": "d74e040f6d387304"
+            }
+          ]
+        },
+        "p_code": {
+          "pp_tokens": 117,
+          "tg_tokens": 128,
+          "median_pp_tps": 182.2,
+          "median_tg_tps": 28.01,
+          "median_pp_ms": 642.1,
+          "median_ms_per_tok": 35.7,
+          "hashes": [
+            "4db038ba0cf9011d"
+          ],
+          "raw_runs": [
+            {
+              "pp_tokens": 117,
+              "tg_tokens": 128,
+              "load_ms": 15390.42,
+              "pp_ms": 642.13,
+              "tg_ms": 4569.02,
+              "pp_tps": 182.2,
+              "tg_tps": 28.01,
+              "ms_per_tok": 35.695,
+              "hash": "4db038ba0cf9011d"
+            },
+            {
+              "pp_tokens": 117,
+              "tg_tokens": 128,
+              "load_ms": 15427.54,
+              "pp_ms": 643.64,
+              "tg_ms": 4570.29,
+              "pp_tps": 181.78,
+              "tg_tps": 28.01,
+              "ms_per_tok": 35.705,
+              "hash": "4db038ba0cf9011d"
+            },
+            {
+              "pp_tokens": 117,
+              "tg_tokens": 128,
+              "load_ms": 15351.06,
+              "pp_ms": 640.98,
+              "tg_ms": 4570.67,
+              "pp_tps": 182.53,
+              "tg_tps": 28.0,
+              "ms_per_tok": 35.708,
+              "hash": "4db038ba0cf9011d"
+            }
+          ]
+        },
+        "p_prose": {
+          "pp_tokens": 70,
+          "tg_tokens": 128,
+          "median_pp_tps": 139.93,
+          "median_tg_tps": 28.91,
+          "median_pp_ms": 500.2,
+          "median_ms_per_tok": 34.59,
+          "hashes": [
+            "84d731c1a3b694e3"
+          ],
+          "raw_runs": [
+            {
+              "pp_tokens": 70,
+              "tg_tokens": 128,
+              "load_ms": 15587.58,
+              "pp_ms": 499.38,
+              "tg_ms": 4427.59,
+              "pp_tps": 140.17,
+              "tg_tps": 28.91,
+              "ms_per_tok": 34.591,
+              "hash": "84d731c1a3b694e3"
+            },
+            {
+              "pp_tokens": 70,
+              "tg_tokens": 128,
+              "load_ms": 15387.17,
+              "pp_ms": 500.25,
+              "tg_ms": 4428.11,
+              "pp_tps": 139.93,
+              "tg_tps": 28.91,
+              "ms_per_tok": 34.595,
+              "hash": "84d731c1a3b694e3"
+            },
+            {
+              "pp_tokens": 70,
+              "tg_tokens": 128,
+              "load_ms": 15371.91,
+              "pp_ms": 501.58,
+              "tg_ms": 4425.36,
+              "pp_tps": 139.56,
+              "tg_tps": 28.92,
+              "ms_per_tok": 34.573,
+              "hash": "84d731c1a3b694e3"
+            }
+          ]
+        },
+        "bench512_n256": {
+          "pp_tokens": 512,
+          "tg_tokens": 256,
+          "median_pp_tps": 316.84,
+          "median_tg_tps": 25.57,
+          "median_pp_ms": 1615.9,
+          "median_ms_per_tok": 39.1,
+          "hashes": [
+            "da332029fc2cc1b5"
+          ],
+          "raw_runs": [
+            {
+              "pp_tokens": 512,
+              "tg_tokens": 256,
+              "load_ms": 15398.86,
+              "pp_ms": 1609.99,
+              "tg_ms": 10013.39,
+              "pp_tps": 318.01,
+              "tg_tps": 25.57,
+              "ms_per_tok": 39.115,
+              "hash": "da332029fc2cc1b5"
+            },
+            {
+              "pp_tokens": 512,
+              "tg_tokens": 256,
+              "load_ms": 15457.14,
+              "pp_ms": 1615.94,
+              "tg_ms": 10009.83,
+              "pp_tps": 316.84,
+              "tg_tps": 25.57,
+              "ms_per_tok": 39.101,
+              "hash": "da332029fc2cc1b5"
+            },
+            {
+              "pp_tokens": 512,
+              "tg_tokens": 256,
+              "load_ms": 15493.54,
+              "pp_ms": 1619.88,
+              "tg_ms": 10010.43,
+              "pp_tps": 316.07,
+              "tg_tps": 25.57,
+              "ms_per_tok": 39.103,
+              "hash": "da332029fc2cc1b5"
+            }
+          ]
+        }
+      },
+      "load_ms_samples": [
+        15302.05,
+        15348.76,
+        15429.98,
+        15390.42,
+        15427.54,
+        15351.06,
+        15587.58,
+        15387.17,
+        15371.91,
+        15398.86,
+        15457.14,
+        15493.54
+      ],
+      "weights_mode": "tiered_cuda(vram=20,devmap=4,nvme=0)",
+      "stderr_notes": [
+        "[tm-cuda] inkling2 hybrid batch_cap=512 (+255.2 MiB scratch, rem 525.4 MiB, stage reserve 98.7 MiB)",
+        "[tm-cuda] inkling2 prefill wave staging: W=24 x 3.48 MiB",
+        "[tm-cuda] inkling2 devmap hot-expert cache: 8/128 experts/layer"
+      ],
+      "median_load_s": 15.39,
+      "telemetry": {
+        "vram_peak_mib": 14212.0,
+        "rss_peak_mib": 3365.4,
+        "swap_peak_mib": 0.0,
+        "gpu_power_avg_w": 41.7
+      }
+    },
+    "adr038_15gb": {
+      "label": "ADR-038 baseline (15 GiB T4-equiv: 21 VRAM + 3 DEVICEMAP)",
+      "binary": "tinymodel.adr038",
+      "env": {
+        "TM_CUDA_INKLING2_VRAM_MIB": "14572"
+      },
+      "workloads": {
+        "bench512": {
+          "pp_tokens": 512,
+          "tg_tokens": 128,
+          "median_pp_tps": 322.69,
+          "median_tg_tps": 29.69,
+          "median_pp_ms": 1586.7,
+          "median_ms_per_tok": 33.68,
+          "hashes": [
+            "d74e040f6d387304"
+          ],
+          "raw_runs": [
+            {
+              "pp_tokens": 512,
+              "tg_tokens": 128,
+              "load_ms": 15875.85,
+              "pp_ms": 1586.67,
+              "tg_ms": 4311.06,
+              "pp_tps": 322.69,
+              "tg_tps": 29.69,
+              "ms_per_tok": 33.68,
+              "hash": "d74e040f6d387304"
+            },
+            {
+              "pp_tokens": 512,
+              "tg_tokens": 128,
+              "load_ms": 15818.46,
+              "pp_ms": 1587.19,
+              "tg_ms": 4232.12,
+              "pp_tps": 322.58,
+              "tg_tps": 30.24,
+              "ms_per_tok": 33.063,
+              "hash": "d74e040f6d387304"
+            },
+            {
+              "pp_tokens": 512,
+              "tg_tokens": 128,
+              "load_ms": 15749.39,
+              "pp_ms": 1578.89,
+              "tg_ms": 4411.36,
+              "pp_tps": 324.28,
+              "tg_tps": 29.02,
+              "ms_per_tok": 34.464,
+              "hash": "d74e040f6d387304"
+            }
+          ]
+        },
+        "p_code": {
+          "pp_tokens": 117,
+          "tg_tokens": 128,
+          "median_pp_tps": 191.91,
+          "median_tg_tps": 33.7,
+          "median_pp_ms": 609.7,
+          "median_ms_per_tok": 29.68,
+          "hashes": [
+            "4db038ba0cf9011d"
+          ],
+          "raw_runs": [
+            {
+              "pp_tokens": 117,
+              "tg_tokens": 128,
+              "load_ms": 15761.07,
+              "pp_ms": 610.35,
+              "tg_ms": 3796.82,
+              "pp_tps": 191.69,
+              "tg_tps": 33.71,
+              "ms_per_tok": 29.663,
+              "hash": "4db038ba0cf9011d"
+            },
+            {
+              "pp_tokens": 117,
+              "tg_tokens": 128,
+              "load_ms": 15764.01,
+              "pp_ms": 608.43,
+              "tg_ms": 3831.76,
+              "pp_tps": 192.3,
+              "tg_tps": 33.41,
+              "ms_per_tok": 29.936,
+              "hash": "4db038ba0cf9011d"
+            },
+            {
+              "pp_tokens": 117,
+              "tg_tokens": 128,
+              "load_ms": 15797.86,
+              "pp_ms": 609.66,
+              "tg_ms": 3798.75,
+              "pp_tps": 191.91,
+              "tg_tps": 33.7,
+              "ms_per_tok": 29.678,
+              "hash": "4db038ba0cf9011d"
+            }
+          ]
+        },
+        "p_prose": {
+          "pp_tokens": 70,
+          "tg_tokens": 128,
+          "median_pp_tps": 149.94,
+          "median_tg_tps": 33.96,
+          "median_pp_ms": 466.9,
+          "median_ms_per_tok": 29.45,
+          "hashes": [
+            "84d731c1a3b694e3"
+          ],
+          "raw_runs": [
+            {
+              "pp_tokens": 70,
+              "tg_tokens": 128,
+              "load_ms": 15772.66,
+              "pp_ms": 466.85,
+              "tg_ms": 3680.96,
+              "pp_tps": 149.94,
+              "tg_tps": 34.77,
+              "ms_per_tok": 28.758,
+              "hash": "84d731c1a3b694e3"
+            },
+            {
+              "pp_tokens": 70,
+              "tg_tokens": 128,
+              "load_ms": 15813.55,
+              "pp_ms": 466.49,
+              "tg_ms": 3830.22,
+              "pp_tps": 150.06,
+              "tg_tps": 33.42,
+              "ms_per_tok": 29.924,
+              "hash": "84d731c1a3b694e3"
+            },
+            {
+              "pp_tokens": 70,
+              "tg_tokens": 128,
+              "load_ms": 15721.92,
+              "pp_ms": 468.63,
+              "tg_ms": 3769.02,
+              "pp_tps": 149.37,
+              "tg_tps": 33.96,
+              "ms_per_tok": 29.445,
+              "hash": "84d731c1a3b694e3"
+            }
+          ]
+        }
+      },
+      "load_ms_samples": [
+        15875.85,
+        15818.46,
+        15749.39,
+        15761.07,
+        15764.01,
+        15797.86,
+        15772.66,
+        15813.55,
+        15721.92
+      ],
+      "weights_mode": "tiered_cuda(vram=21,devmap=3,nvme=0)",
+      "stderr_notes": [
+        "[tm-cuda] inkling2 hybrid batch_cap=512 (+255.2 MiB scratch, rem 507.6 MiB, stage reserve 98.7 MiB)",
+        "[tm-cuda] inkling2 prefill wave staging: W=64 x 3.48 MiB"
+      ],
+      "median_load_s": 15.77,
+      "telemetry": {
+        "vram_peak_mib": 14940.0,
+        "rss_peak_mib": 2567.4,
+        "swap_peak_mib": 0.0,
+        "gpu_power_avg_w": 39.5
+      }
+    },
+    "adr039_15gb_auto": {
+      "label": "ADR-039 auto (15 GiB T4-equiv: 21 VRAM + 3 DEVICEMAP + hot cache)",
+      "binary": "tinymodel",
+      "env": {
+        "TM_CUDA_INKLING2_VRAM_MIB": "14572"
+      },
+      "workloads": {
+        "bench512": {
+          "pp_tokens": 512,
+          "tg_tokens": 128,
+          "median_pp_tps": 326.35,
+          "median_tg_tps": 30.53,
+          "median_pp_ms": 1568.9,
+          "median_ms_per_tok": 32.75,
+          "hashes": [
+            "d74e040f6d387304"
+          ],
+          "raw_runs": [
+            {
+              "pp_tokens": 512,
+              "tg_tokens": 128,
+              "load_ms": 15822.56,
+              "pp_ms": 1562.5,
+              "tg_ms": 4227.46,
+              "pp_tps": 327.68,
+              "tg_tps": 30.28,
+              "ms_per_tok": 33.027,
+              "hash": "d74e040f6d387304"
+            },
+            {
+              "pp_tokens": 512,
+              "tg_tokens": 128,
+              "load_ms": 15815.66,
+              "pp_ms": 1580.11,
+              "tg_ms": 4191.92,
+              "pp_tps": 324.03,
+              "tg_tps": 30.53,
+              "ms_per_tok": 32.749,
+              "hash": "d74e040f6d387304"
+            },
+            {
+              "pp_tokens": 512,
+              "tg_tokens": 128,
+              "load_ms": 15826.12,
+              "pp_ms": 1568.89,
+              "tg_ms": 4182.97,
+              "pp_tps": 326.35,
+              "tg_tps": 30.6,
+              "ms_per_tok": 32.679,
+              "hash": "d74e040f6d387304"
+            }
+          ]
+        },
+        "p_code": {
+          "pp_tokens": 117,
+          "tg_tokens": 128,
+          "median_pp_tps": 195.61,
+          "median_tg_tps": 34.24,
+          "median_pp_ms": 598.1,
+          "median_ms_per_tok": 29.2,
+          "hashes": [
+            "4db038ba0cf9011d"
+          ],
+          "raw_runs": [
+            {
+              "pp_tokens": 117,
+              "tg_tokens": 128,
+              "load_ms": 15774.88,
+              "pp_ms": 596.11,
+              "tg_ms": 3759.54,
+              "pp_tps": 196.27,
+              "tg_tps": 34.05,
+              "ms_per_tok": 29.371,
+              "hash": "4db038ba0cf9011d"
+            },
+            {
+              "pp_tokens": 117,
+              "tg_tokens": 128,
+              "load_ms": 15823.12,
+              "pp_ms": 598.82,
+              "tg_ms": 3717.17,
+              "pp_tps": 195.39,
+              "tg_tps": 34.43,
+              "ms_per_tok": 29.04,
+              "hash": "4db038ba0cf9011d"
+            },
+            {
+              "pp_tokens": 117,
+              "tg_tokens": 128,
+              "load_ms": 15907.1,
+              "pp_ms": 598.13,
+              "tg_ms": 3737.89,
+              "pp_tps": 195.61,
+              "tg_tps": 34.24,
+              "ms_per_tok": 29.202,
+              "hash": "4db038ba0cf9011d"
+            }
+          ]
+        },
+        "p_prose": {
+          "pp_tokens": 70,
+          "tg_tokens": 128,
+          "median_pp_tps": 152.74,
+          "median_tg_tps": 34.95,
+          "median_pp_ms": 458.3,
+          "median_ms_per_tok": 28.61,
+          "hashes": [
+            "84d731c1a3b694e3"
+          ],
+          "raw_runs": [
+            {
+              "pp_tokens": 70,
+              "tg_tokens": 128,
+              "load_ms": 15846.22,
+              "pp_ms": 459.69,
+              "tg_ms": 3662.66,
+              "pp_tps": 152.28,
+              "tg_tps": 34.95,
+              "ms_per_tok": 28.615,
+              "hash": "84d731c1a3b694e3"
+            },
+            {
+              "pp_tokens": 70,
+              "tg_tokens": 128,
+              "load_ms": 15821.51,
+              "pp_ms": 458.29,
+              "tg_ms": 3656.88,
+              "pp_tps": 152.74,
+              "tg_tps": 35.0,
+              "ms_per_tok": 28.569,
+              "hash": "84d731c1a3b694e3"
+            },
+            {
+              "pp_tokens": 70,
+              "tg_tokens": 128,
+              "load_ms": 15793.95,
+              "pp_ms": 457.01,
+              "tg_ms": 3674.8,
+              "pp_tps": 153.17,
+              "tg_tps": 34.83,
+              "ms_per_tok": 28.709,
+              "hash": "84d731c1a3b694e3"
+            }
+          ]
+        }
+      },
+      "load_ms_samples": [
+        15822.56,
+        15815.66,
+        15826.12,
+        15774.88,
+        15823.12,
+        15907.1,
+        15846.22,
+        15821.51,
+        15793.95
+      ],
+      "weights_mode": "tiered_cuda(vram=21,devmap=3,nvme=0)",
+      "stderr_notes": [
+        "[tm-cuda] inkling2 hybrid batch_cap=512 (+255.2 MiB scratch, rem 507.6 MiB, stage reserve 98.7 MiB)",
+        "[tm-cuda] inkling2 prefill wave staging: W=24 x 3.48 MiB",
+        "[tm-cuda] inkling2 devmap hot-expert cache: 10/128 experts/layer"
+      ],
+      "median_load_s": 15.82,
+      "telemetry": {
+        "vram_peak_mib": 14994.0,
+        "rss_peak_mib": 2568.9,
+        "swap_peak_mib": 0.0,
+        "gpu_power_avg_w": 39.5
+      }
+    },
+    "tinymodel_l4_allvram_pure": {
+      "label": "tinymodel --cuda Pure (Natural L4 23 GiB All-VRAM)",
+      "binary": "tinymodel",
+      "env": {},
+      "workloads": {
+        "bench512": {
+          "pp_tokens": 512,
+          "tg_tokens": 128,
+          "median_pp_tps": 352.64,
+          "median_tg_tps": 34.11,
+          "median_pp_ms": 1451.9,
+          "median_ms_per_tok": 29.31,
+          "hashes": [
+            "d74e040f6d387304"
+          ],
+          "raw_runs": [
+            {
+              "pp_tokens": 512,
+              "tg_tokens": 128,
+              "load_ms": 4534.51,
+              "pp_ms": 1451.15,
+              "tg_ms": 3748.63,
+              "pp_tps": 352.82,
+              "tg_tps": 34.15,
+              "ms_per_tok": 29.286,
+              "hash": "d74e040f6d387304"
+            },
+            {
+              "pp_tokens": 512,
+              "tg_tokens": 128,
+              "load_ms": 4561.24,
+              "pp_ms": 1452.55,
+              "tg_ms": 3752.19,
+              "pp_tps": 352.48,
+              "tg_tps": 34.11,
+              "ms_per_tok": 29.314,
+              "hash": "d74e040f6d387304"
+            },
+            {
+              "pp_tokens": 512,
+              "tg_tokens": 128,
+              "load_ms": 4551.68,
+              "pp_ms": 1451.9,
+              "tg_ms": 3754.13,
+              "pp_tps": 352.64,
+              "tg_tps": 34.1,
+              "ms_per_tok": 29.329,
+              "hash": "d74e040f6d387304"
+            }
+          ]
+        },
+        "p_code": {
+          "pp_tokens": 117,
+          "tg_tokens": 128,
+          "median_pp_tps": 251.87,
+          "median_tg_tps": 39.15,
+          "median_pp_ms": 464.5,
+          "median_ms_per_tok": 25.54,
+          "hashes": [
+            "4db038ba0cf9011d"
+          ],
+          "raw_runs": [
+            {
+              "pp_tokens": 117,
+              "tg_tokens": 128,
+              "load_ms": 4553.91,
+              "pp_ms": 463.84,
+              "tg_ms": 3269.45,
+              "pp_tps": 252.24,
+              "tg_tps": 39.15,
+              "ms_per_tok": 25.543,
+              "hash": "4db038ba0cf9011d"
+            },
+            {
+              "pp_tokens": 117,
+              "tg_tokens": 128,
+              "load_ms": 4532.79,
+              "pp_ms": 464.53,
+              "tg_ms": 3268.89,
+              "pp_tps": 251.87,
+              "tg_tps": 39.16,
+              "ms_per_tok": 25.538,
+              "hash": "4db038ba0cf9011d"
+            },
+            {
+              "pp_tokens": 117,
+              "tg_tokens": 128,
+              "load_ms": 4548.65,
+              "pp_ms": 466.47,
+              "tg_ms": 3276.44,
+              "pp_tps": 250.82,
+              "tg_tps": 39.07,
+              "ms_per_tok": 25.597,
+              "hash": "4db038ba0cf9011d"
+            }
+          ]
+        },
+        "p_prose": {
+          "pp_tokens": 70,
+          "tg_tokens": 128,
+          "median_pp_tps": 199.68,
+          "median_tg_tps": 39.74,
+          "median_pp_ms": 350.6,
+          "median_ms_per_tok": 25.16,
+          "hashes": [
+            "84d731c1a3b694e3"
+          ],
+          "raw_runs": [
+            {
+              "pp_tokens": 70,
+              "tg_tokens": 128,
+              "load_ms": 4585.1,
+              "pp_ms": 350.56,
+              "tg_ms": 3217.75,
+              "pp_tps": 199.68,
+              "tg_tps": 39.78,
+              "ms_per_tok": 25.139,
+              "hash": "84d731c1a3b694e3"
+            },
+            {
+              "pp_tokens": 70,
+              "tg_tokens": 128,
+              "load_ms": 4547.76,
+              "pp_ms": 350.18,
+              "tg_ms": 3221.42,
+              "pp_tps": 199.9,
+              "tg_tps": 39.73,
+              "ms_per_tok": 25.167,
+              "hash": "84d731c1a3b694e3"
+            },
+            {
+              "pp_tokens": 70,
+              "tg_tokens": 128,
+              "load_ms": 4543.4,
+              "pp_ms": 352.09,
+              "tg_ms": 3220.74,
+              "pp_tps": 198.81,
+              "tg_tps": 39.74,
+              "ms_per_tok": 25.162,
+              "hash": "84d731c1a3b694e3"
+            }
+          ]
+        }
+      },
+      "load_ms_samples": [
+        4534.51,
+        4561.24,
+        4551.68,
+        4553.91,
+        4532.79,
+        4548.65,
+        4585.1,
+        4547.76,
+        4543.4
+      ],
+      "weights_mode": "device-vram",
+      "stderr_notes": [],
+      "median_load_s": 4.55,
+      "telemetry": {
+        "vram_peak_mib": 17090.0,
+        "rss_peak_mib": 15984.0,
+        "swap_peak_mib": 0.0,
+        "gpu_power_avg_w": 49.4
+      }
+    },
+    "strata_l4_allvram_pure": {
+      "label": "Strata 0.1.72 CUDA Pure (Natural L4 23 GiB All-VRAM)",
+      "info": "INFO engine=strata-inkling-0.1.72 arch=inkling2_loop backend=cuda model=Inkling-2-Mini-UD-Q4_K_M.gguf layers=24 visits=48 vocab=200058 chunk=2048 batch_slots=1 slot_read=1 shared_prefix=1 kv_dtype=fp16 drafter=none drafting=off images=0 image_pad=200054 parallel=64 ckpt_key=1 vision_reader=off",
+      "median_load_s": 27.86,
+      "stderr_notes": [
+        "[kv] cuda: K/V cache fp16 (--kv given)",
+        "[InkCUDA] Loaded /content/bench_inkling2/models/Inkling-2-Mini-UD-Q4_K_M.gguf (GGUF-NVFP4, fmt=gguf): trunk=3.29 GB (2.65s), experts=3072 GPU0 + 0 GPU-1 / 0 host (18.66s, ep2=0, p2p=0, hyb=0), sm120_tc=0",
+        "[InkCUDA] prefill chunk 2048 (auto: 5117 MiB free after the experts, 0 MiB of K/V still to grow, 1 slot(s); --chunk N sets it)",
+        "[InkCUDA] memory: 5117 MiB free after load, runner+KV took 2534 MiB (max_batch=2048), DSpark took 0 MiB, 2583 MiB free now"
+      ],
+      "telemetry": {
+        "vram_peak_mib": 20020.0,
+        "rss_peak_mib": 6619.6,
+        "swap_peak_mib": 0.0,
+        "gpu_power_avg_w": 52.8
+      },
+      "workloads": {
+        "bench512": {
+          "pp_tokens": 512,
+          "tg_tokens": 128,
+          "median_pp_tps": 873.57,
+          "median_tg_tps": 34.52,
+          "median_pp_ms": 586.1,
+          "median_ms_per_tok": 28.97,
+          "hashes": [
+            "cbf29ce484222325"
+          ],
+          "raw_runs": [
+            {
+              "pp_tokens": 512,
+              "tg_tokens": 128,
+              "pp_ms": 561.6,
+              "tg_ms": 3697.0,
+              "pp_tps": 911.68,
+              "tg_tps": 34.62,
+              "ms_per_tok": 28.88,
+              "reused_tokens": 0,
+              "reason": "length",
+              "hash": "cbf29ce484222325"
+            },
+            {
+              "pp_tokens": 512,
+              "tg_tokens": 128,
+              "pp_ms": 586.1,
+              "tg_ms": 3707.8,
+              "pp_tps": 873.57,
+              "tg_tps": 34.52,
+              "ms_per_tok": 28.97,
+              "reused_tokens": 0,
+              "reason": "length",
+              "hash": "cbf29ce484222325"
+            },
+            {
+              "pp_tokens": 512,
+              "tg_tokens": 128,
+              "pp_ms": 593.1,
+              "tg_ms": 3715.1,
+              "pp_tps": 863.26,
+              "tg_tps": 34.45,
+              "ms_per_tok": 29.02,
+              "reused_tokens": 0,
+              "reason": "length",
+              "hash": "cbf29ce484222325"
+            }
+          ]
+        },
+        "p_code": {
+          "pp_tokens": 117,
+          "tg_tokens": 128,
+          "median_pp_tps": 443.69,
+          "median_tg_tps": 34.9,
+          "median_pp_ms": 263.7,
+          "median_ms_per_tok": 28.65,
+          "hashes": [
+            "cbf29ce484222325"
+          ],
+          "raw_runs": [
+            {
+              "pp_tokens": 117,
+              "tg_tokens": 128,
+              "pp_ms": 263.7,
+              "tg_ms": 3659.9,
+              "pp_tps": 443.69,
+              "tg_tps": 34.97,
+              "ms_per_tok": 28.59,
+              "reused_tokens": 0,
+              "reason": "length",
+              "hash": "cbf29ce484222325"
+            },
+            {
+              "pp_tokens": 117,
+              "tg_tokens": 128,
+              "pp_ms": 262.6,
+              "tg_ms": 3667.4,
+              "pp_tps": 445.54,
+              "tg_tps": 34.9,
+              "ms_per_tok": 28.65,
+              "reused_tokens": 0,
+              "reason": "length",
+              "hash": "cbf29ce484222325"
+            },
+            {
+              "pp_tokens": 117,
+              "tg_tokens": 128,
+              "pp_ms": 264.5,
+              "tg_ms": 3672.6,
+              "pp_tps": 442.34,
+              "tg_tps": 34.85,
+              "ms_per_tok": 28.69,
+              "reused_tokens": 0,
+              "reason": "length",
+              "hash": "cbf29ce484222325"
+            }
+          ]
+        },
+        "p_prose": {
+          "pp_tokens": 70,
+          "tg_tokens": 128,
+          "median_pp_tps": 346.36,
+          "median_tg_tps": 34.94,
+          "median_pp_ms": 202.1,
+          "median_ms_per_tok": 28.62,
+          "hashes": [
+            "cbf29ce484222325"
+          ],
+          "raw_runs": [
+            {
+              "pp_tokens": 70,
+              "tg_tokens": 128,
+              "pp_ms": 202.1,
+              "tg_ms": 3657.8,
+              "pp_tps": 346.36,
+              "tg_tps": 34.99,
+              "ms_per_tok": 28.58,
+              "reused_tokens": 0,
+              "reason": "length",
+              "hash": "cbf29ce484222325"
+            },
+            {
+              "pp_tokens": 70,
+              "tg_tokens": 128,
+              "pp_ms": 202.1,
+              "tg_ms": 3663.2,
+              "pp_tps": 346.36,
+              "tg_tps": 34.94,
+              "ms_per_tok": 28.62,
+              "reused_tokens": 0,
+              "reason": "length",
+              "hash": "cbf29ce484222325"
+            },
+            {
+              "pp_tokens": 70,
+              "tg_tokens": 128,
+              "pp_ms": 202.7,
+              "tg_ms": 3669.5,
+              "pp_tps": 345.34,
+              "tg_tps": 34.88,
+              "ms_per_tok": 28.67,
+              "reused_tokens": 0,
+              "reason": "length",
+              "hash": "cbf29ce484222325"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

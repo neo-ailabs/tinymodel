@@ -707,6 +707,7 @@ pub struct SpecController {
     mtp_trials: usize,
     cooldown_remaining: usize,
     probe_interval: usize,
+    offloaded_moe: bool,
 }
 
 impl Default for SpecController {
@@ -717,20 +718,47 @@ impl Default for SpecController {
 
 impl SpecController {
     pub fn new(max_draft: usize) -> Self {
-        Self {
-            alpha: 0.25,
-            max_draft: max_draft.clamp(1, MAX_DRAFT_TOKENS),
-            ema_base_ns: 0.0,
-            ema_suffix_accept: 0.55,
-            // Shared-weight GEMM typically adds ~14% wall time per extra verified token in the window
-            ema_suffix_overhead_per_tok: 0.14,
-            ema_mtp_accept: 0.60,
-            ema_mtp_overhead_per_tok: 0.14,
-            ema_mtp_draft_ratio: 0.08,
-            suffix_trials: 0,
-            mtp_trials: 0,
-            cooldown_remaining: 0,
-            probe_interval: 32,
+        Self::new_with_offload(max_draft, false)
+    }
+
+    /// Creates a [`SpecController`] tuned either for all-VRAM/dense models (`offloaded_moe = false`)
+    /// or PCIe-offloaded sparse MoE models (`offloaded_moe = true`, `ADR-045` `P2-1`), where verifying
+    /// `1 + k` tokens inflates the cold-expert union over PCIe (`~1.58×` per extra token) so low-acceptance
+    /// spans must trip the circuit breaker within 2 calibration steps instead of dragging throughput.
+    pub fn new_with_offload(max_draft: usize, offloaded_moe: bool) -> Self {
+        if offloaded_moe {
+            Self {
+                alpha: 0.30,
+                max_draft: max_draft.clamp(1, MAX_DRAFT_TOKENS),
+                ema_base_ns: 0.0,
+                ema_suffix_accept: 0.65,
+                ema_suffix_overhead_per_tok: 0.52,
+                ema_mtp_accept: 0.50,
+                ema_mtp_overhead_per_tok: 0.58,
+                ema_mtp_draft_ratio: 0.14,
+                suffix_trials: 0,
+                mtp_trials: 0,
+                cooldown_remaining: 0,
+                probe_interval: 48,
+                offloaded_moe: true,
+            }
+        } else {
+            Self {
+                alpha: 0.25,
+                max_draft: max_draft.clamp(1, MAX_DRAFT_TOKENS),
+                ema_base_ns: 0.0,
+                ema_suffix_accept: 0.55,
+                // Shared-weight GEMM typically adds ~14% wall time per extra verified token in the window
+                ema_suffix_overhead_per_tok: 0.14,
+                ema_mtp_accept: 0.60,
+                ema_mtp_overhead_per_tok: 0.14,
+                ema_mtp_draft_ratio: 0.08,
+                suffix_trials: 0,
+                mtp_trials: 0,
+                cooldown_remaining: 0,
+                probe_interval: 32,
+                offloaded_moe: false,
+            }
         }
     }
 
@@ -828,11 +856,13 @@ impl SpecController {
 
                 let mut best_choice = DraftChoice::None;
                 let mut best_gain = MIN_NET_GAIN_THRESHOLD;
+                let min_trials = if self.offloaded_moe { 2 } else { 3 };
 
                 if suffix_has_candidate {
-                    // During initial 3 trials, allow probing `Suffix(4)` to calibrate acceptance EMA
-                    if self.suffix_trials < 3 {
-                        return DraftChoice::Suffix(4.min(self.max_draft));
+                    // During initial trials, probe `Suffix` (`k=2` on offloaded MoE, `k=4` on dense)
+                    if self.suffix_trials < min_trials {
+                        let probe_k = if self.offloaded_moe { 2 } else { 4 };
+                        return DraftChoice::Suffix(probe_k.min(self.max_draft));
                     }
                     let (k, gain) = self.best_k_and_gain(
                         self.ema_suffix_accept,
@@ -846,8 +876,9 @@ impl SpecController {
                 }
 
                 if has_mtp {
-                    if self.mtp_trials < 3 && matches!(best_choice, DraftChoice::None) {
-                        return DraftChoice::Mtp(2.min(self.max_draft));
+                    if self.mtp_trials < min_trials && matches!(best_choice, DraftChoice::None) {
+                        let probe_k = if self.offloaded_moe { 1 } else { 2 };
+                        return DraftChoice::Mtp(probe_k.min(self.max_draft));
                     }
                     let (k, gain) = self.best_k_and_gain(
                         self.ema_mtp_accept,
@@ -863,7 +894,7 @@ impl SpecController {
                 // and periodically re-probe every `probe_interval` tokens!
                 if matches!(best_choice, DraftChoice::None)
                     && (suffix_has_candidate || has_mtp)
-                    && (self.suffix_trials >= 3 || self.mtp_trials >= 3)
+                    && (self.suffix_trials >= min_trials || self.mtp_trials >= min_trials)
                 {
                     self.cooldown_remaining = self.probe_interval;
                     // On cooldown expiry (`cooldown_remaining` was 0 when we entered), allow 1 probe
@@ -933,6 +964,11 @@ impl SpecController {
                     ((draft_ns as f64) / self.ema_base_ns / (drafted as f64)).clamp(0.005, 1.0);
                 self.ema_mtp_draft_ratio =
                     (1.0 - self.alpha) * self.ema_mtp_draft_ratio + self.alpha * d_ratio;
+            } else if verify_ns > 0 {
+                // Combined GPU draft+verify timing (`spec_step_builtin_greedy`): `ema_mtp_overhead_per_tok`
+                // already includes `(draft + verify - base) / base / k`, so zero `ema_mtp_draft_ratio`
+                // to avoid double-charging `+0.08 * k`.
+                self.ema_mtp_draft_ratio = 0.0;
             }
             if verify_ns > 0 {
                 let ratio = (verify_ns as f64) / self.ema_base_ns;
@@ -941,5 +977,57 @@ impl SpecController {
                     (1.0 - self.alpha) * self.ema_mtp_overhead_per_tok + self.alpha * per_tok;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spec_controller_combined_gpu_mtp_timing_no_double_charge() {
+        let mut ctrl = SpecController::new_with_offload(3, false);
+        ctrl.record_base_step(5_400_000); // 5.4 ms Blackwell decode step
+        for _ in 0..6 {
+            // Combined step time = 1.45x base for k=3 (`per_tok = 0.15`), 90% acceptance:
+            ctrl.record_mtp_verify(3, 3, 0, 7_830_000);
+        }
+        assert_eq!(ctrl.ema_mtp_draft_ratio, 0.0);
+        assert_eq!(ctrl.choose(SpecMode::Mtp, true, false), DraftChoice::Mtp(3));
+        assert_eq!(
+            ctrl.choose(SpecMode::Auto, true, false),
+            DraftChoice::Mtp(3)
+        );
+    }
+
+    #[test]
+    fn spec_controller_offloaded_moe_circuit_breaks_low_accept_and_keeps_high_accept() {
+        // Low acceptance (~45%) with realistic T4 PCIe verify overhead (1.72x single-step):
+        // must probe `Mtp(1)` for 2 calibration steps then trip into `DraftChoice::None` cooldown!
+        let mut low = SpecController::new_with_offload(3, true);
+        low.record_base_step(31_000_000); // 31 ms single-token CudaGraph step
+        assert_eq!(low.choose(SpecMode::Auto, true, false), DraftChoice::Mtp(1));
+        low.record_mtp_verify(1, 0, 0, 53_500_000); // 1.72x step time, 0/1 accepted
+        assert_eq!(low.choose(SpecMode::Auto, true, false), DraftChoice::Mtp(1));
+        low.record_mtp_verify(1, 1, 0, 53_500_000); // 1.72x step time, 1/1 accepted (50% avg)
+        // Expected gain at ~50% acc vs 1.72x cost is strongly negative -> immediate circuit break!
+        assert_eq!(low.choose(SpecMode::Auto, true, false), DraftChoice::None);
+        assert_eq!(low.choose(SpecMode::Auto, true, false), DraftChoice::None);
+
+        // High acceptance (100% deterministic span) with 1.48x verify cost -> stays active (`Mtp(k>=1)`)!
+        let mut high = SpecController::new_with_offload(3, true);
+        high.record_base_step(31_000_000);
+        for _ in 0..4 {
+            let ch = high.choose(SpecMode::Auto, true, false);
+            assert!(
+                matches!(ch, DraftChoice::Mtp(k) if k >= 1),
+                "expected active MTP on high-acceptance span, got {ch:?}"
+            );
+            high.record_mtp_verify(1, 1, 0, 46_000_000); // 1.48x step time, 2 tokens/step -> +35% net!
+        }
+        assert!(matches!(
+            high.choose(SpecMode::Auto, true, false),
+            DraftChoice::Mtp(k) if k >= 1
+        ));
     }
 }

@@ -1,0 +1,1259 @@
+{
+  "meta": {
+    "date": "2026-12-04",
+    "host": "Colab NVIDIA Tesla T4 15GB (sm_75) + 8 vCPU Xeon + 50 GiB RAM (0 Swap)",
+    "model_repo": "unsloth/Qwen4-35B-A3B-GGUF",
+    "quant": "Q8_0 (2 shards: 38.233 GB + 21.760 GB = 59.993 GB / 55.873 GiB; MTP: 2.007 GB)",
+    "n_predict": 128,
+    "n_runs": 3,
+    "ctx": 4096,
+    "engines_evaluated": 10,
+    "strata_added_date": "2026-12-04"
+  },
+  "prompt_tokens": {
+    "bench512": 488,
+    "p_code": 57,
+    "p_math": 76,
+    "p_json": 75
+  },
+  "engines": {
+    "tinymodel_cuda_pure": {
+      "status": "ok",
+      "load_s": 117.77,
+      "wall_s": 223.07,
+      "hw": {
+        "peak_vram_mib": 14745.0,
+        "avg_power_w": 44.54,
+        "peak_power_w": 80.46,
+        "peak_rss_gib": 24.56
+      },
+      "workloads": {
+        "bench512": {
+          "pp_tps_med": 216.22,
+          "tg_tps_med": 30.24,
+          "pp_tps_all": [
+            97.04,
+            216.22,
+            219.18
+          ],
+          "tg_tps_all": [
+            13.39,
+            30.77,
+            30.24
+          ],
+          "spec_accept_med": null,
+          "greedy_hashes": []
+        },
+        "p_code": {
+          "pp_tps_med": 77.21,
+          "tg_tps_med": 30.02,
+          "pp_tps_all": [
+            33.57,
+            77.21,
+            81.66
+          ],
+          "tg_tps_all": [
+            14.69,
+            30.02,
+            31.75
+          ],
+          "spec_accept_med": null,
+          "greedy_hashes": []
+        },
+        "p_math": {
+          "pp_tps_med": 86.97,
+          "tg_tps_med": 30.09,
+          "pp_tps_all": [
+            33.21,
+            86.97,
+            92.26
+          ],
+          "tg_tps_all": [
+            17.3,
+            30.09,
+            32.47
+          ],
+          "spec_accept_med": null,
+          "greedy_hashes": []
+        },
+        "p_json": {
+          "pp_tps_med": 79.07,
+          "tg_tps_med": 30.65,
+          "pp_tps_all": [
+            33.09,
+            79.07,
+            83.07
+          ],
+          "tg_tps_all": [
+            15.35,
+            30.65,
+            32.7
+          ],
+          "spec_accept_med": null,
+          "greedy_hashes": []
+        }
+      },
+      "raw_rows": [
+        {
+          "schema_version": 1,
+          "model": "bench512_r1",
+          "arch": "qwen4exp",
+          "backend": "cuda",
+          "isa": "cuda",
+          "device_name": "Tesla T4 (sm_75)",
+          "weights_mode": "device-vram+ddr_moe_40",
+          "threads": 1,
+          "max_ctx": 4096,
+          "corpus_mode": true,
+          "active_decode_bytes": 3610254088,
+          "load_ms": 117767.37,
+          "ttft_ms": 5028.61,
+          "pp_tokens": 488,
+          "pp_ms": 5028.61,
+          "pp_tps": 97.04,
+          "tg_tokens": 128,
+          "tg_ms": 9558.77,
+          "tg_tps": 13.39,
+          "ms_per_tok": 74.678,
+          "decode_eff_bw_gbs": 48.34,
+          "last_tok": 321,
+          "greedy_tokens_fnv1a64": "892b10f5ad0bdcee",
+          "rss_bytes": 25689300992,
+          "peak_rss_bytes": 26367635456,
+          "private_dirty_bytes": 23400443904,
+          "pss_anon_bytes": 59977728,
+          "telemetry_before": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          },
+          "telemetry_after": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          }
+        },
+        {
+          "schema_version": 1,
+          "model": "bench512_r2",
+          "arch": "qwen4exp",
+          "backend": "cuda",
+          "isa": "cuda",
+          "device_name": "Tesla T4 (sm_75)",
+          "weights_mode": "device-vram+ddr_moe_40",
+          "threads": 1,
+          "max_ctx": 4096,
+          "corpus_mode": true,
+          "active_decode_bytes": 3610254088,
+          "load_ms": 117767.37,
+          "ttft_ms": 2256.99,
+          "pp_tokens": 488,
+          "pp_ms": 2256.99,
+          "pp_tps": 216.22,
+          "tg_tokens": 128,
+          "tg_ms": 4160.48,
+          "tg_tps": 30.77,
+          "ms_per_tok": 32.504,
+          "decode_eff_bw_gbs": 111.07,
+          "last_tok": 321,
+          "greedy_tokens_fnv1a64": "892b10f5ad0bdcee",
+          "rss_bytes": 25689305088,
+          "peak_rss_bytes": 26367635456,
+          "private_dirty_bytes": 23400648704,
+          "pss_anon_bytes": 59981824,
+          "telemetry_before": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          },
+          "telemetry_after": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          }
+        },
+        {
+          "schema_version": 1,
+          "model": "bench512_r3",
+          "arch": "qwen4exp",
+          "backend": "cuda",
+          "isa": "cuda",
+          "device_name": "Tesla T4 (sm_75)",
+          "weights_mode": "device-vram+ddr_moe_40",
+          "threads": 1,
+          "max_ctx": 4096,
+          "corpus_mode": true,
+          "active_decode_bytes": 3610254088,
+          "load_ms": 117767.37,
+          "ttft_ms": 2226.53,
+          "pp_tokens": 488,
+          "pp_ms": 2226.53,
+          "pp_tps": 219.18,
+          "tg_tokens": 128,
+          "tg_ms": 4233.23,
+          "tg_tps": 30.24,
+          "ms_per_tok": 33.072,
+          "decode_eff_bw_gbs": 109.16,
+          "last_tok": 321,
+          "greedy_tokens_fnv1a64": "892b10f5ad0bdcee",
+          "rss_bytes": 25689305088,
+          "peak_rss_bytes": 26367635456,
+          "private_dirty_bytes": 23400849408,
+          "pss_anon_bytes": 59981824,
+          "telemetry_before": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          },
+          "telemetry_after": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          }
+        },
+        {
+          "schema_version": 1,
+          "model": "p_code_r1",
+          "arch": "qwen4exp",
+          "backend": "cuda",
+          "isa": "cuda",
+          "device_name": "Tesla T4 (sm_75)",
+          "weights_mode": "device-vram+ddr_moe_40",
+          "threads": 1,
+          "max_ctx": 4096,
+          "corpus_mode": true,
+          "active_decode_bytes": 3610254088,
+          "load_ms": 117767.37,
+          "ttft_ms": 1698.18,
+          "pp_tokens": 57,
+          "pp_ms": 1698.18,
+          "pp_tps": 33.57,
+          "tg_tokens": 128,
+          "tg_ms": 8716.13,
+          "tg_tps": 14.69,
+          "ms_per_tok": 68.095,
+          "decode_eff_bw_gbs": 53.02,
+          "last_tok": 1259,
+          "greedy_tokens_fnv1a64": "3ce30e43c0f58366",
+          "rss_bytes": 25850667008,
+          "peak_rss_bytes": 26367635456,
+          "private_dirty_bytes": 23404208128,
+          "pss_anon_bytes": 63143936,
+          "telemetry_before": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          },
+          "telemetry_after": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          }
+        },
+        {
+          "schema_version": 1,
+          "model": "p_code_r2",
+          "arch": "qwen4exp",
+          "backend": "cuda",
+          "isa": "cuda",
+          "device_name": "Tesla T4 (sm_75)",
+          "weights_mode": "device-vram+ddr_moe_40",
+          "threads": 1,
+          "max_ctx": 4096,
+          "corpus_mode": true,
+          "active_decode_bytes": 3610254088,
+          "load_ms": 117767.37,
+          "ttft_ms": 738.27,
+          "pp_tokens": 57,
+          "pp_ms": 738.27,
+          "pp_tps": 77.21,
+          "tg_tokens": 128,
+          "tg_ms": 4263.45,
+          "tg_tps": 30.02,
+          "ms_per_tok": 33.308,
+          "decode_eff_bw_gbs": 108.39,
+          "last_tok": 1259,
+          "greedy_tokens_fnv1a64": "3ce30e43c0f58366",
+          "rss_bytes": 25850667008,
+          "peak_rss_bytes": 26367635456,
+          "private_dirty_bytes": 23404396544,
+          "pss_anon_bytes": 63143936,
+          "telemetry_before": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          },
+          "telemetry_after": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          }
+        },
+        {
+          "schema_version": 1,
+          "model": "p_code_r3",
+          "arch": "qwen4exp",
+          "backend": "cuda",
+          "isa": "cuda",
+          "device_name": "Tesla T4 (sm_75)",
+          "weights_mode": "device-vram+ddr_moe_40",
+          "threads": 1,
+          "max_ctx": 4096,
+          "corpus_mode": true,
+          "active_decode_bytes": 3610254088,
+          "load_ms": 117767.37,
+          "ttft_ms": 698.04,
+          "pp_tokens": 57,
+          "pp_ms": 698.04,
+          "pp_tps": 81.66,
+          "tg_tokens": 128,
+          "tg_ms": 4032.09,
+          "tg_tps": 31.75,
+          "ms_per_tok": 31.501,
+          "decode_eff_bw_gbs": 114.61,
+          "last_tok": 1259,
+          "greedy_tokens_fnv1a64": "3ce30e43c0f58366",
+          "rss_bytes": 25850667008,
+          "peak_rss_bytes": 26367635456,
+          "private_dirty_bytes": 23404576768,
+          "pss_anon_bytes": 63143936,
+          "telemetry_before": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          },
+          "telemetry_after": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          }
+        },
+        {
+          "schema_version": 1,
+          "model": "p_math_r1",
+          "arch": "qwen4exp",
+          "backend": "cuda",
+          "isa": "cuda",
+          "device_name": "Tesla T4 (sm_75)",
+          "weights_mode": "device-vram+ddr_moe_40",
+          "threads": 1,
+          "max_ctx": 4096,
+          "corpus_mode": true,
+          "active_decode_bytes": 3610254088,
+          "load_ms": 117767.37,
+          "ttft_ms": 2288.31,
+          "pp_tokens": 76,
+          "pp_ms": 2288.31,
+          "pp_tps": 33.21,
+          "tg_tokens": 128,
+          "tg_ms": 7396.82,
+          "tg_tps": 17.3,
+          "ms_per_tok": 57.788,
+          "decode_eff_bw_gbs": 62.47,
+          "last_tok": 220,
+          "greedy_tokens_fnv1a64": "5e788cff28b409fc",
+          "rss_bytes": 25983578112,
+          "peak_rss_bytes": 26367635456,
+          "private_dirty_bytes": 23406014464,
+          "pss_anon_bytes": 64405504,
+          "telemetry_before": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          },
+          "telemetry_after": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          }
+        },
+        {
+          "schema_version": 1,
+          "model": "p_math_r2",
+          "arch": "qwen4exp",
+          "backend": "cuda",
+          "isa": "cuda",
+          "device_name": "Tesla T4 (sm_75)",
+          "weights_mode": "device-vram+ddr_moe_40",
+          "threads": 1,
+          "max_ctx": 4096,
+          "corpus_mode": true,
+          "active_decode_bytes": 3610254088,
+          "load_ms": 117767.37,
+          "ttft_ms": 873.87,
+          "pp_tokens": 76,
+          "pp_ms": 873.87,
+          "pp_tps": 86.97,
+          "tg_tokens": 128,
+          "tg_ms": 4254.11,
+          "tg_tps": 30.09,
+          "ms_per_tok": 33.235,
+          "decode_eff_bw_gbs": 108.63,
+          "last_tok": 220,
+          "greedy_tokens_fnv1a64": "5e788cff28b409fc",
+          "rss_bytes": 25983578112,
+          "peak_rss_bytes": 26367635456,
+          "private_dirty_bytes": 23406194688,
+          "pss_anon_bytes": 64405504,
+          "telemetry_before": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          },
+          "telemetry_after": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          }
+        },
+        {
+          "schema_version": 1,
+          "model": "p_math_r3",
+          "arch": "qwen4exp",
+          "backend": "cuda",
+          "isa": "cuda",
+          "device_name": "Tesla T4 (sm_75)",
+          "weights_mode": "device-vram+ddr_moe_40",
+          "threads": 1,
+          "max_ctx": 4096,
+          "corpus_mode": true,
+          "active_decode_bytes": 3610254088,
+          "load_ms": 117767.37,
+          "ttft_ms": 823.73,
+          "pp_tokens": 76,
+          "pp_ms": 823.73,
+          "pp_tps": 92.26,
+          "tg_tokens": 128,
+          "tg_ms": 3942.16,
+          "tg_tps": 32.47,
+          "ms_per_tok": 30.798,
+          "decode_eff_bw_gbs": 117.22,
+          "last_tok": 220,
+          "greedy_tokens_fnv1a64": "5e788cff28b409fc",
+          "rss_bytes": 25983578112,
+          "peak_rss_bytes": 26367635456,
+          "private_dirty_bytes": 23406374912,
+          "pss_anon_bytes": 64405504,
+          "telemetry_before": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          },
+          "telemetry_after": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          }
+        },
+        {
+          "schema_version": 1,
+          "model": "p_json_r1",
+          "arch": "qwen4exp",
+          "backend": "cuda",
+          "isa": "cuda",
+          "device_name": "Tesla T4 (sm_75)",
+          "weights_mode": "device-vram+ddr_moe_40",
+          "threads": 1,
+          "max_ctx": 4096,
+          "corpus_mode": true,
+          "active_decode_bytes": 3610254088,
+          "load_ms": 117767.37,
+          "ttft_ms": 2266.59,
+          "pp_tokens": 75,
+          "pp_ms": 2266.59,
+          "pp_tps": 33.09,
+          "tg_tokens": 128,
+          "tg_ms": 8339.46,
+          "tg_tps": 15.35,
+          "ms_per_tok": 65.152,
+          "decode_eff_bw_gbs": 55.41,
+          "last_tok": 564,
+          "greedy_tokens_fnv1a64": "87fab926035dce21",
+          "rss_bytes": 26140078080,
+          "peak_rss_bytes": 26367635456,
+          "private_dirty_bytes": 23407448064,
+          "pss_anon_bytes": 65302528,
+          "telemetry_before": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          },
+          "telemetry_after": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          }
+        },
+        {
+          "schema_version": 1,
+          "model": "p_json_r2",
+          "arch": "qwen4exp",
+          "backend": "cuda",
+          "isa": "cuda",
+          "device_name": "Tesla T4 (sm_75)",
+          "weights_mode": "device-vram+ddr_moe_40",
+          "threads": 1,
+          "max_ctx": 4096,
+          "corpus_mode": true,
+          "active_decode_bytes": 3610254088,
+          "load_ms": 117767.37,
+          "ttft_ms": 948.58,
+          "pp_tokens": 75,
+          "pp_ms": 948.58,
+          "pp_tps": 79.07,
+          "tg_tokens": 128,
+          "tg_ms": 4175.68,
+          "tg_tps": 30.65,
+          "ms_per_tok": 32.623,
+          "decode_eff_bw_gbs": 110.67,
+          "last_tok": 564,
+          "greedy_tokens_fnv1a64": "87fab926035dce21",
+          "rss_bytes": 26140078080,
+          "peak_rss_bytes": 26367635456,
+          "private_dirty_bytes": 23407624192,
+          "pss_anon_bytes": 65302528,
+          "telemetry_before": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          },
+          "telemetry_after": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          }
+        },
+        {
+          "schema_version": 1,
+          "model": "p_json_r3",
+          "arch": "qwen4exp",
+          "backend": "cuda",
+          "isa": "cuda",
+          "device_name": "Tesla T4 (sm_75)",
+          "weights_mode": "device-vram+ddr_moe_40",
+          "threads": 1,
+          "max_ctx": 4096,
+          "corpus_mode": true,
+          "active_decode_bytes": 3610254088,
+          "load_ms": 117767.37,
+          "ttft_ms": 902.84,
+          "pp_tokens": 75,
+          "pp_ms": 902.84,
+          "pp_tps": 83.07,
+          "tg_tokens": 128,
+          "tg_ms": 3914.72,
+          "tg_tps": 32.7,
+          "ms_per_tok": 30.584,
+          "decode_eff_bw_gbs": 118.04,
+          "last_tok": 564,
+          "greedy_tokens_fnv1a64": "87fab926035dce21",
+          "rss_bytes": 26140078080,
+          "peak_rss_bytes": 26367635456,
+          "private_dirty_bytes": 23407800320,
+          "pss_anon_bytes": 65302528,
+          "telemetry_before": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          },
+          "telemetry_after": {
+            "max_temp_c": null,
+            "skin_temp_c": null,
+            "thermal_status": null,
+            "cur_freq_mhz_max": null,
+            "governor": null,
+            "battery_power_mw": null,
+            "battery_status": null,
+            "zones": []
+          }
+        }
+      ],
+      "p_code_sample": "import heapq\nfrom typing import List, Optional, Any\n\n\nclass LockFreeRingBuffer:\n    \"\"\"\n    A thread-safe, lock-free ring buffer (circular queue) implementation.\n\n    Uses atomic index updates and power-of-two sizing for fast modulo\n    ari"
+    },
+    "tinymodel_cuda_mtp_k1": {
+      "status": "ok",
+      "cache_slots": 76,
+      "load_s": 79.29,
+      "wall_s": 192.79,
+      "hw": {
+        "peak_vram_mib": 14531.0,
+        "avg_power_w": 46.56,
+        "peak_power_w": 81.48,
+        "peak_rss_gib": 25.79
+      },
+      "workloads": {
+        "bench512": {
+          "pp_tps_med": 211.81,
+          "tg_tps_med": 27.77,
+          "pp_tps_all": [
+            94.7,
+            211.81,
+            214.9
+          ],
+          "tg_tps_all": [
+            10.62,
+            27.77,
+            28.33
+          ],
+          "spec_accept_med": null,
+          "greedy_hashes": []
+        },
+        "p_code": {
+          "pp_tps_med": 71.47,
+          "tg_tps_med": 28.3,
+          "pp_tps_all": [
+            32.56,
+            71.47,
+            74.42
+          ],
+          "tg_tps_all": [
+            12.49,
+            28.3,
+            31.13
+          ],
+          "spec_accept_med": null,
+          "greedy_hashes": []
+        },
+        "p_math": {
+          "pp_tps_med": 76.85,
+          "tg_tps_med": 30.06,
+          "pp_tps_all": [
+            31.57,
+            76.85,
+            81.1
+          ],
+          "tg_tps_all": [
+            16.84,
+            30.06,
+            33.44
+          ],
+          "spec_accept_med": null,
+          "greedy_hashes": []
+        },
+        "p_json": {
+          "pp_tps_med": 70.97,
+          "tg_tps_med": 29.66,
+          "pp_tps_all": [
+            30.81,
+            70.97,
+            73.51
+          ],
+          "tg_tps_all": [
+            14.49,
+            29.66,
+            32.71
+          ],
+          "spec_accept_med": null,
+          "greedy_hashes": []
+        }
+      }
+    },
+    "tinymodel_cpu_4t": {
+      "status": "ok",
+      "load_s": 0.29,
+      "p_code_pp_tps": null,
+      "p_code_tg_tps": null,
+      "hw": {
+        "peak_vram_mib": 0.0,
+        "avg_power_w": 12.15,
+        "peak_power_w": 31.87,
+        "peak_rss_gib": 16.83
+      },
+      "pp_tps_short": null,
+      "tg_tps_short": null,
+      "stderr_tail": "[tinymodel] arch=qwen4exp isa=avx2 threads=4 kv=f16 spec=off loras=0 load=161.9ms prompt_tokens=11 vocab=248320 layers=40 prefix_cache_mib=0\n[tinymodel] prompt: 2847.50 ms / 11 tok (3.86 tok/s) | eval: 3843.97 ms / 15 runs (3.90 tok/s)\n"
+    },
+    "llamacpp_b12973_fit_on": {
+      "status": "ok",
+      "load_s": 79.24,
+      "hw": {
+        "peak_vram_mib": 13967.0,
+        "avg_power_w": 41.47,
+        "peak_power_w": 74.81,
+        "peak_rss_gib": 35.94
+      },
+      "workloads": {
+        "bench512": {
+          "pp_tps_med": 111.149,
+          "tg_tps_med": 17.646,
+          "pp_tps_all": [
+            75.7,
+            111.15,
+            111.42
+          ],
+          "tg_tps_all": [
+            14.63,
+            17.65,
+            18.73
+          ],
+          "spec_accept_med": null
+        },
+        "p_code": {
+          "pp_tps_med": 21.95,
+          "tg_tps_med": 18.42,
+          "pp_tps_all": [
+            18.57,
+            21.95,
+            22.48
+          ],
+          "tg_tps_all": [
+            15.96,
+            18.42,
+            18.65
+          ],
+          "spec_accept_med": null
+        },
+        "p_math": {
+          "pp_tps_med": 27.452,
+          "tg_tps_med": 17.823,
+          "pp_tps_all": [
+            22.7,
+            27.45,
+            28.36
+          ],
+          "tg_tps_all": [
+            17.48,
+            18.98,
+            17.82
+          ],
+          "spec_accept_med": null
+        },
+        "p_json": {
+          "pp_tps_med": 26.434,
+          "tg_tps_med": 17.909,
+          "pp_tps_all": [
+            22.23,
+            26.43,
+            26.74
+          ],
+          "tg_tps_all": [
+            16.53,
+            19.45,
+            17.91
+          ],
+          "spec_accept_med": null
+        }
+      },
+      "samples": {
+        "bench512": " expert routing cache thrashing, KV-cache fragmentation, and dequantization overhead. Explain how each bottleneck impacts tail latency and throughput. Then, provide a concrete, production-grade C++ implementation of a memory-mapped expert w",
+        "p_code": "import heapq\nfrom typing import List, Optional, Any\n\n\nclass LockFreeRingBuffer:\n    \"\"\"\n    A thread-safe, lock-free ring buffer (circular queue) using collections.deque.\n    \n    Note: While deque operations are atomic in CPython due to th",
+        "p_math": "Part 1: Divisibility by 121\nWe need to find all positive integers n such that n^2 + 3n + 5 ≡ 0 (mod 121).\nFirst, we solve the congruence modulo 11.\nn^2 + 3n + 5 ≡ 0 (mod 11)\nMultiply by 4 to complete the square:\n4n^2 + 12n + 20 ≡ 0 (mod 11)",
+        "p_json": "  {\"engine\": \"vllm\", \"architecture\": \"llama\", \"quant\": \"fp16\", \"vram_mib\": 16384, \"host_rss_gib\": 8, \"prefill_tps\": 4200, \"decode_tps\": 180, \"power_w\": 350, \"supported_backends\": [\"cuda\", \"rocm\"]},\n  {\"engine\": \"sglang\", \"architecture\": \"qw"
+      },
+      "offload_info": []
+    },
+    "llamacpp_b12973_ncmoe27": {
+      "status": "ok",
+      "load_s": 7.52,
+      "hw": {
+        "peak_vram_mib": 13979.0,
+        "avg_power_w": 50.13,
+        "peak_power_w": 91.48,
+        "peak_rss_gib": 35.97
+      },
+      "workloads": {
+        "bench512": {
+          "pp_tps_med": 115.132,
+          "tg_tps_med": 19.189,
+          "pp_tps_all": [
+            108.33,
+            115.17,
+            115.13
+          ],
+          "tg_tps_all": [
+            17.85,
+            19.52,
+            19.19
+          ],
+          "spec_accept_med": null
+        },
+        "p_code": {
+          "pp_tps_med": 23.033,
+          "tg_tps_med": 19.216,
+          "pp_tps_all": [
+            23.03,
+            23.0,
+            23.04
+          ],
+          "tg_tps_all": [
+            17.52,
+            19.59,
+            19.22
+          ],
+          "spec_accept_med": null
+        },
+        "p_math": {
+          "pp_tps_med": 29.496,
+          "tg_tps_med": 19.353,
+          "pp_tps_all": [
+            29.52,
+            29.5,
+            29.35
+          ],
+          "tg_tps_all": [
+            16.87,
+            19.35,
+            19.8
+          ],
+          "spec_accept_med": null
+        },
+        "p_json": {
+          "pp_tps_med": 26.828,
+          "tg_tps_med": 19.414,
+          "pp_tps_all": [
+            27.15,
+            26.79,
+            26.83
+          ],
+          "tg_tps_all": [
+            18.04,
+            19.41,
+            19.5
+          ],
+          "spec_accept_med": null
+        }
+      },
+      "samples": {
+        "bench512": " expert routing overhead, KV-cache thrashing, and quantization dequantization latency. Provide a detailed technical breakdown of each bottleneck, including how they interact with hardware cache hierarchies and memory controllers, and propos",
+        "p_code": "import heapq\nfrom typing import List, Optional, Any\n\n\nclass LockFreeRingBuffer:\n    \"\"\"\n    A thread-safe, lock-free ring buffer (circular queue) using collections.deque.\n    \n    Note: While deque operations are atomic in CPython due to th",
+        "p_math": "1. We need n^2 + 3n + 5 ≡ 0 (mod 121). First solve mod 11: n^2 + 3n + 5 ≡ 0 (mod 11). The discriminant is 9 - 20 = -11 ≡ 0 (mod 11), so there is a double root: n ≡ -3/2 ≡ -3 × 6 ≡ -18 ≡ 4 (mod 11). Now lift to mod 121 using Hensel's lemma. ",
+        "p_json": "  {\"engine\": \"vllm\", \"architecture\": \"llama\", \"quant\": \"fp16\", \"vram_mib\": 16384, \"host_rss_gib\": 8, \"prefill_tps\": 4200, \"decode_tps\": 180, \"power_w\": 300, \"supported_backends\": [\"cuda\", \"rocm\"]},\n  {\"engine\": \"sglang\", \"architecture\": \"qw"
+      },
+      "offload_info": []
+    },
+    "llamacpp_b12973_ncmoe27_mtp": {
+      "status": "failed",
+      "hw": {
+        "peak_vram_mib": 14743.0,
+        "avg_power_w": 36.33,
+        "peak_power_w": 43.66,
+        "peak_rss_gib": 35.97
+      },
+      "log_tail": "formance\n0.06.856.502 I cmn          init: llama threadpool init, n_threads = 4\n0.06.856.645 I common_speculative_init_result: loading draft model '/content/qwen4_bench/model/MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf'\n0.13.942.533 E ggml_backend_cuda_buffer_type_alloc_buffer: allocating 1388.09 MiB on device 0: cudaMalloc failed: out of memory\n0.13.942.547 E ggml_backend_buft_alloc_buffer_n_default: failed to allocate CUDA0 buffer of size 1455513728\n0.14.138.890 E llama_model_load: error loading model: unable to allocate CUDA0 buffer\n0.14.138.936 E llama_model_load_from_file_impl: failed to load model\n0.14.138.940 E common_speculative_init_result: failed to load draft model, '/content/qwen4_bench/model/MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf'\n0.14.138.952 E srv    load_model: failed to load draft model, '/content/qwen4_bench/model/MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf'\n0.14.139.008 I srv    operator(): operator(): cleaning up before exit...\n0.14.139.725 E srv  server_run_i: exiting due to model loading error\n"
+    },
+    "ollama_v0_40_20": {
+      "status": "failed_create",
+      "rc": 1,
+      "stdout": "",
+      "stderr": "[K\nparsing GGUF ⠋ \u001b[K\u001b[?25h\u001b[?2026l\u001b[?2026h\u001b[?25l\u001b[A\u001b[A\u001b[1Ggathering model components \u001b[K\ncopying file sha256:f39d36937454185d1b29cd90efba3a00ab83ff99e21dccd63df153948a8909f8 100% \u001b[K\nparsing GGUF ⠙ \u001b[K\u001b[?25h\u001b[?2026l\u001b[?2026h\u001b[?25l\u001b[A\u001b[A\u001b[1Ggathering model components \u001b[K\ncopying file sha256:f39d36937454185d1b29cd90efba3a00ab83ff99e21dccd63df153948a8909f8 100% \u001b[K\nparsing GGUF \u001b[K\u001b[?25h\u001b[?2026l\nError: invalid split GGUF: split GGUF \"Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf\" has 1 shards, expected 2\n"
+    },
+    "llamacpp_b12973_ncmoe30_mtp": {
+      "status": "ok",
+      "load_s": 138.86,
+      "hw": {
+        "peak_vram_mib": 14019.0,
+        "avg_power_w": 36.03,
+        "peak_power_w": 77.88,
+        "peak_rss_gib": 35.97
+      },
+      "workloads": {
+        "bench512": {
+          "pp_tps_med": 101.426,
+          "tg_tps_med": 14.433,
+          "pp_tps_all": [
+            60.74,
+            102.13,
+            101.43
+          ],
+          "tg_tps_all": [
+            11.65,
+            14.43,
+            14.65
+          ],
+          "spec_accept_med": 44.361
+        },
+        "p_code": {
+          "pp_tps_med": 20.072,
+          "tg_tps_med": 16.676,
+          "pp_tps_all": [
+            16.28,
+            20.07,
+            20.23
+          ],
+          "tg_tps_all": [
+            13.27,
+            17.07,
+            16.68
+          ],
+          "spec_accept_med": 58.621
+        },
+        "p_math": {
+          "pp_tps_med": 25.942,
+          "tg_tps_med": 18.902,
+          "pp_tps_all": [
+            21.02,
+            25.98,
+            25.94
+          ],
+          "tg_tps_all": [
+            16.23,
+            18.9,
+            20.01
+          ],
+          "spec_accept_med": 76.768
+        },
+        "p_json": {
+          "pp_tps_med": 23.604,
+          "tg_tps_med": 18.741,
+          "pp_tps_all": [
+            19.79,
+            23.6,
+            24.31
+          ],
+          "tg_tps_all": [
+            16.66,
+            18.74,
+            20.28
+          ],
+          "spec_accept_med": 77.778
+        }
+      }
+    },
+    "strata_v0_2_25": {
+      "status": "blocked_live_t4",
+      "release": "v0.2.25",
+      "published_at": "2026-12-03T21:58:57Z",
+      "components": {
+        "strata_control": "0.1.73",
+        "strata_engine": "0.1.73 (linux-x86_64-cuda-cuda13)"
+      },
+      "downloads": {
+        "strata_control": {
+          "size_mb": 90.85,
+          "download_s": 0.48,
+          "sha256_verified": true,
+          "sha256": "abb73b42dabb520b5bf849424fb5e08da004e1df2ed5debada09bf28ce2b3377"
+        },
+        "strata_engine": {
+          "size_mb": 612.55,
+          "download_s": 2.18,
+          "sha256_verified": true,
+          "sha256": "cb26b74a4e62b0f820e600e3dad0d30d33bb69f8de0f2ad3916f9c882cee41a2"
+        }
+      },
+      "cli_version": "strata 0.2.25 (build 0.1.73; python 3.12.15 at /content/qwen4_bench/strata/control/python/bin/python3.12)",
+      "engine_version": "strata 0.1.73",
+      "engine_geometry": "flash_next",
+      "engine_cubin_archs": {
+        "rc": 0,
+        "archs": [
+          "sm_120",
+          "sm_120a",
+          "sm_75",
+          "sm_86",
+          "sm_89"
+        ],
+        "has_sm_75": true
+      },
+      "pcie_h2d_measured_gbs": 10.9,
+      "cli_launch_plan": {
+        "rc": 5,
+        "stderr": "strata: These files cannot be used as they are (this is not a model size Strata knows). Choose the matching model in the list, or check that every shard is in the folder."
+      },
+      "cli_launch_notui": {
+        "rc": 5,
+        "stderr": "strata: These files cannot be used as they are (this is not a model size Strata knows). Choose the matching model in the list, or check that every shard is in the folder."
+      },
+      "iq_pack_compat_bf16": {
+        "rc": 1,
+        "elapsed_s": 10.78,
+        "stdout": "model shards: Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf, Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf\nindex.txt: 788 tensors, 345 served natively, 0 in extra.bin, arena 0.41 GiB\nconversions.json: 167 tensors converted to the engine's form (82 exact, 85 rounded; max |err| 0.00781)\ncompat-bf16: 85 tensors, 0.34 GiB; expert and PLE table bytes unchanged",
+        "error_line": "UnknownPreTokenizer: This model splits text with a rule Strata doesn't have yet ('qwen4'), so it isn't loaded: running it with the wrong rule would change what it reads."
+      },
+      "engine_native_serve": {
+        "rc": 1,
+        "stderr": "[strata] memory guard: the cgroup memory files could not be read or parsed, using MemAvailable; set --memory-limit-mib to the container's limit\nstrata generate: memory guard: limit 51.0 GiB (source: meminfo), current 2.1 GiB, reclaimable cache credited 0.0 GiB; available 48.9 GiB (MemAvailable 48.9 GiB), floor 2560 MiB\nstrata generate: PCIe probe: 10.9 GB/s host->device (best of 10.9 10.9 10.9 10.9); the canonical pack starts at pcie_frac 0.20 and refines it from the CPU pool's speed\nstrata generate: pack/full has no native_experts.txt, so it is read as the canonical Q2_0 pack, whose CPU kernel needs AVX-512.\n        An NVFP4, i-quant or Unsloth pack has that file in the folder given as --pack and runs on an AVX2 CPU as well;\n        if this is one of those packs, the folder is incomplete or the wrong one (setup writes it; run setup again).\nstrata: this CPU cannot run the expert kernel: missing AVX512-VNNI AVX512-VBMI.\n        The pack in --pack is the AVX-512 Q2_0 pack (its folder has no native_experts.txt): its CPU kernel needs\n        AVX512-VNNI and AVX512-VBMI (Intel Ice Lake / AMD Zen 4 or newer).\n        An i-quant (IQ3_XXS, IQ3_S, ...), NVFP4 or Unsloth pack has native_experts.txt in its folder and runs on an\n        AVX2 CPU as well: build that pack (setup does it on a CPU without AVX-512) and give its folder as --pack.\n        The scalar fallback exists for tests only and is far too slow to decode with."
+      }
+    }
+  },
+  "probes": {
+    "device_probe": {
+      "os": "Linux-6.6.159+-x86_64-with-glibc2.39",
+      "arch": "x86_64",
+      "gpu_name": "Tesla T4",
+      "compute_capability": [
+        7,
+        5
+      ],
+      "total_vram_gib": 15.0,
+      "native_bf16_tensor_core": false,
+      "native_fp8_tensor_core": false,
+      "torch_version": "2.14.1+cu130",
+      "driver_version": "580.82.07",
+      "cuda_driver_version": "13.0"
+    },
+    "sglang": {
+      "latest_pypi": "1.0.0",
+      "runnable_on_t4_q8": false,
+      "blockers": [
+        "No multi-shard qwen4exp GGUF Q8_0 + 20.5B Engram loader",
+        "Qwen/Qwen4-35B-A3B-FP8 (60.20 GB) requires FP8 Tensor Cores (sm_89+, got sm_75) and >=80 GB VRAM",
+        "Qwen/Qwen4-35B-A3B BF16 (~115 GB) requires sm_80+ FlashAttention/FlashInfer and multi-GPU (>=2x80GB)"
+      ]
+    },
+    "vllm": {
+      "latest_pypi": "0.34.0",
+      "runnable_on_t4_q8": false,
+      "blockers": [
+        "vLLM GGUF loader does not support multi-shard qwen4exp (HyperConnections + QSA + 20.5B PLE Engram shard)",
+        "Qwen4-35B-A3B-FP8 (60.20 GB) requires sm_89+ (got sm_75) and exceeds 15.36 GiB VRAM + 50 GiB 0-swap RAM",
+        "Native BF16 + FlashAttention-2 requires sm_80+ (T4 is Turing sm_75)"
+      ]
+    },
+    "tokenspeed": {
+      "latest_pypi": "0.1.1",
+      "runnable_on_t4_q8": false,
+      "blockers": [
+        "C++ FSM / MLA-QSA kernel backend targets NVIDIA Hopper/Blackwell (sm_90 / sm_100) data-center clusters",
+        "No GGUF Q8_0 or 15 GB PCIe Gen3 hybrid VRAM+RAM offload path for 59.99 GB Qwen4-35B-A3B"
+      ]
+    },
+    "litert_lm": {
+      "latest_pypi": "0.20.1",
+      "runnable_on_t4_q8": false,
+      "cli_probe": {
+        "pip_rc": 0,
+        "cli_help_head": "CLI tool for LiteRT-LM models.\n\nUsage: litert-lm [OPTIONS] COMMAND [ARGS]...\n\nInference Commands:\n  run        Runs a model interactively or with a single prompt.\n  benchmark  Benchmarks a model.\n  serve      Start an OpenAI-compatible API server.\n\nModel Management Commands:\n  list       Lists all imported models.\n  import     Imports a model from a local path or HuggingFace hub.\n  describe   Desc"
+      },
+      "blockers": [
+        "Only supports proprietary .litertlm bundles (litert-community/Qwen4-35B-A3B is 29.40 GB ~4-bit, no GGUF / no Q8)",
+        "Official NVIDIA GPU path (TensorRT-RTX --backend=npu) requires >=24 GB RTX GPU (unsupported on 15 GB Turing Tesla T4)"
+      ]
+    },
+    "mlx_vlm": {
+      "latest_pypi": "0.8.2",
+      "runnable_on_t4_q8": false,
+      "blockers": [
+        "Apple Silicon macOS arm64 + Metal exclusive (current host is Linux x86_64 NVIDIA CUDA)",
+        "8-bit Qwen4-35B-A3B (~60 GB) requires >=64 GB Unified Memory Mac (M2/M3/M4 Max or Ultra); mlx-community currently ships 4-bit/6-bit"
+      ]
+    },
+    "unsloth": {
+      "latest_pypi": "2026.12.1",
+      "runnable_on_t4_q8_python": false,
+      "gguf_artifact_tested": true,
+      "notes": [
+        "Unsloth official local Q8_0 inference artifact IS unsloth/Qwen4-35B-A3B-GGUF (evaluated directly via tinymodel & llama.cpp above; Unsloth Desktop embeds llama.cpp)",
+        "Python unsloth FastVisionModel 8-bit (bitsandbytes) cannot fit 56+ GB weights on 15.36 GiB Turing sm_75 without native BF16 or OOMing 50 GiB 0-swap RAM"
+      ]
+    },
+    "strata": {
+      "latest_release": "v0.2.25 (strata-control 0.1.73 + strata-engine 0.1.73 CUDA 13)",
+      "published_at": "2026-12-03T21:58:57Z",
+      "has_sm_75_turing_cubin": true,
+      "engine_cubin_archs": [
+        "sm_75",
+        "sm_86",
+        "sm_89",
+        "sm_120",
+        "sm_120a"
+      ],
+      "compiled_geometry": "flash_next",
+      "shipped_shape_engines": [
+        "hy4",
+        "inkling2",
+        "ling32"
+      ],
+      "runnable_on_t4_q8": false,
+      "blockers": [
+        "strata launch --model-path fails live with rc=5: 'These files cannot be used as they are (this is not a model size Strata knows)' — v0.2.25 only ships flash_next + shape_engines [hy4, inkling2, ling32], with no strata-q4-lite shape engine published for Qwen4-35B-A3B",
+        "iq_pack.py --compat-bf16 crashes live before writing native_experts.txt (rc=1, 10.78 s) at strata_tokenizer.py: UnknownPreTokenizer('qwen4')",
+        "strata-engine 0.1.73 compiles model dimensions at build time (kCompiledGeometry = flash_next: d=2560, L=48, h=24, v_heads=48, hc_lr=320, n_ff=640, mtp=0 vs Qwen4-35B-A3B: d=2048, L=40+1, h=16, v_heads=32, hc_lr=256, n_ff=512, mtp=1) and requires unfused tensors (hc_*_down/inject, attn_qkv/gate, ssm_alpha/beta) rather than upstream llama.cpp #33626 fused tensors",
+        "Even with a hypothetical custom q4_lite build + repacked unfused GGUF, Strata qwen4exp host Arena (~35 GiB pinned experts + 20.27 GiB PLE > 55 GiB) exceeds Colab T4's 50 GiB 0-Swap RAM unless degraded to disk-backed FileExpertSource"
+      ],
+      "cross_reference_strata_same_hw_and_family": {
+        "same_t4_15gb_inkling2_mini_ud_q4km": {
+          "source_json": "bench/results/nvidia-t4/2026-12-02-inkling2-mini-strata-0.1.72-comparison.json",
+          "source_report": "docs/research/22-inkling2-mini-t4-15gb-strata-comparison.md",
+          "tinymodel_adr038_pure": {
+            "load_s": 16.58,
+            "peak_rss_gib": 2.51,
+            "avg_power_w": 39.8,
+            "bench512_pp_tg": [
+              158.83,
+              23.5
+            ],
+            "p_code_pp_tg": [
+              105.1,
+              24.99
+            ],
+            "p_prose_pp_tg": [
+              81.77,
+              25.71
+            ]
+          },
+          "strata_0_1_72_pure": {
+            "load_s": 51.56,
+            "peak_rss_gib": 18.88,
+            "avg_power_w": 48.9,
+            "bench512_pp_tg": [
+              326.59,
+              26.16
+            ],
+            "p_code_pp_tg": [
+              133.91,
+              23.91
+            ],
+            "p_prose_pp_tg": [
+              95.81,
+              24.94
+            ]
+          }
+        },
+        "same_qwen4exp_family_64gb_desktop_ram_qwen38_111gb": {
+          "source_json": "bench/results/rtx4090_24gb/2026-12-01-qwen38-strata-comparison.json",
+          "source_report": "docs/research/21-rtx4090-24gb-strata-comparison.md",
+          "tinymodel_adr035_pure": {
+            "extra_pack_gib": 0.0,
+            "peak_rss_gib": 61.3,
+            "pp128_tg128": [
+              146.69,
+              49.88
+            ],
+            "pp512_tg128": [
+              317.46,
+              41.12
+            ],
+            "pp512_code_tg128": [
+              270.56,
+              38.75
+            ],
+            "greedy_deterministic": true
+          },
+          "strata_0_1_69_64gb_budget_res40_direct": {
+            "extra_pack_gib": 1.4,
+            "peak_rss_gib": 74.0,
+            "pp128_tg128": [
+              25.04,
+              15.23
+            ],
+            "pp512_tg128": [
+              70.65,
+              13.57
+            ],
+            "pp512_code_tg128": [
+              70.31,
+              14.97
+            ],
+            "greedy_deterministic": false
+          }
+        }
+      }
+    }
+  }
+}

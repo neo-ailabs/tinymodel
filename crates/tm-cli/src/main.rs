@@ -346,6 +346,7 @@ fn parse_run_opts(args: &[String]) -> Result<RunOpts> {
     let mut engram_path: Option<PathBuf> = None;
     let mut draft_model: Option<PathBuf> = None;
     let mut draft_max = 3usize;
+    let mut explicit_draft_max = false;
     let mut prompt: Option<String> = None;
     let mut prompt_file: Option<PathBuf> = None;
     let mut explicit_tokens: Option<Vec<u32>> = None;
@@ -356,6 +357,7 @@ fn parse_run_opts(args: &[String]) -> Result<RunOpts> {
     let mut prefix_cache_mib = 0usize;
     let mut kv_type = KvType::F16;
     let mut spec_mode = SpecMode::Off;
+    let mut explicit_spec = false;
     let mut mtp_path: Option<PathBuf> = None;
     let mut lora_specs: Vec<(PathBuf, f32)> = Vec::new();
     let mut use_metal = false;
@@ -396,7 +398,8 @@ fn parse_run_opts(args: &[String]) -> Result<RunOpts> {
                     .context("missing value for --draft-max")?
                     .parse::<usize>()
                     .context("invalid --draft-max")?
-                    .clamp(1, 7);
+                    .clamp(1, tm_models::MAX_SPEC_WINDOW);
+                explicit_draft_max = true;
             }
             "-p" | "--prompt" => {
                 i += 1;
@@ -551,6 +554,7 @@ fn parse_run_opts(args: &[String]) -> Result<RunOpts> {
                 i += 1;
                 let raw = args.get(i).context("missing value for --spec")?;
                 spec_mode = raw.parse::<SpecMode>().map_err(|e| anyhow::anyhow!(e))?;
+                explicit_spec = true;
             }
             "--mtp" => {
                 i += 1;
@@ -612,6 +616,14 @@ fn parse_run_opts(args: &[String]) -> Result<RunOpts> {
     }
     if !image_paths.is_empty() && mmproj_path.is_none() {
         bail!("--image requires --mmproj <mmproj.gguf>");
+    }
+    if draft_model.is_some() {
+        if !explicit_spec {
+            spec_mode = SpecMode::Auto;
+        }
+        if !explicit_draft_max {
+            draft_max = 6;
+        }
     }
 
     let model = model.context("missing required -m <model.gguf>")?;
@@ -3144,11 +3156,15 @@ fn cmd_run_cuda(opts: RunOpts) -> Result<()> {
             None => None,
         };
         let draft_reserve = compute_draft_vram_reserve_bytes(draft_gguf.as_ref()) as usize;
-        let mut runner = tm_cuda::CudaRunner::from_gguf_with_draft_reserve(
+        let want_spec = (is_pure_greedy && opts.spec_mode != SpecMode::Off)
+            || opts.mtp_path.is_some()
+            || draft_gguf.is_some();
+        let mut runner = tm_cuda::CudaRunner::from_gguf_with_options(
             &gguf,
             opts.max_ctx,
             opts.kv_type,
             draft_reserve,
+            want_spec,
         )?;
         if !opts.lora_specs.is_empty() {
             let loras = load_lora_set(&opts.lora_specs)?;
@@ -3157,6 +3173,28 @@ fn cmd_run_cuda(opts: RunOpts) -> Result<()> {
         if let Some(ref mp) = opts.mtp_path {
             let mg = GgufFile::open(mp)?;
             runner.attach_mtp_gguf(&mg)?;
+        } else if let Some(ref dg) = draft_gguf
+            && matches!(runner, tm_cuda::CudaRunner::Qwen4Exp(_))
+            && is_pure_greedy
+            && matches!(
+                dg.req_str("general.architecture").ok(),
+                Some("qwen4exp" | "qwen4exp-mtp")
+            )
+        {
+            runner.attach_mtp_gguf(dg)?;
+        } else if matches!(runner, tm_cuda::CudaRunner::Qwen4Exp(_))
+            && is_pure_greedy
+            && (opts.spec_mode == SpecMode::Mtp
+                || (opts.spec_mode == SpecMode::Auto && runner.host_offloaded_moe_layers() == 0))
+        {
+            let _ = runner.try_attach_builtin_nextn(&gguf)?;
+        }
+        if let Some(ref dg) = draft_gguf
+            && matches!(runner, tm_cuda::CudaRunner::Qwen35(_))
+            && is_pure_greedy
+            && dg.req_str("general.architecture").ok() == Some("dflash")
+        {
+            runner.attach_dflash_gguf(dg)?;
         }
         let dspark_cuda = match (&runner, &draft_gguf) {
             (tm_cuda::CudaRunner::Inkling2(ik), Some(dg))
@@ -3463,7 +3501,8 @@ fn cmd_run_cuda(opts: RunOpts) -> Result<()> {
         };
         let mut suffix = SuffixDrafter::default();
         suffix.observe_sequence(&history);
-        let mut ctrl = SpecController::new(max_k);
+        let mut ctrl =
+            SpecController::new_with_offload(max_k, runner.host_offloaded_moe_layers() > 0);
         let mut draft_buf = [0u32; tm_models::MAX_SPEC_WINDOW];
         let mut committed_buf = Vec::with_capacity(max_k + 1);
         let mut spec_drafted = 0usize;
@@ -3737,11 +3776,28 @@ fn cmd_bench_cuda(opts: RunOpts) -> Result<()> {
                 None => None,
             };
             let draft_reserve = compute_draft_vram_reserve_bytes(draft_gguf.as_ref()) as usize;
-            let mut runner = tm_cuda::CudaRunner::from_gguf_with_draft_reserve(
+            let manifest_uses_spec = opts.bench_manifest.as_ref().is_some_and(|p| {
+                std::fs::read_to_string(p).is_ok_and(|raw| {
+                    raw.lines().any(|ln| {
+                        let t = ln.trim();
+                        !t.is_empty()
+                            && !t.starts_with('#')
+                            && t.split('\t')
+                                .nth(2)
+                                .is_some_and(|m| !matches!(m, "off" | "none"))
+                    })
+                })
+            });
+            let want_spec = opts.spec_mode != SpecMode::Off
+                || opts.mtp_path.is_some()
+                || draft_gguf.is_some()
+                || manifest_uses_spec;
+            let mut runner = tm_cuda::CudaRunner::from_gguf_with_options(
                 &gguf,
                 opts.max_ctx,
                 opts.kv_type,
                 draft_reserve,
+                want_spec,
             )?;
             if !opts.lora_specs.is_empty() {
                 let loras = load_lora_set(&opts.lora_specs)?;
@@ -3750,6 +3806,26 @@ fn cmd_bench_cuda(opts: RunOpts) -> Result<()> {
             if let Some(ref mp) = opts.mtp_path {
                 let mg = GgufFile::open(mp)?;
                 runner.attach_mtp_gguf(&mg)?;
+            } else if let Some(ref dg) = draft_gguf
+                && matches!(runner, tm_cuda::CudaRunner::Qwen4Exp(_))
+                && matches!(
+                    dg.req_str("general.architecture").ok(),
+                    Some("qwen4exp" | "qwen4exp-mtp")
+                )
+            {
+                runner.attach_mtp_gguf(dg)?;
+            } else if matches!(runner, tm_cuda::CudaRunner::Qwen4Exp(_))
+                && (opts.spec_mode == SpecMode::Mtp
+                    || (opts.spec_mode == SpecMode::Auto
+                        && runner.host_offloaded_moe_layers() == 0))
+            {
+                let _ = runner.try_attach_builtin_nextn(&gguf)?;
+            }
+            if let Some(ref dg) = draft_gguf
+                && matches!(runner, tm_cuda::CudaRunner::Qwen35(_))
+                && dg.req_str("general.architecture").ok() == Some("dflash")
+            {
+                runner.attach_dflash_gguf(dg)?;
             }
             let dspark_cuda = match (&runner, &draft_gguf) {
                 (tm_cuda::CudaRunner::Inkling2(ik), Some(dg))
@@ -3851,7 +3927,7 @@ fn cmd_bench_cuda(opts: RunOpts) -> Result<()> {
             let cdraft: usize = parts[3]
                 .parse::<usize>()
                 .unwrap_or(opts.draft_max)
-                .clamp(1, 7);
+                .clamp(1, tm_models::MAX_SPEC_WINDOW);
             let mut cids = Vec::new();
             for p in parts[4].split(',') {
                 let s = p.trim();
@@ -4122,8 +4198,13 @@ fn cmd_bench_cuda(opts: RunOpts) -> Result<()> {
                 } else {
                     vec![1, tok]
                 };
-                let mut ctrl = SpecController::new(max_k);
+                let mut ctrl =
+                    SpecController::new_with_offload(max_k, runner.host_offloaded_moe_layers() > 0);
                 ctrl.record_base_step((single_step_s * 1e9) as u64);
+                let mut verify_graph_warm = [false; tm_models::MAX_SPEC_WINDOW];
+                let is_parallel_dflash = builtin_name == Some("dflash");
+                let mut dflash_ctrl =
+                    DSparkAdaptiveCtrl::new_with_tier(max_k, single_step_s, false);
                 let mut draft_buf = [0u32; tm_models::MAX_SPEC_WINDOW];
                 let mut committed_buf = Vec::with_capacity(max_k + 1);
 
@@ -4141,7 +4222,50 @@ fn cmd_bench_cuda(opts: RunOpts) -> Result<()> {
                         gen_tokens.push(tok);
                         continue;
                     }
-                    if use_builtin {
+                    if use_builtin && is_parallel_dflash {
+                        let ask_k = if case_spec_mode == SpecMode::Mtp {
+                            cap_k
+                        } else {
+                            dflash_ctrl.choose_k(cap_k)
+                        };
+                        if ask_k > 0 {
+                            let t_step = Instant::now();
+                            let (d_cnt, a_cnt) = runner.spec_step_builtin_greedy(
+                                tok,
+                                cur_pos,
+                                ask_k,
+                                &mut committed_buf,
+                            )?;
+                            dflash_ctrl.observe(
+                                d_cnt,
+                                a_cnt,
+                                committed_buf.len(),
+                                t_step.elapsed().as_secs_f64(),
+                            );
+                            dspark_drafted += d_cnt;
+                            dspark_accepted += a_cnt;
+                            let mut used = 0usize;
+                            for &ct in &committed_buf {
+                                used += 1;
+                                tok = ct;
+                                suffix.observe_step(&history, ct);
+                                history.push(ct);
+                                gen_tokens.push(ct);
+                                if gen_tokens.len() > n_gen {
+                                    break;
+                                }
+                            }
+                            cur_pos += used;
+                        } else {
+                            let t_step = Instant::now();
+                            tok = runner.forward_token_greedy(tok, cur_pos)?;
+                            dflash_ctrl.observe(0, 0, 1, t_step.elapsed().as_secs_f64());
+                            cur_pos += 1;
+                            suffix.observe_step(&history, tok);
+                            history.push(tok);
+                            gen_tokens.push(tok);
+                        }
+                    } else if use_builtin {
                         let choice = ctrl
                             .choose(
                                 if case_spec_mode == SpecMode::Mtp {
@@ -4161,12 +4285,15 @@ fn cmd_bench_cuda(opts: RunOpts) -> Result<()> {
                                 ask_k,
                                 &mut committed_buf,
                             )?;
-                            ctrl.record_mtp_verify(
-                                d_cnt,
-                                a_cnt,
-                                0,
-                                t_step.elapsed().as_nanos() as u64,
-                            );
+                            let step_ns = t_step.elapsed().as_nanos() as u64;
+                            let k_idx = ask_k.saturating_sub(1).min(tm_models::MAX_SPEC_WINDOW - 1);
+                            let eff_ns = if verify_graph_warm[k_idx] {
+                                step_ns
+                            } else {
+                                verify_graph_warm[k_idx] = true;
+                                0
+                            };
+                            ctrl.record_mtp_verify(d_cnt, a_cnt, 0, eff_ns);
                             dspark_drafted += d_cnt;
                             dspark_accepted += a_cnt;
                             let mut used = 0usize;
@@ -4203,11 +4330,15 @@ fn cmd_bench_cuda(opts: RunOpts) -> Result<()> {
                                 cur_pos,
                                 &mut committed_buf,
                             )?;
-                            ctrl.record_suffix_verify(
-                                d_cnt,
-                                a_cnt,
-                                t_step.elapsed().as_nanos() as u64,
-                            );
+                            let step_ns = t_step.elapsed().as_nanos() as u64;
+                            let k_idx = ask_k.saturating_sub(1).min(tm_models::MAX_SPEC_WINDOW - 1);
+                            let eff_ns = if verify_graph_warm[k_idx] {
+                                step_ns
+                            } else {
+                                verify_graph_warm[k_idx] = true;
+                                0
+                            };
+                            ctrl.record_suffix_verify(d_cnt, a_cnt, eff_ns);
                             dspark_drafted += d_cnt;
                             dspark_accepted += a_cnt;
                             let mut used = 0usize;

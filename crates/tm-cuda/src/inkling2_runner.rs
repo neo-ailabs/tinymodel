@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use tm_core::{DType, KvType, dequantize_row_bytes};
 use tm_gguf::{DirectTensorReader, GgufFile, PageAlignedSlot};
-use tm_models::{DFlashConfig, Inkling2Config, LOOP_CTRL_COUNT, LOOP_CTRL_FFN, RawMatView};
+use tm_models::{
+    DFlashConfig, Inkling2Config, LOOP_CTRL_COUNT, LOOP_CTRL_FFN, MAX_INKLING2_WINDOW, RawMatView,
+};
 
 use crate::CudaError;
 use crate::driver::{
@@ -127,6 +129,16 @@ struct CudaInklingLayer {
     down_exp_bytes: usize,
     down_scales: Option<CudaBuffer>,
     host_imported_experts: Option<CudaImportedHostExperts>,
+    vram_cache: Option<CudaInklingMoeCache>,
+}
+
+struct CudaInklingMoeCache {
+    cache_slots: usize,
+    vram_gu_cache: CudaBuffer,
+    vram_dn_cache: CudaBuffer,
+    slot_of_exp: CudaBuffer,
+    exp_of_slot: CudaBuffer,
+    hit_counts: CudaBuffer,
 }
 
 fn load_f32_dev(
@@ -191,6 +203,57 @@ fn load_mat_dev(
     }
 }
 
+/// Estimates per-token VRAM scratch bytes allocated linearly with `batch_cap` in
+/// `Inkling2CudaRunner::from_gguf_with_draft_reserve` (excludes pinned host buffers).
+/// MUST stay in sync with the `ctx.alloc_zeroed(batch_cap * ...)` list in `from_gguf_with_draft_reserve`.
+fn hybrid_scratch_bytes_per_token(cfg: &Inkling2Config) -> usize {
+    let d = cfg.n_embd;
+    let n_ff = cfg.n_ff_exp;
+    let n_exp = cfg.n_expert;
+    let n_conv = cfg.shortconv_l_cache;
+    let max_nh = cfg.max_n_head();
+    let max_nh_kv = cfg.max_n_head_kv();
+    let max_q_dim = max_nh * cfg.head_dim;
+    let max_kv_dim = max_nh_kv * cfg.head_dim;
+    let max_blocks = cfg.max_depth_blocks();
+    let ku = cfg.n_expert_used;
+    let max_cols = (2 * d).max(max_q_dim).max(n_ff).next_multiple_of(32);
+
+    let mut per_tok = 0usize;
+    per_tok += 4; // token_ids_buf
+    per_tok += 9 * d * 4; // cur, inp_sa, ffn_inp, prelude, bank_out, ctrl_gain, ctrl_forget, wo_out, moe_out
+    per_tok += 3 * max_blocks * d * 4; // blocks, prelude_blocks, bank
+    per_tok += 3 * d * 4; // inputs_buf
+    per_tok += LOOP_CTRL_COUNT * d * 4; // messages_buf
+    per_tok += 2 * d * 4; // ctrl_in_buf
+    per_tok += cfg.gate_rank.max(1) * 4; // ctrl_g_buf
+    per_tok += 3 * max_q_dim * 4; // q_buf, gate_buf, attn_vec_buf
+    per_tok += 2 * max_kv_dim * 4; // k_buf, v_buf
+    per_tok += max_nh * cfg.n_relative * 4; // r_buf
+    per_tok += max_nh * 4; // sinks_buf
+    per_tok += 2 * n_conv * max_nh_kv * 4; // k_dyn_buf, v_dyn_buf
+    per_tok += (max_cols / 32) * BLOCK_Q8_1_BYTES; // xq_scratch
+    per_tok += n_exp * 4; // moe_logits
+    per_tok += 3 * ku * 4; // moe_top_ids, moe_top_weights, moe_sorted_ts
+    per_tok += ku * 2 * n_ff * 4; // moe_exp_gu
+    per_tok += ku * n_ff * 4; // moe_exp_hid
+    per_tok += ku * d * 4; // moe_slot_outs
+    per_tok += ku * d.max(n_ff).div_ceil(32) * BLOCK_Q8_1_BYTES; // moe_exp_xq
+    per_tok += 8 * d * 4; // dspark_taps_buf
+
+    // +5% headroom for CUDA allocation alignment and driver rounding.
+    per_tok.saturating_mul(105) / 100
+}
+
+struct InklingPrefillStage {
+    stage_buf: CudaBuffer,
+    wave_slots: usize,
+    slot_cap_bytes: usize,
+    miss_exp_ids: CudaBuffer,
+    stage_slot_of_exp: CudaBuffer,
+    d_n_miss: CudaBuffer,
+}
+
 /// All-VRAM or Loop-Aware 3-Tier (`VRAM + Zero-Copy DEVICEMAP Host RAM + NVMe O_DIRECT`)
 /// CUDA runner for `Inkling-2-Mini` (`inkling2` / `inkling2_loop`).
 pub struct Inkling2CudaRunner {
@@ -206,7 +269,12 @@ pub struct Inkling2CudaRunner {
     pub host_offloaded_moe_layers: usize,
     vram_expert_mask: Vec<bool>,
     hybrid_gpu_exps: usize,
+    vram_free_floor: usize,
+    force_zero_vram_exps: bool,
+    planned_cache_slots: Option<usize>,
+    prelude_vram_prefix: usize,
     core_vram_prefix: usize,
+    epilogue_vram_prefix: usize,
 
     pub(crate) token_embd: CudaMat,
     pub(crate) token_embd_norm: CudaBuffer,
@@ -235,15 +303,20 @@ pub struct Inkling2CudaRunner {
     pinned_moe_ids: CudaPinnedBuffer,
     pinned_moe_ws: CudaPinnedBuffer,
     pinned_moe_out: CudaPinnedBuffer,
+    pinned_slot_of_exp: CudaPinnedBuffer,
     ev_dtoh: CudaEvent,
     host_top_ids_scratch: Vec<usize>,
     host_top_ws_scratch: Vec<f32>,
+    host_cpu_ids_scratch: Vec<usize>,
+    host_cpu_ws_scratch: Vec<f32>,
     host_x_scratch: Vec<f32>,
     host_out_scratch: Vec<f32>,
     pub(crate) token_ids_buf: CudaBuffer,
     pos_buf: CudaBuffer,
     decode_graphs: [Option<CudaGraphExec>; 3],
+    prelude_graph: Option<CudaGraphExec>,
     core_prefix_graphs: [Option<CudaGraphExec>; 3],
+    epilogue_prefix_graph: Option<CudaGraphExec>,
     pub(crate) cur_buf: CudaBuffer,
     inp_sa_buf: CudaBuffer,
     ffn_inp_buf: CudaBuffer,
@@ -272,6 +345,8 @@ pub struct Inkling2CudaRunner {
     moe_logits: CudaBuffer,
     moe_top_ids: CudaBuffer,
     moe_top_weights: CudaBuffer,
+    moe_gpu_ids: CudaBuffer,
+    moe_gpu_weights: CudaBuffer,
     moe_exp_offs: CudaBuffer,
     moe_tile_offs: CudaBuffer,
     moe_sorted_ts: CudaBuffer,
@@ -280,6 +355,7 @@ pub struct Inkling2CudaRunner {
     moe_slot_outs: CudaBuffer,
     moe_exp_xq: CudaBuffer,
     moe_out_buf: CudaBuffer,
+    prefill_stage: Option<InklingPrefillStage>,
     pub(crate) dspark_taps_buf: CudaBuffer,
     dspark_tap_slot: usize,
     pub(crate) logits_padded_buf: CudaBuffer,
@@ -335,6 +411,14 @@ impl Inkling2CudaRunner {
         let env_vram_mib: Option<usize> = std::env::var("TM_CUDA_INKLING2_VRAM_MIB")
             .ok()
             .and_then(|s| s.trim().parse::<usize>().ok());
+        let force_zero_vram_exps = env_vram_mib == Some(0);
+        let vram_free_floor = match env_vram_mib {
+            Some(m) if m > 0 => {
+                let sim_free = (m * 1024 * 1024).saturating_add(340 * 1024 * 1024);
+                free_vram.saturating_sub(sim_free)
+            }
+            _ => 0,
+        };
 
         let all_fit = env_vram_mib.is_none()
             && total_file_bytes
@@ -344,12 +428,11 @@ impl Inkling2CudaRunner {
                 <= free_vram;
 
         let mut vram_expert_mask = vec![false; n_phys];
-        let batch_cap = if all_fit {
+        let (batch_cap, extra_batch_scratch) = if all_fit {
             vram_expert_mask.fill(true);
-            MAX_CUDA_BATCH
+            (MAX_CUDA_BATCH, 0usize)
         } else {
             let headroom = 340 * 1024 * 1024usize;
-            let force_zero_vram_exps = env_vram_mib == Some(0);
             let vram_budget = match env_vram_mib {
                 Some(0) | None => free_vram.saturating_sub(headroom),
                 Some(m) => m * 1024 * 1024,
@@ -382,7 +465,39 @@ impl Inkling2CudaRunner {
                     rem -= need;
                 }
             }
-            128usize.min(MAX_CUDA_BATCH)
+            // `ADR-038`: Adaptively widen hybrid `batch_cap` (128 -> 256/384/512) using only residual
+            // VRAM after layer placement, preserving `stage_reserve` for wave staging and keeping
+            // DSpark (`draft_reserve_bytes > 0`) pinned at 128.
+            let per_tok = hybrid_scratch_bytes_per_token(&cfg);
+            let max_offload_exp_bytes = (0..n_phys)
+                .filter(|&ip| !vram_expert_mask[ip])
+                .map(|ip| expert_layer_bytes[ip] / cfg.n_expert.max(1))
+                .max()
+                .unwrap_or(0);
+            let stage_reserve = 16usize.saturating_mul(max_offload_exp_bytes);
+            let chosen = if draft_reserve_bytes > 0 {
+                128usize.min(MAX_CUDA_BATCH)
+            } else {
+                let mut picked = 128usize.min(MAX_CUDA_BATCH);
+                for cand in [512usize, 384, 256, 128] {
+                    if cand <= MAX_CUDA_BATCH {
+                        let extra = cand.saturating_sub(128).saturating_mul(per_tok);
+                        if extra.saturating_add(stage_reserve) <= rem {
+                            picked = cand;
+                            break;
+                        }
+                    }
+                }
+                picked
+            };
+            let extra = chosen.saturating_sub(128).saturating_mul(per_tok);
+            eprintln!(
+                "[tm-cuda] inkling2 hybrid batch_cap={chosen} (+{:.1} MiB scratch, rem {:.1} MiB, stage reserve {:.1} MiB)",
+                extra as f64 / (1024.0 * 1024.0),
+                rem as f64 / (1024.0 * 1024.0),
+                stage_reserve as f64 / (1024.0 * 1024.0),
+            );
+            (chosen, extra)
         };
         let default_hybrid_gpu_exps = (cfg.n_expert_used / 4).clamp(1, 4);
         let hybrid_gpu_exps = std::env::var("TM_CUDA_HYBRID_GPU_EXPS")
@@ -761,7 +876,8 @@ impl Inkling2CudaRunner {
                     let tail_need = kv_total_bytes
                         .saturating_add(draft_reserve_bytes)
                         .saturating_add(rem_layers * 42 * 1024 * 1024)
-                        .saturating_add(240 * 1024 * 1024);
+                        .saturating_add(240 * 1024 * 1024)
+                        .saturating_add(extra_batch_scratch);
                     free_now >= gu_len.saturating_add(dn_len).saturating_add(tail_need)
                 };
                 if live_ok {
@@ -845,17 +961,34 @@ impl Inkling2CudaRunner {
                 down_exp_bytes: dn_len / n_exp,
                 down_scales,
                 host_imported_experts: None,
+                vram_cache: None,
             });
         }
         for (ip, l) in layers.iter().enumerate() {
             vram_expert_mask[ip] = l.gate_up_exps.is_some();
         }
         let host_offloaded_moe_layers = vram_expert_mask.iter().filter(|&&v| !v).count();
+        let mut prelude_vram_prefix = 0usize;
         let mut core_vram_prefix = 0usize;
+        let mut epilogue_vram_prefix = 0usize;
         if cfg.is_looped() {
+            for &in_vram in &vram_expert_mask[..cfg.core_start] {
+                if in_vram {
+                    prelude_vram_prefix += 1;
+                } else {
+                    break;
+                }
+            }
             for &in_vram in &vram_expert_mask[cfg.core_start..cfg.core_end] {
                 if in_vram {
                     core_vram_prefix += 1;
+                } else {
+                    break;
+                }
+            }
+            for &in_vram in &vram_expert_mask[cfg.core_end..n_phys] {
+                if in_vram {
+                    epilogue_vram_prefix += 1;
                 } else {
                     break;
                 }
@@ -958,6 +1091,7 @@ impl Inkling2CudaRunner {
         let pinned_moe_ids = ctx.alloc_pinned(moe_pin_cap * ku * 4)?;
         let pinned_moe_ws = ctx.alloc_pinned(moe_pin_cap * ku * 4)?;
         let pinned_moe_out = ctx.alloc_pinned(moe_pin_cap * d * 4)?;
+        let pinned_slot_of_exp = ctx.alloc_pinned(n_exp.max(512) * 4)?;
         let ev_dtoh = CudaEvent::new(&ctx)?;
         let token_ids_buf = ctx.alloc_zeroed(batch_cap * 4)?;
         let pos_buf = ctx.alloc_zeroed(4)?;
@@ -989,6 +1123,8 @@ impl Inkling2CudaRunner {
         let moe_logits = ctx.alloc_zeroed(batch_cap * n_exp * 4)?;
         let moe_top_ids = ctx.alloc_zeroed(batch_cap * ku * 4)?;
         let moe_top_weights = ctx.alloc_zeroed(batch_cap * ku * 4)?;
+        let moe_gpu_ids = ctx.alloc_zeroed(ku.max(16) * 4)?;
+        let moe_gpu_weights = ctx.alloc_zeroed(ku.max(16) * 4)?;
         let moe_exp_offs = ctx.alloc_zeroed((n_exp.max(1) + 2) * 4)?;
         let moe_tile_offs = ctx.alloc_zeroed((n_exp.max(1) + 2) * 4)?;
         let moe_sorted_ts = ctx.alloc_zeroed(batch_cap * ku * 4)?;
@@ -1003,6 +1139,95 @@ impl Inkling2CudaRunner {
             ctx.alloc_zeroed(MAX_INKLING2_CUDA_SPEC_WINDOW * cfg.vocab_padded * 4)?;
         let argmax_dev = ctx.alloc_zeroed(MAX_INKLING2_CUDA_SPEC_WINDOW * 4)?;
         ctx.synchronize()?;
+
+        // `ADR-037`: Allocate wave-staged VRAM prefill buffer from residual VRAM after layer placement
+        // (never displaces resident VRAM MoE layers!).
+        let prefill_stage = if host_offloaded_moe_layers > 0
+            && kernels.has_prefill_wave_staging()
+            && ctx.info().has_fp16_wmma()
+            && d.is_multiple_of(32)
+            && n_ff.is_multiple_of(32)
+        {
+            let max_exp_bytes = layers
+                .iter()
+                .filter(|l| l.gate_up_exps.is_none())
+                .map(|l| l.gate_up_exp_bytes.max(l.down_exp_bytes))
+                .max()
+                .unwrap_or(0);
+            let slot_cap_bytes = max_exp_bytes.next_multiple_of(256);
+            if slot_cap_bytes > 0 {
+                let env_slots: Option<usize> = std::env::var("TM_CUDA_PREFILL_STAGE_SLOTS")
+                    .ok()
+                    .and_then(|s| s.trim().parse::<usize>().ok());
+                let cache_env = std::env::var("TM_CUDA_MOE_CACHE_EXPERTS")
+                    .ok()
+                    .map(|s| s.trim().to_ascii_lowercase());
+                let cache_disabled = matches!(cache_env.as_deref(), Some("0" | "off" | "false"))
+                    || (force_zero_vram_exps && cache_env.is_none());
+                let wave_slots = match env_slots {
+                    Some(0) => 0,
+                    Some(n) => n.min(64),
+                    None => {
+                        let (free_now, _) = ctx.mem_info()?;
+                        let free_eff = free_now.saturating_sub(vram_free_floor);
+                        let budget = free_eff.saturating_sub(144 * 1024 * 1024);
+                        let max_w = budget.checked_div(slot_cap_bytes).unwrap_or(0).min(64);
+                        if cache_disabled {
+                            if max_w >= 4 { max_w } else { 0 }
+                        } else {
+                            let min_decode_w = (3 * ku).clamp(24, 64);
+                            if budget >= 640 * 1024 * 1024 {
+                                max_w.min(32)
+                            } else if max_w >= min_decode_w {
+                                min_decode_w
+                            } else if max_w >= 4 {
+                                max_w
+                            } else {
+                                0
+                            }
+                        }
+                    }
+                };
+                if wave_slots > 0 {
+                    let alloc_res = (|| -> Result<InklingPrefillStage, CudaError> {
+                        let stage_buf = ctx.alloc_zeroed(wave_slots * slot_cap_bytes)?;
+                        let miss_exp_ids = ctx.alloc_zeroed(n_exp.max(512) * 4)?;
+                        let stage_slot_of_exp = ctx.alloc_zeroed(n_exp.max(512) * 4)?;
+                        let d_n_miss = ctx.alloc_zeroed(16)?;
+                        Ok(InklingPrefillStage {
+                            stage_buf,
+                            wave_slots,
+                            slot_cap_bytes,
+                            miss_exp_ids,
+                            stage_slot_of_exp,
+                            d_n_miss,
+                        })
+                    })();
+                    match alloc_res {
+                        Ok(st) => {
+                            eprintln!(
+                                "[tm-cuda] inkling2 prefill wave staging: W={} x {:.2} MiB",
+                                st.wave_slots,
+                                st.slot_cap_bytes as f64 / (1024.0 * 1024.0)
+                            );
+                            Some(st)
+                        }
+                        Err(e) => {
+                            eprintln!(
+                                "[tm-cuda] warning: inkling2 prefill wave staging disabled ({e})"
+                            );
+                            None
+                        }
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
 
         let (free_after, _) = ctx.mem_info()?;
         let vram_bytes = free_vram.saturating_sub(free_after);
@@ -1020,7 +1245,12 @@ impl Inkling2CudaRunner {
             host_offloaded_moe_layers,
             vram_expert_mask,
             hybrid_gpu_exps,
+            vram_free_floor,
+            force_zero_vram_exps,
+            planned_cache_slots: None,
+            prelude_vram_prefix,
             core_vram_prefix,
+            epilogue_vram_prefix,
             token_embd,
             token_embd_norm,
             output_res_query,
@@ -1044,15 +1274,20 @@ impl Inkling2CudaRunner {
             pinned_moe_ids,
             pinned_moe_ws,
             pinned_moe_out,
+            pinned_slot_of_exp,
             ev_dtoh,
             host_top_ids_scratch: vec![0usize; moe_pin_cap * ku],
             host_top_ws_scratch: vec![0.0f32; moe_pin_cap * ku],
+            host_cpu_ids_scratch: vec![0usize; ku],
+            host_cpu_ws_scratch: vec![0.0f32; ku],
             host_x_scratch: vec![0.0f32; moe_pin_cap * d],
             host_out_scratch: vec![0.0f32; moe_pin_cap * d],
             token_ids_buf,
             pos_buf,
             decode_graphs: [None, None, None],
+            prelude_graph: None,
             core_prefix_graphs: [None, None, None],
+            epilogue_prefix_graph: None,
             cur_buf,
             inp_sa_buf,
             ffn_inp_buf,
@@ -1081,6 +1316,8 @@ impl Inkling2CudaRunner {
             moe_logits,
             moe_top_ids,
             moe_top_weights,
+            moe_gpu_ids,
+            moe_gpu_weights,
             moe_exp_offs,
             moe_tile_offs,
             moe_sorted_ts,
@@ -1089,6 +1326,7 @@ impl Inkling2CudaRunner {
             moe_slot_outs,
             moe_exp_xq,
             moe_out_buf,
+            prefill_stage,
             dspark_taps_buf,
             dspark_tap_slot: 0,
             logits_padded_buf,
@@ -1119,7 +1357,9 @@ impl Inkling2CudaRunner {
             lw.lora_parallel.clear();
         }
         self.decode_graphs = [None, None, None];
+        self.prelude_graph = None;
         self.core_prefix_graphs = [None, None, None];
+        self.epilogue_prefix_graph = None;
         if loras.is_empty() {
             return Ok(());
         }
@@ -1351,8 +1591,51 @@ impl Inkling2CudaRunner {
         format!("tiered_cuda(vram={n_vram},devmap={n_devmap},nvme={n_host})")
     }
 
+    #[inline]
+    pub fn devmap_cache_slots(&self) -> usize {
+        self.layers
+            .iter()
+            .filter_map(|l| l.vram_cache.as_ref().map(|vc| vc.cache_slots))
+            .next()
+            .unwrap_or(0)
+    }
+
+    fn effective_free_vram(&self) -> Result<usize, CudaError> {
+        let (free_now, _) = self.ctx.mem_info()?;
+        Ok(free_now.saturating_sub(self.vram_free_floor))
+    }
+
+    fn all_offload_devmap(&self) -> bool {
+        self.layers
+            .iter()
+            .all(|l| l.gate_up_exps.is_some() || l.host_imported_experts.is_some())
+    }
+
+    fn can_run_all_gpu_decode(&self) -> bool {
+        if self.host_offloaded_moe_layers == 0 {
+            return true;
+        }
+        if !self.output_lora.is_empty()
+            || self.layers.iter().any(|l| !l.lora_parallel.is_empty())
+            || !self.all_offload_devmap()
+        {
+            return false;
+        }
+        let ku = self.cfg.n_expert_used;
+        let ne = self.cfg.n_expert;
+        let min_cache = self
+            .layers
+            .iter()
+            .filter(|l| l.gate_up_exps.is_none())
+            .map(|l| l.vram_cache.as_ref().map_or(0, |vc| vc.cache_slots))
+            .min()
+            .unwrap_or(0);
+        self.hybrid_gpu_exps >= ku || (ne > 0 && min_cache * 4 >= ne * 3)
+    }
+
     /// Best-effort zero-copy `CU_MEMHOSTREGISTER_DEVICEMAP` registration of a host RAM MoE layer (`P1-2`).
-    /// Shares the exact same `HugePageBytes` allocation with CPU `AVX2` workers (`0` duplicate RAM!).
+    /// Shares the exact same `HugePageBytes` allocation with CPU `AVX2` workers (`0` duplicate RAM!),
+    /// and (`ADR-039`) optionally allocates per-layer hot-expert VRAM rotation cache slots from residual VRAM.
     pub fn register_host_moe_layer(
         &mut self,
         ip: usize,
@@ -1361,10 +1644,11 @@ impl Inkling2CudaRunner {
         dn_pin: Arc<dyn AsRef<[u8]> + Send + Sync>,
         dn_len: usize,
     ) -> Result<bool, CudaError> {
-        let Some(layer) = self.layers.get_mut(ip) else {
+        if ip >= self.layers.len() {
             return Ok(false);
-        };
-        if layer.gate_up_exps.is_some() || layer.host_imported_experts.is_some() {
+        }
+        if self.layers[ip].gate_up_exps.is_some() || self.layers[ip].host_imported_experts.is_some()
+        {
             return Ok(false);
         }
         let gu_slice = (*gu_pin).as_ref();
@@ -1392,12 +1676,113 @@ impl Inkling2CudaRunner {
             Ok(r) => r,
             Err(_) => return Ok(false),
         };
+
+        let ne = self.cfg.n_expert;
+        let slots = match self.planned_cache_slots {
+            Some(s) => s,
+            None => {
+                let env_val = std::env::var("TM_CUDA_MOE_CACHE_EXPERTS")
+                    .ok()
+                    .map(|s| s.trim().to_ascii_lowercase());
+                let planned = match env_val.as_deref() {
+                    Some("0" | "off" | "false") => 0,
+                    Some(s) => s.parse::<usize>().unwrap_or(0).min(ne),
+                    None => {
+                        if self.force_zero_vram_exps {
+                            0
+                        } else {
+                            let free_eff = self.effective_free_vram()?;
+                            let budget = free_eff.saturating_sub(144 * 1024 * 1024);
+                            let per_slot_all_layers: usize = self
+                                .layers
+                                .iter()
+                                .filter(|l| l.gate_up_exps.is_none())
+                                .map(|l| l.gate_up_exp_bytes + l.down_exp_bytes + 1024)
+                                .sum();
+                            let k = budget.checked_div(per_slot_all_layers).unwrap_or(0).min(ne);
+                            if k >= 2 { k } else { 0 }
+                        }
+                    }
+                };
+                self.planned_cache_slots = Some(planned);
+                if planned > 0 {
+                    eprintln!(
+                        "[tm-cuda] inkling2 devmap hot-expert cache: {planned}/{ne} experts/layer"
+                    );
+                }
+                planned
+            }
+        };
+
+        let gu_eb = self.layers[ip].gate_up_exp_bytes;
+        let dn_eb = self.layers[ip].down_exp_bytes;
+        let vram_cache = if slots > 0 && slots * gu_eb <= gu_len && slots * dn_eb <= dn_len {
+            let alloc_res = (|| -> Result<CudaInklingMoeCache, CudaError> {
+                let vram_gu_cache = self.ctx.alloc_from_bytes(&gu_slice[..slots * gu_eb])?;
+                let vram_dn_cache = self.ctx.alloc_from_bytes(&dn_slice[..slots * dn_eb])?;
+                let mut slot_of_exp_host = Vec::with_capacity(ne);
+                for e in 0..ne {
+                    if e < slots {
+                        slot_of_exp_host.push(e as i32);
+                    } else {
+                        slot_of_exp_host.push(-1 - (e as i32));
+                    }
+                }
+                let exp_of_slot_host: Vec<u32> = (0..slots).map(|e| e as u32).collect();
+                // SAFETY: `[i32]` and `[u32]` are POD; slice length matches element count * 4.
+                let slot_bytes = unsafe {
+                    core::slice::from_raw_parts(
+                        slot_of_exp_host.as_ptr().cast::<u8>(),
+                        slot_of_exp_host.len() * 4,
+                    )
+                };
+                // SAFETY: `[u32]` is POD; slice length matches element count * 4.
+                let exp_bytes = unsafe {
+                    core::slice::from_raw_parts(
+                        exp_of_slot_host.as_ptr().cast::<u8>(),
+                        exp_of_slot_host.len() * 4,
+                    )
+                };
+                let slot_of_exp = self.ctx.alloc_from_bytes(slot_bytes)?;
+                let exp_of_slot = self.ctx.alloc_from_bytes(exp_bytes)?;
+                let hit_counts = self.ctx.alloc_zeroed((ne + 1) * 4)?;
+                Ok(CudaInklingMoeCache {
+                    cache_slots: slots,
+                    vram_gu_cache,
+                    vram_dn_cache,
+                    slot_of_exp,
+                    exp_of_slot,
+                    hit_counts,
+                })
+            })();
+            match alloc_res {
+                Ok(vc) => {
+                    self.vram_bytes = self.vram_bytes.saturating_add(slots * (gu_eb + dn_eb));
+                    Some(vc)
+                }
+                Err(e) => {
+                    eprintln!(
+                        "[tm-cuda] warning: inkling2 devmap hot-expert cache disabled on blk.{ip} ({e})"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        let layer = &mut self.layers[ip];
         layer.host_imported_experts = Some(CudaImportedHostExperts {
             gu_reg,
             dn_reg,
             _gu_pin: gu_pin,
             _dn_pin: dn_pin,
         });
+        layer.vram_cache = vram_cache;
+        self.decode_graphs = [None, None, None];
+        self.prelude_graph = None;
+        self.core_prefix_graphs = [None, None, None];
+        self.epilogue_prefix_graph = None;
         Ok(true)
     }
 
@@ -1709,25 +2094,44 @@ impl Inkling2CudaRunner {
             blocks_len,
         )?;
         let layer = &self.layers[ip];
-        let gu_ptr = layer
-            .gate_up_exps
-            .as_ref()
-            .expect("VRAM gate_up_exps required in encode_layer")
-            .device_ptr();
-        let dn_ptr = layer
-            .down_exps
-            .as_ref()
-            .expect("VRAM down_exps required in encode_layer")
-            .device_ptr();
-        self.encode_moe_from_ptrs(
-            ip,
-            gu_ptr,
-            dn_ptr,
-            n_tok,
-            self.cfg.n_expert_used,
-            self.cfg.n_expert,
-            false,
-        )?;
+        if let (Some(gu_buf), Some(dn_buf)) = (&layer.gate_up_exps, &layer.down_exps) {
+            self.encode_moe_from_ptrs(
+                ip,
+                gu_buf.device_ptr(),
+                dn_buf.device_ptr(),
+                n_tok,
+                self.cfg.n_expert_used,
+                self.cfg.n_expert,
+                false,
+            )?;
+        } else if let Some(ref ext) = layer.host_imported_experts {
+            let gu_p = ext.gu_reg.device_ptr();
+            let dn_p = ext.dn_reg.device_ptr();
+            if n_tok >= 16
+                && self.cfg.n_expert <= 512
+                && self.prefill_stage.as_ref().is_some_and(|st| {
+                    layer.gate_up_exp_bytes <= st.slot_cap_bytes
+                        && layer.down_exp_bytes <= st.slot_cap_bytes
+                })
+            {
+                self.encode_moe_staged(ip, gu_p, dn_p, n_tok)?;
+            } else {
+                self.encode_moe_devmap_gpu(
+                    ip,
+                    gu_p,
+                    dn_p,
+                    n_tok,
+                    self.moe_top_ids.device_ptr(),
+                    self.moe_top_weights.device_ptr(),
+                    self.cfg.n_expert_used,
+                    true,
+                )?;
+            }
+        } else {
+            return Err(CudaError::InvalidDimensions(format!(
+                "layer {ip} MoE experts are offloaded to host, but no host callback was provided"
+            )));
+        }
         self.encode_layer_post_moe(il, ip, n_tok, save_snapshots)
     }
 
@@ -2320,6 +2724,509 @@ impl Inkling2CudaRunner {
         )
     }
 
+    fn launch_situ_glu(&self, rows_slots: usize) -> Result<(), CudaError> {
+        let n_ff = self.cfg.n_ff_exp;
+        let total = (rows_slots * n_ff) as u32;
+        let mut pgu = self.moe_exp_gu.device_ptr();
+        let mut po = self.moe_exp_hid.device_ptr();
+        let mut c_nff = n_ff as i32;
+        let mut c_nr = rows_slots as i32;
+        let mut beta = self.cfg.situ_beta;
+        let mut lb = self.cfg.situ_linear_beta;
+        let mut args: [*mut c_void; 6] = [
+            (&mut pgu as *mut CUdeviceptr).cast(),
+            (&mut po as *mut CUdeviceptr).cast(),
+            (&mut c_nff as *mut i32).cast(),
+            (&mut c_nr as *mut i32).cast(),
+            (&mut beta as *mut f32).cast(),
+            (&mut lb as *mut f32).cast(),
+        ];
+        // SAFETY: `moe_exp_gu` holds `[rows_slots, 2 * n_ff]` f32 and `moe_exp_hid` holds `[rows_slots, n_ff]` f32,
+        // matching `inkling2_situ_glu_fused_f32` parameter types and bounds.
+        unsafe {
+            self.ctx.launch(
+                "inkling2_situ_glu_fused_f32",
+                self.ik.situ_glu_fused,
+                (total.div_ceil(256), 1, 1),
+                (256, 1, 1),
+                0,
+                &mut args,
+            )
+        }
+    }
+
+    /// `ADR-037` + `ADR-039`: 100% GPU wave-staged prefill for `DEVICEMAP` host MoE layers.
+    /// Computes resident VRAM-cached experts (`filter_mode = 1`) directly from `vram_cache`,
+    /// stages cold active experts once via coalesced `uint4` PCIe copy into `prefill_stage.stage_buf`
+    /// (`filter_mode = 2`), and warms `vram_cache` hit counters (`0-ULP` parity with all-VRAM WMMA).
+    fn encode_moe_staged(
+        &self,
+        ip: usize,
+        gu_exps_ptr: CUdeviceptr,
+        dn_exps_ptr: CUdeviceptr,
+        n_tok: usize,
+    ) -> Result<(), CudaError> {
+        let st = self
+            .prefill_stage
+            .as_ref()
+            .expect("prefill_stage required in encode_moe_staged");
+        let d = self.cfg.n_embd;
+        let ku = self.cfg.n_expert_used;
+        let ne = self.cfg.n_expert;
+        let n_ff = self.cfg.n_ff_exp;
+        let layer = &self.layers[ip];
+        let gu_scales_ptr = layer.gate_up_scales.as_ref().map_or(0, |b| b.device_ptr());
+        let dn_scales_ptr = layer.down_scales.as_ref().map_or(0, |b| b.device_ptr());
+        let rows_slots = n_tok * ku;
+        let wave_slots = st.wave_slots;
+        let (vram_gu_ptr, vram_dn_ptr, slot_of_exp_ptr, cache_slots) =
+            if let Some(ref vc) = layer.vram_cache {
+                (
+                    vc.vram_gu_cache.device_ptr(),
+                    vc.vram_dn_cache.device_ptr(),
+                    vc.slot_of_exp.device_ptr(),
+                    vc.cache_slots,
+                )
+            } else {
+                (0, 0, 0, 0)
+            };
+
+        self.kernels.launch_moe_build_expert_buckets(
+            &self.ctx,
+            self.moe_top_ids.device_ptr(),
+            self.moe_exp_offs.device_ptr(),
+            self.moe_tile_offs.device_ptr(),
+            self.moe_sorted_ts.device_ptr(),
+            rows_slots,
+            ne,
+        )?;
+        self.kernels.launch_moe_build_active_miss_list(
+            &self.ctx,
+            self.moe_exp_offs.device_ptr(),
+            slot_of_exp_ptr,
+            st.miss_exp_ids.device_ptr(),
+            st.stage_slot_of_exp.device_ptr(),
+            st.d_n_miss.device_ptr(),
+            ne,
+        )?;
+
+        let n_waves = ne
+            .saturating_sub(cache_slots)
+            .min(rows_slots)
+            .div_ceil(wave_slots);
+        if cache_slots > 0 && vram_gu_ptr != 0 && slot_of_exp_ptr != 0 {
+            self.kernels.launch_wmma_moe_grouped_filtered(
+                &self.ctx,
+                gu_exps_ptr,
+                vram_gu_ptr,
+                slot_of_exp_ptr,
+                self.wo_out_buf.device_ptr(),
+                self.moe_exp_offs.device_ptr(),
+                self.moe_tile_offs.device_ptr(),
+                self.moe_sorted_ts.device_ptr(),
+                self.moe_top_weights.device_ptr(),
+                gu_scales_ptr,
+                self.moe_exp_gu.device_ptr(),
+                layer.gate_up_dtype,
+                2 * n_ff,
+                d,
+                layer.gate_up_row_bytes,
+                layer.gate_up_exp_bytes,
+                0,
+                ne,
+                ku,
+                n_tok,
+                0,
+                0,
+                0,
+                1,
+                0,
+                wave_slots,
+            )?;
+        }
+        for w in 0..n_waves {
+            self.kernels.launch_moe_stage_miss_wave(
+                &self.ctx,
+                gu_exps_ptr,
+                slot_of_exp_ptr,
+                st.miss_exp_ids.device_ptr(),
+                st.d_n_miss.device_ptr(),
+                st.stage_buf.device_ptr(),
+                layer.gate_up_exp_bytes,
+                w,
+                wave_slots,
+            )?;
+            self.kernels.launch_wmma_moe_grouped_filtered(
+                &self.ctx,
+                gu_exps_ptr,
+                st.stage_buf.device_ptr(),
+                st.stage_slot_of_exp.device_ptr(),
+                self.wo_out_buf.device_ptr(),
+                self.moe_exp_offs.device_ptr(),
+                self.moe_tile_offs.device_ptr(),
+                self.moe_sorted_ts.device_ptr(),
+                self.moe_top_weights.device_ptr(),
+                gu_scales_ptr,
+                self.moe_exp_gu.device_ptr(),
+                layer.gate_up_dtype,
+                2 * n_ff,
+                d,
+                layer.gate_up_row_bytes,
+                layer.gate_up_exp_bytes,
+                0,
+                ne,
+                ku,
+                n_tok,
+                0,
+                0,
+                st.d_n_miss.device_ptr(),
+                2,
+                w,
+                wave_slots,
+            )?;
+        }
+
+        self.launch_situ_glu(rows_slots)?;
+
+        if cache_slots > 0 && vram_dn_ptr != 0 && slot_of_exp_ptr != 0 {
+            self.kernels.launch_wmma_moe_grouped_filtered(
+                &self.ctx,
+                dn_exps_ptr,
+                vram_dn_ptr,
+                slot_of_exp_ptr,
+                self.moe_exp_hid.device_ptr(),
+                self.moe_exp_offs.device_ptr(),
+                self.moe_tile_offs.device_ptr(),
+                self.moe_sorted_ts.device_ptr(),
+                self.moe_top_weights.device_ptr(),
+                dn_scales_ptr,
+                self.moe_slot_outs.device_ptr(),
+                layer.down_dtype,
+                d,
+                n_ff,
+                layer.down_row_bytes,
+                layer.down_exp_bytes,
+                0,
+                ne,
+                ku,
+                n_tok,
+                1,
+                1,
+                0,
+                1,
+                0,
+                wave_slots,
+            )?;
+        }
+        for w in 0..n_waves {
+            self.kernels.launch_moe_stage_miss_wave(
+                &self.ctx,
+                dn_exps_ptr,
+                slot_of_exp_ptr,
+                st.miss_exp_ids.device_ptr(),
+                st.d_n_miss.device_ptr(),
+                st.stage_buf.device_ptr(),
+                layer.down_exp_bytes,
+                w,
+                wave_slots,
+            )?;
+            self.kernels.launch_wmma_moe_grouped_filtered(
+                &self.ctx,
+                dn_exps_ptr,
+                st.stage_buf.device_ptr(),
+                st.stage_slot_of_exp.device_ptr(),
+                self.moe_exp_hid.device_ptr(),
+                self.moe_exp_offs.device_ptr(),
+                self.moe_tile_offs.device_ptr(),
+                self.moe_sorted_ts.device_ptr(),
+                self.moe_top_weights.device_ptr(),
+                dn_scales_ptr,
+                self.moe_slot_outs.device_ptr(),
+                layer.down_dtype,
+                d,
+                n_ff,
+                layer.down_row_bytes,
+                layer.down_exp_bytes,
+                0,
+                ne,
+                ku,
+                n_tok,
+                1,
+                1,
+                st.d_n_miss.device_ptr(),
+                2,
+                w,
+                wave_slots,
+            )?;
+        }
+
+        self.kernels.launch_moe_reduce_slots(
+            &self.ctx,
+            self.moe_slot_outs.device_ptr(),
+            self.moe_out_buf.device_ptr(),
+            d,
+            ku,
+            n_tok,
+        )?;
+        if let Some(ref vc) = layer.vram_cache {
+            self.kernels.launch_moe_cache_tick_promote(
+                &self.ctx,
+                self.moe_top_ids.device_ptr(),
+                vc.hit_counts.device_ptr(),
+                vc.slot_of_exp.device_ptr(),
+                vc.exp_of_slot.device_ptr(),
+                0,
+                0,
+                0,
+                gu_exps_ptr,
+                vc.vram_gu_cache.device_ptr(),
+                layer.gate_up_exp_bytes,
+                dn_exps_ptr,
+                vc.vram_dn_cache.device_ptr(),
+                layer.down_exp_bytes,
+                rows_slots,
+                ne,
+                vc.cache_slots,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// `ADR-039`: GPU decode/small-window MoE evaluation for `DEVICEMAP` layers using optional
+    /// per-layer `vram_cache`, full-SM `uint4` burst miss staging (`moe_stage_decode_misses`),
+    /// and optional capture-safe hot-expert promotion (`moe_cache_tick_promote`).
+    #[allow(clippy::too_many_arguments)]
+    fn encode_moe_devmap_gpu(
+        &self,
+        ip: usize,
+        gu_exps_ptr: CUdeviceptr,
+        dn_exps_ptr: CUdeviceptr,
+        n_tok: usize,
+        ids_ptr: CUdeviceptr,
+        weights_ptr: CUdeviceptr,
+        active_slots: usize,
+        promote_cache: bool,
+    ) -> Result<(), CudaError> {
+        let d = self.cfg.n_embd;
+        let ku = self.cfg.n_expert_used;
+        let ne = self.cfg.n_expert;
+        let n_ff = self.cfg.n_ff_exp;
+        let layer = &self.layers[ip];
+        let gu_scales_ptr = layer.gate_up_scales.as_ref().map_or(0, |b| b.device_ptr());
+        let dn_scales_ptr = layer.down_scales.as_ref().map_or(0, |b| b.device_ptr());
+        let rows_slots = n_tok * active_slots;
+
+        let (vram_gu_ptr, vram_dn_ptr, slot_of_exp_ptr, cache_slots) =
+            if let Some(ref vc) = layer.vram_cache {
+                (
+                    vc.vram_gu_cache.device_ptr(),
+                    vc.vram_dn_cache.device_ptr(),
+                    vc.slot_of_exp.device_ptr(),
+                    vc.cache_slots,
+                )
+            } else {
+                (0, 0, 0, 0)
+            };
+
+        let (decode_stage_ptr, decode_stage_cap) = if rows_slots <= 21
+            && self.kernels.has_decode_miss_staging()
+            && let Some(ref st) = self.prefill_stage
+            && 3 * rows_slots <= st.wave_slots
+            && layer.gate_up_exp_bytes <= st.slot_cap_bytes
+            && layer.down_exp_bytes <= st.slot_cap_bytes
+        {
+            self.kernels.launch_moe_stage_decode_misses(
+                &self.ctx,
+                ids_ptr,
+                slot_of_exp_ptr,
+                0,
+                0,
+                gu_exps_ptr,
+                layer.gate_up_exp_bytes,
+                dn_exps_ptr,
+                layer.down_exp_bytes,
+                st.stage_buf.device_ptr(),
+                st.slot_cap_bytes,
+                rows_slots,
+                3,
+            )?;
+            (st.stage_buf.device_ptr(), st.slot_cap_bytes)
+        } else {
+            (0, 0)
+        };
+
+        let in_xq_ptr = if is_q8_1_moe_dtype(layer.gate_up_dtype, d) {
+            self.kernels.launch_quantize_q8_1(
+                &self.ctx,
+                self.wo_out_buf.device_ptr(),
+                self.moe_exp_xq.device_ptr(),
+                d,
+                n_tok,
+            )?;
+            self.moe_exp_xq.device_ptr()
+        } else {
+            0
+        };
+
+        if decode_stage_ptr != 0 {
+            self.kernels.launch_moe_indexed_dual_gu_act_staged(
+                &self.ctx,
+                gu_exps_ptr,
+                gu_exps_ptr,
+                vram_gu_ptr,
+                vram_gu_ptr,
+                slot_of_exp_ptr,
+                decode_stage_ptr,
+                decode_stage_cap,
+                in_xq_ptr,
+                self.wo_out_buf.device_ptr(),
+                ids_ptr,
+                gu_scales_ptr,
+                gu_scales_ptr,
+                self.moe_exp_hid.device_ptr(),
+                layer.gate_up_dtype,
+                layer.gate_up_dtype,
+                n_ff,
+                d,
+                layer.gate_up_row_bytes,
+                layer.gate_up_row_bytes,
+                layer.gate_up_exp_bytes,
+                layer.gate_up_exp_bytes,
+                n_ff * layer.gate_up_row_bytes,
+                active_slots,
+                n_tok,
+                1,
+                self.cfg.situ_beta,
+                self.cfg.situ_linear_beta,
+            )?;
+        } else {
+            self.kernels.launch_moe_indexed_dual_gu_act(
+                &self.ctx,
+                gu_exps_ptr,
+                gu_exps_ptr,
+                vram_gu_ptr,
+                vram_gu_ptr,
+                slot_of_exp_ptr,
+                in_xq_ptr,
+                self.wo_out_buf.device_ptr(),
+                ids_ptr,
+                gu_scales_ptr,
+                gu_scales_ptr,
+                self.moe_exp_hid.device_ptr(),
+                layer.gate_up_dtype,
+                layer.gate_up_dtype,
+                n_ff,
+                d,
+                layer.gate_up_row_bytes,
+                layer.gate_up_row_bytes,
+                layer.gate_up_exp_bytes,
+                layer.gate_up_exp_bytes,
+                n_ff * layer.gate_up_row_bytes,
+                active_slots,
+                n_tok,
+                1,
+                self.cfg.situ_beta,
+                self.cfg.situ_linear_beta,
+            )?;
+        }
+
+        let dn_xq_ptr = if is_q8_1_moe_dtype(layer.down_dtype, n_ff) {
+            self.kernels.launch_quantize_q8_1(
+                &self.ctx,
+                self.moe_exp_hid.device_ptr(),
+                self.moe_exp_xq.device_ptr(),
+                n_ff,
+                rows_slots,
+            )?;
+            self.moe_exp_xq.device_ptr()
+        } else {
+            0
+        };
+
+        if decode_stage_ptr != 0 {
+            self.kernels.launch_moe_indexed_gemv_q8_1_staged(
+                &self.ctx,
+                dn_exps_ptr,
+                vram_dn_ptr,
+                slot_of_exp_ptr,
+                decode_stage_ptr,
+                decode_stage_cap,
+                dn_xq_ptr,
+                self.moe_exp_hid.device_ptr(),
+                ids_ptr,
+                weights_ptr,
+                dn_scales_ptr,
+                self.moe_slot_outs.device_ptr(),
+                layer.down_dtype,
+                d,
+                n_ff,
+                layer.down_row_bytes,
+                layer.down_exp_bytes,
+                active_slots,
+                n_tok,
+                1,
+                1,
+            )?;
+        } else {
+            self.kernels.launch_moe_indexed_gemv_q8_1(
+                &self.ctx,
+                dn_exps_ptr,
+                vram_dn_ptr,
+                slot_of_exp_ptr,
+                dn_xq_ptr,
+                self.moe_exp_hid.device_ptr(),
+                ids_ptr,
+                weights_ptr,
+                dn_scales_ptr,
+                self.moe_slot_outs.device_ptr(),
+                layer.down_dtype,
+                d,
+                n_ff,
+                layer.down_row_bytes,
+                layer.down_exp_bytes,
+                active_slots,
+                n_tok,
+                1,
+                1,
+            )?;
+        }
+
+        self.kernels.launch_moe_reduce_slots(
+            &self.ctx,
+            self.moe_slot_outs.device_ptr(),
+            self.moe_out_buf.device_ptr(),
+            d,
+            active_slots,
+            n_tok,
+        )?;
+
+        if promote_cache
+            && cache_slots > 0
+            && let Some(ref vc) = layer.vram_cache
+        {
+            self.kernels.launch_moe_cache_tick_promote(
+                &self.ctx,
+                self.moe_top_ids.device_ptr(),
+                vc.hit_counts.device_ptr(),
+                vc.slot_of_exp.device_ptr(),
+                vc.exp_of_slot.device_ptr(),
+                0,
+                0,
+                0,
+                gu_exps_ptr,
+                vc.vram_gu_cache.device_ptr(),
+                layer.gate_up_exp_bytes,
+                dn_exps_ptr,
+                vc.vram_dn_cache.device_ptr(),
+                layer.down_exp_bytes,
+                n_tok * ku,
+                ne,
+                cache_slots,
+            )?;
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn encode_moe_from_ptrs(
         &self,
@@ -2381,32 +3288,7 @@ impl Inkling2CudaRunner {
                 0,
                 0,
             )?;
-            let total = (rows_slots * n_ff) as u32;
-            let mut pgu = self.moe_exp_gu.device_ptr();
-            let mut po = self.moe_exp_hid.device_ptr();
-            let mut c_nff = n_ff as i32;
-            let mut c_nr = rows_slots as i32;
-            let mut beta = self.cfg.situ_beta;
-            let mut lb = self.cfg.situ_linear_beta;
-            let mut args: [*mut c_void; 6] = [
-                (&mut pgu as *mut CUdeviceptr).cast(),
-                (&mut po as *mut CUdeviceptr).cast(),
-                (&mut c_nff as *mut i32).cast(),
-                (&mut c_nr as *mut i32).cast(),
-                (&mut beta as *mut f32).cast(),
-                (&mut lb as *mut f32).cast(),
-            ];
-            // SAFETY: Matches `inkling2_situ_glu_fused_f32`.
-            unsafe {
-                self.ctx.launch(
-                    "inkling2_situ_glu_fused_f32",
-                    self.ik.situ_glu_fused,
-                    (total.div_ceil(256), 1, 1),
-                    (256, 1, 1),
-                    0,
-                    &mut args,
-                )?;
-            }
+            self.launch_situ_glu(rows_slots)?;
             self.kernels.launch_wmma_moe_grouped(
                 &self.ctx,
                 dn_exps_ptr,
@@ -3031,8 +3913,41 @@ impl Inkling2CudaRunner {
                 save_snapshots,
                 blocks_len,
             )?;
-            self.encode_moe_from_ptrs(ip, gu_p, dn_p, 1, ku, ne, false)?;
+            self.encode_moe_devmap_gpu(
+                ip,
+                gu_p,
+                dn_p,
+                1,
+                self.moe_top_ids.device_ptr(),
+                self.moe_top_weights.device_ptr(),
+                ku,
+                true,
+            )?;
             return self.encode_layer_post_moe(il, ip, 1, save_snapshots);
+        }
+
+        // `ADR-037`: 100% GPU wave-staged prefill for `DEVICEMAP` layers (`n_tok >= 16`).
+        if n_tok >= 16
+            && ne <= 512
+            && let Some(ref st) = self.prefill_stage
+            && self.layers[ip].gate_up_exp_bytes <= st.slot_cap_bytes
+            && self.layers[ip].down_exp_bytes <= st.slot_cap_bytes
+            && let Some(ref ext) = self.layers[ip].host_imported_experts
+        {
+            let gu_p = ext.gu_reg.device_ptr();
+            let dn_p = ext.dn_reg.device_ptr();
+            self.encode_layer_pre_moe(
+                il,
+                ip,
+                n_tok,
+                start_pos,
+                pos_dev_ptr,
+                has_messages,
+                save_snapshots,
+                blocks_len,
+            )?;
+            self.encode_moe_staged(ip, gu_p, dn_p, n_tok)?;
+            return self.encode_layer_post_moe(il, ip, n_tok, save_snapshots);
         }
 
         self.encode_layer_pre_moe(
@@ -3046,25 +3961,57 @@ impl Inkling2CudaRunner {
             blocks_len,
         )?;
 
-        // Async D2H of `[n_tok, d]` normed input + `[n_tok, ku]` router ids/weights, followed by `ev_dtoh`!
+        // Async D2H of `[n_tok, d]` normed input + `[n_tok, ku]` router ids/weights (plus cache
+        // `slot_of_exp` snapshot when `vram_cache` is active), followed by `ev_dtoh`!
         self.wo_out_buf
             .copy_to_pinned_async(0, &mut self.pinned_moe_x, 0, n_tok * d * 4)?;
         self.moe_top_ids
             .copy_to_pinned_async(0, &mut self.pinned_moe_ids, 0, n_tok * ku * 4)?;
         self.moe_top_weights
             .copy_to_pinned_async(0, &mut self.pinned_moe_ws, 0, n_tok * ku * 4)?;
+        if n_tok == 1
+            && let Some(ref vc) = self.layers[ip].vram_cache
+        {
+            vc.slot_of_exp
+                .copy_to_pinned_async(0, &mut self.pinned_slot_of_exp, 0, ne * 4)?;
+        }
         self.ev_dtoh.record()?;
 
-        // Enqueue GPU's zero-copy PCIe `DEVICEMAP` share immediately on `stream` so GPU executes
-        // concurrently while CPU wakes up on `ev_dtoh`!
-        let mut k_gpu = 0usize;
+        // Enqueue GPU's VRAM-cache hits + `k_gpu_miss` zero-copy PCIe `DEVICEMAP` share immediately
+        // on `stream` so GPU executes concurrently while CPU wakes up on `ev_dtoh`!
+        let mut gpu_did_work = false;
         let mut split_e = 0usize;
+        let has_vc = self.layers[ip].vram_cache.is_some();
+        let k_gpu_miss = self.hybrid_gpu_exps.min(ku);
         if let Some(ref ext) = self.layers[ip].host_imported_experts {
             let gu_p = ext.gu_reg.device_ptr();
             let dn_p = ext.dn_reg.device_ptr();
-            if n_tok == 1 && self.hybrid_gpu_exps > 0 {
-                k_gpu = self.hybrid_gpu_exps.min(ku);
-                self.encode_moe_from_ptrs(ip, gu_p, dn_p, 1, k_gpu, ne, false)?;
+            if n_tok == 1 && (has_vc || k_gpu_miss > 0) {
+                let slot_ptr = self.layers[ip]
+                    .vram_cache
+                    .as_ref()
+                    .map_or(0, |vc| vc.slot_of_exp.device_ptr());
+                self.kernels.launch_moe_select_gpu_hybrid_slots(
+                    &self.ctx,
+                    self.moe_top_ids.device_ptr(),
+                    self.moe_top_weights.device_ptr(),
+                    slot_ptr,
+                    self.moe_gpu_ids.device_ptr(),
+                    self.moe_gpu_weights.device_ptr(),
+                    ku,
+                    k_gpu_miss,
+                )?;
+                self.encode_moe_devmap_gpu(
+                    ip,
+                    gu_p,
+                    dn_p,
+                    1,
+                    self.moe_gpu_ids.device_ptr(),
+                    self.moe_gpu_weights.device_ptr(),
+                    ku,
+                    false,
+                )?;
+                gpu_did_work = true;
             } else if n_tok >= 16
                 && ne <= 512
                 && self.ctx.info().has_fp16_wmma()
@@ -3090,13 +4037,39 @@ impl Inkling2CudaRunner {
             .copy_from_slice(self.pinned_moe_ws.as_f32_slice(n_tok * ku));
 
         if n_tok == 1 {
-            if k_gpu < ku {
+            let mut n_cpu = 0usize;
+            if gpu_did_work {
+                let slots_raw = if has_vc {
+                    Some(self.pinned_slot_of_exp.as_u32_slice(ne))
+                } else {
+                    None
+                };
+                let mut miss_seen = 0usize;
+                for s in 0..ku {
+                    let e = self.host_top_ids_scratch[s];
+                    let is_hit = slots_raw.is_some_and(|sl| (sl[e] as i32) >= 0);
+                    if !is_hit {
+                        if miss_seen < k_gpu_miss {
+                            miss_seen += 1;
+                        } else {
+                            self.host_cpu_ids_scratch[n_cpu] = e;
+                            self.host_cpu_ws_scratch[n_cpu] = self.host_top_ws_scratch[s];
+                            n_cpu += 1;
+                        }
+                    }
+                }
+            } else {
+                self.host_cpu_ids_scratch[..ku].copy_from_slice(&self.host_top_ids_scratch[..ku]);
+                self.host_cpu_ws_scratch[..ku].copy_from_slice(&self.host_top_ws_scratch[..ku]);
+                n_cpu = ku;
+            }
+            if n_cpu > 0 {
                 if let Some(ref mut cb) = host_single {
                     cb(
                         ip,
                         &self.host_x_scratch[..d],
-                        &self.host_top_ids_scratch[k_gpu..ku],
-                        &self.host_top_ws_scratch[k_gpu..ku],
+                        &self.host_cpu_ids_scratch[..n_cpu],
+                        &self.host_cpu_ws_scratch[..n_cpu],
                         &mut self.host_out_scratch[..d],
                     );
                 } else if let Some(ref mut cb_w) = host_win {
@@ -3104,8 +4077,8 @@ impl Inkling2CudaRunner {
                         ip,
                         1,
                         &self.host_x_scratch[..d],
-                        &self.host_top_ids_scratch[k_gpu..ku],
-                        &self.host_top_ws_scratch[k_gpu..ku],
+                        &self.host_cpu_ids_scratch[..n_cpu],
+                        &self.host_cpu_ws_scratch[..n_cpu],
                         &mut self.host_out_scratch[..d],
                     );
                 } else {
@@ -3116,7 +4089,7 @@ impl Inkling2CudaRunner {
                 self.pinned_moe_out
                     .as_f32_slice_mut(d)
                     .copy_from_slice(&self.host_out_scratch[..d]);
-                if k_gpu == 0 {
+                if !gpu_did_work {
                     self.moe_out_buf
                         .copy_from_pinned_async(0, &self.pinned_moe_out, 0, d * 4)?;
                 } else {
@@ -3131,6 +4104,30 @@ impl Inkling2CudaRunner {
                     )?;
                 }
             }
+            if let (Some(ext), Some(vc)) = (
+                &self.layers[ip].host_imported_experts,
+                &self.layers[ip].vram_cache,
+            ) {
+                self.kernels.launch_moe_cache_tick_promote(
+                    &self.ctx,
+                    self.moe_top_ids.device_ptr(),
+                    vc.hit_counts.device_ptr(),
+                    vc.slot_of_exp.device_ptr(),
+                    vc.exp_of_slot.device_ptr(),
+                    0,
+                    0,
+                    0,
+                    ext.gu_reg.device_ptr(),
+                    vc.vram_gu_cache.device_ptr(),
+                    self.layers[ip].gate_up_exp_bytes,
+                    ext.dn_reg.device_ptr(),
+                    vc.vram_dn_cache.device_ptr(),
+                    self.layers[ip].down_exp_bytes,
+                    ku,
+                    ne,
+                    vc.cache_slots,
+                )?;
+            }
         } else {
             if split_e > 0 {
                 for idx in 0..n_tok * ku {
@@ -3140,14 +4137,17 @@ impl Inkling2CudaRunner {
                 }
             }
             if let Some(ref mut cb_w) = host_win {
-                cb_w(
-                    ip,
-                    n_tok,
-                    &self.host_x_scratch[..n_tok * d],
-                    &self.host_top_ids_scratch[..n_tok * ku],
-                    &self.host_top_ws_scratch[..n_tok * ku],
-                    &mut self.host_out_scratch[..n_tok * d],
-                );
+                for s in (0..n_tok).step_by(MAX_INKLING2_WINDOW) {
+                    let e = (s + MAX_INKLING2_WINDOW).min(n_tok);
+                    cb_w(
+                        ip,
+                        e - s,
+                        &self.host_x_scratch[s * d..e * d],
+                        &self.host_top_ids_scratch[s * ku..e * ku],
+                        &self.host_top_ws_scratch[s * ku..e * ku],
+                        &mut self.host_out_scratch[s * d..e * d],
+                    );
+                }
             } else if let Some(ref mut cb) = host_single {
                 for t in 0..n_tok {
                     cb(
@@ -3210,8 +4210,14 @@ impl Inkling2CudaRunner {
         let d = self.cfg.n_embd;
         let max_blocks = self.cfg.max_depth_blocks();
         let blk_tok_stride = max_blocks * d;
+        let can_graph_decode =
+            n_tok == 1 && pos_dev_ptr != 0 && !save_snapshots && dspark_visits.is_empty();
+        let use_prelude_graph = self.cfg.is_looped()
+            && can_graph_decode
+            && !preloaded_embed
+            && self.prelude_vram_prefix > 0;
 
-        if !preloaded_embed {
+        if !preloaded_embed && !use_prelude_graph {
             self.kernels.launch_embed(
                 &self.ctx,
                 &self.token_embd,
@@ -3258,7 +4264,60 @@ impl Inkling2CudaRunner {
         } else {
             let cs = self.cfg.core_start;
             let ce = self.cfg.core_end;
-            for il in 0..cs {
+            let prelude_start = if use_prelude_graph {
+                let prelude_end = self.prelude_vram_prefix;
+                if self.prelude_graph.is_none() {
+                    let ctx = self.ctx.clone();
+                    let mut cap_blks = 0usize;
+                    let g = CudaGraphExec::capture(&ctx, || {
+                        self.kernels.launch_embed(
+                            &self.ctx,
+                            &self.token_embd,
+                            self.token_ids_buf.device_ptr(),
+                            self.inp_sa_buf.device_ptr(),
+                            1,
+                            1.0,
+                        )?;
+                        self.kernels.launch_rms_norm(
+                            &self.ctx,
+                            self.inp_sa_buf.device_ptr(),
+                            self.token_embd_norm.device_ptr(),
+                            self.cur_buf.device_ptr(),
+                            d,
+                            1,
+                            self.cfg.rms_eps,
+                        )?;
+                        for il in 0..prelude_end {
+                            self.encode_layer(
+                                il,
+                                il,
+                                1,
+                                0,
+                                pos_dev_ptr,
+                                false,
+                                false,
+                                &mut cap_blks,
+                            )?;
+                        }
+                        Ok(())
+                    })?;
+                    self.prelude_graph = Some(g);
+                }
+                self.prelude_graph
+                    .as_ref()
+                    .expect("captured prelude CUDA graph")
+                    .launch()?;
+                for il in 0..prelude_end {
+                    if il.is_multiple_of(self.cfg.attn_res_block_size) {
+                        blocks_len += 1;
+                    }
+                    visit += 1;
+                }
+                prelude_end
+            } else {
+                0
+            };
+            for il in prelude_start..cs {
                 self.maybe_capture_visit_tap(
                     visit,
                     self.cur_buf.device_ptr(),
@@ -3460,7 +4519,43 @@ impl Inkling2CudaRunner {
                 }
             }
 
-            for il in ce..self.cfg.n_layers_phys {
+            let epilogue_start = if can_graph_decode && self.epilogue_vram_prefix > 0 {
+                let epilogue_end = ce + self.epilogue_vram_prefix;
+                if self.epilogue_prefix_graph.is_none() {
+                    let ctx = self.ctx.clone();
+                    let mut cap_blks = blocks_len;
+                    let g = CudaGraphExec::capture(&ctx, || {
+                        for il in ce..epilogue_end {
+                            self.encode_layer(
+                                il,
+                                il,
+                                1,
+                                0,
+                                pos_dev_ptr,
+                                false,
+                                false,
+                                &mut cap_blks,
+                            )?;
+                        }
+                        Ok(())
+                    })?;
+                    self.epilogue_prefix_graph = Some(g);
+                }
+                self.epilogue_prefix_graph
+                    .as_ref()
+                    .expect("captured epilogue prefix CUDA graph")
+                    .launch()?;
+                for il in ce..epilogue_end {
+                    if il.is_multiple_of(self.cfg.attn_res_block_size) {
+                        blocks_len += 1;
+                    }
+                    visit += 1;
+                }
+                epilogue_end
+            } else {
+                ce
+            };
+            for il in epilogue_start..self.cfg.n_layers_phys {
                 self.maybe_capture_visit_tap(
                     visit,
                     self.cur_buf.device_ptr(),
@@ -3623,7 +4718,10 @@ impl Inkling2CudaRunner {
                 "invalid token_id={token_id} or pos={pos}"
             )));
         }
-        if self.host_offloaded_moe_layers == 0 {
+        if self.host_offloaded_moe_layers == 0
+            || self.can_run_all_gpu_decode()
+            || (host_moe.is_none() && self.all_offload_devmap())
+        {
             self.run_decode_step(token_id, pos, compute_logits, false)?;
         } else {
             self.pinned_ids.write_u32_at(0, &[token_id]);
@@ -3669,7 +4767,10 @@ impl Inkling2CudaRunner {
                 "invalid token_id={token_id} or pos={pos}"
             )));
         }
-        if self.host_offloaded_moe_layers == 0 {
+        if self.host_offloaded_moe_layers == 0
+            || self.can_run_all_gpu_decode()
+            || (host_moe.is_none() && self.all_offload_devmap())
+        {
             self.run_decode_step(token_id, pos, false, true)?;
         } else {
             self.pinned_ids.write_u32_at(0, &[token_id]);

@@ -14,8 +14,8 @@ pub mod qwen4exp_runner;
 pub mod train_accel;
 
 pub use driver::{
-    CUdeviceptr, CudaBuffer, CudaContext, CudaDeviceInfo, CudaEvent, CudaHostRegistered,
-    CudaPinnedBuffer,
+    CUdeviceptr, CudaBuffer, CudaContext, CudaDeviceInfo, CudaEvent, CudaHostMappedArena,
+    CudaHostRegistered, CudaPinnedBuffer,
 };
 pub use hy4_runner::Hy4CudaRunner;
 pub use inkling2_runner::{
@@ -115,6 +115,22 @@ impl CudaRunner {
         kv_type: KvType,
         draft_reserve_bytes: usize,
     ) -> Result<Self, CudaError> {
+        Self::from_gguf_with_options(
+            gguf,
+            max_ctx,
+            kv_type,
+            draft_reserve_bytes,
+            draft_reserve_bytes > 0,
+        )
+    }
+
+    pub fn from_gguf_with_options(
+        gguf: &tm_gguf::GgufFile,
+        max_ctx: usize,
+        kv_type: KvType,
+        draft_reserve_bytes: usize,
+        want_spec: bool,
+    ) -> Result<Self, CudaError> {
         let arch = gguf.req_str("general.architecture")?;
         match arch {
             "llama" | "qwen2" | "qwen3" | "smollm3" | "phi3" | "mistral" | "mistral3" | "olmo2"
@@ -126,7 +142,7 @@ impl CudaRunner {
                 Qwen35CudaRunner::from_gguf_with_kv_type(gguf, max_ctx, kv_type)?,
             )),
             "qwen4exp" => Ok(CudaRunner::Qwen4Exp(
-                Qwen4ExpCudaRunner::from_gguf_with_kv_type(gguf, max_ctx, kv_type)?,
+                Qwen4ExpCudaRunner::from_gguf_with_options(gguf, max_ctx, kv_type, want_spec)?,
             )),
             "inkling2" | "inkling2_loop" => Ok(CudaRunner::Inkling2(
                 Inkling2CudaRunner::from_gguf_with_draft_reserve(
@@ -220,10 +236,21 @@ impl CudaRunner {
 
     pub fn builtin_spec_name(&self) -> Option<&'static str> {
         match self {
+            CudaRunner::Qwen35(r) if r.has_dflash() => Some("dflash"),
             CudaRunner::Qwen35(r) if r.has_builtin_mtp() => Some("mtp"),
             CudaRunner::Qwen4Exp(r) if r.has_builtin_mtp() => Some("mtp"),
             CudaRunner::Hy4(r) if r.has_builtin_dfly2() => Some("dfly2"),
             _ => None,
+        }
+    }
+
+    pub fn attach_dflash_gguf(&mut self, df_gguf: &tm_gguf::GgufFile) -> Result<(), CudaError> {
+        match self {
+            CudaRunner::Qwen35(r) => r.attach_dflash_gguf(df_gguf),
+            _ => Err(CudaError::UnsupportedArch(format!(
+                "external -md dflash attachment is not supported for architecture '{}'",
+                self.arch()
+            ))),
         }
     }
 
@@ -234,6 +261,16 @@ impl CudaRunner {
                 "external --mtp GGUF attachment is not supported for architecture '{}'",
                 self.arch()
             ))),
+        }
+    }
+
+    pub fn try_attach_builtin_nextn(
+        &mut self,
+        main_gguf: &tm_gguf::GgufFile,
+    ) -> Result<bool, CudaError> {
+        match self {
+            CudaRunner::Qwen4Exp(r) => r.try_attach_builtin_nextn(main_gguf),
+            _ => Ok(false),
         }
     }
 
@@ -264,6 +301,9 @@ impl CudaRunner {
         out_committed: &mut Vec<u32>,
     ) -> Result<(usize, usize), CudaError> {
         match self {
+            CudaRunner::Qwen35(r) if r.has_dflash() => {
+                r.spec_step_dflash_greedy(x_tok, pos, draft_k, out_committed)
+            }
             CudaRunner::Qwen35(r) if r.has_builtin_mtp() => {
                 r.spec_step_mtp_greedy(x_tok, pos, draft_k, out_committed)
             }
