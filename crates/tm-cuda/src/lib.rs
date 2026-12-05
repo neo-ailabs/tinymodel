@@ -23,7 +23,7 @@ pub use inkling2_runner::{
     MAX_INKLING2_CUDA_SPEC_WINDOW,
 };
 pub use kernels::{BLOCK_Q8_1_BYTES, CudaKernels, CudaMat, MMVQ_MAX_TOK, dtype_cuda_tag};
-pub use llama_runner::{CudaProfileReport, CudaStageStat, LlamaCudaRunner};
+pub use llama_runner::{CudaProfileReport, CudaStageStat, LlamaCudaRunner, Tier3StatsSnapshot};
 pub use qwen4exp_runner::Qwen4ExpCudaRunner;
 pub use qwen35_runner::Qwen35CudaRunner;
 pub use train_accel::{CudaGpuAccel, DEFAULT_CUDA_MIN_MACS};
@@ -231,6 +231,22 @@ impl CudaRunner {
             CudaRunner::Qwen4Exp(r) => r.host_offloaded_moe_layers,
             CudaRunner::Inkling2(r) => r.host_offloaded_moe_layers,
             _ => 0,
+        }
+    }
+
+    pub fn weights_mode_override(&self) -> Option<String> {
+        match self {
+            CudaRunner::Qwen4Exp(r) if r.disk_offloaded_moe_layers > 0 => {
+                Some(r.weights_mode_summary())
+            }
+            _ => None,
+        }
+    }
+
+    pub fn tier3_stats(&self) -> Option<Tier3StatsSnapshot> {
+        match self {
+            CudaRunner::Qwen4Exp(r) => r.tier3_stats(),
+            _ => None,
         }
     }
 

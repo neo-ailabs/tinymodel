@@ -9104,3 +9104,397 @@ fn parity_cuda_l1_adr047_blackwell_bp0_bp1_bp2_kernels() {
         );
     }
 }
+
+#[test]
+fn parity_cuda_l1_adr048_3tier_vram_dram_disk_odirect() {
+    if try_ctx().is_none() {
+        return;
+    }
+    let out_dir = std::env::temp_dir().join(format!("tm_cuda_adr048_3tier_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out_dir);
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    let shard1 = out_dir.join("qwen4exp-3tier-00001-of-00002.gguf");
+    let shard2 = out_dir.join("qwen4exp-3tier-00002-of-00002.gguf");
+    let py = find_python3_with_numpy();
+    let gen_py = r#"
+import struct, sys
+from pathlib import Path
+import numpy as np
+
+s1, s2 = Path(sys.argv[1]), Path(sys.argv[2])
+rng = np.random.default_rng(48048)
+
+def gstr(s):
+    b = s.encode()
+    return struct.pack("<Q", len(b)) + b
+
+def write_gguf(path, kvs, tensors):
+    hdr = bytearray(b"GGUF")
+    hdr.extend(struct.pack("<IQQ", 3, len(tensors), len(kvs)))
+    for k, vt, v in kvs:
+        hdr.extend(gstr(k))
+        if vt == 94:
+            hdr.extend(struct.pack("<IIQ", 9, 4, len(v)))
+            for x in v: hdr.extend(struct.pack("<I", x))
+        elif vt == 910:
+            hdr.extend(struct.pack("<IIQ", 9, 10, len(v)))
+            for x in v: hdr.extend(struct.pack("<Q", x))
+        else:
+            hdr.extend(struct.pack("<I", vt))
+            if vt == 2: hdr.extend(struct.pack("<H", v))
+            elif vt == 4: hdr.extend(struct.pack("<I", v))
+            elif vt == 6: hdr.extend(struct.pack("<f", v))
+            elif vt == 8: hdr.extend(gstr(v))
+    offs, cur = [], 0
+    for _, _, _, raw in tensors:
+        cur = (cur + 31) // 32 * 32
+        offs.append(cur)
+        cur += len(raw)
+    for (n, dims, dt, _), off in zip(tensors, offs):
+        hdr.extend(gstr(n))
+        hdr.extend(struct.pack("<I", len(dims)))
+        for d in dims: hdr.extend(struct.pack("<Q", d))
+        hdr.extend(struct.pack("<IQ", dt, off))
+    while len(hdr) % 32 != 0: hdr.append(0)
+    base = len(hdr)
+    for (_, _, _, raw), off in zip(tensors, offs):
+        if len(hdr) < base + off: hdr.extend(b"\x00" * (base + off - len(hdr)))
+        hdr.extend(raw)
+    path.write_bytes(bytes(hdr))
+
+def pack_q8_0(rows, cols):
+    out = bytearray()
+    for _ in range(rows * (cols // 32)):
+        d = np.float16(rng.uniform(0.002, 0.01)).tobytes()
+        qs = rng.integers(-64, 65, size=32, dtype=np.int8).tobytes()
+        out.extend(d + qs)
+    return bytes(out)
+
+def pack_iq4_nl(rows, cols):
+    out = bytearray()
+    for _ in range(rows * (cols // 32)):
+        d = np.float16(rng.uniform(0.005, 0.02)).tobytes()
+        qs = rng.integers(0, 256, size=16, dtype=np.uint8).tobytes()
+        out.extend(d + qs)
+    return bytes(out)
+
+n_embd = 256
+hc, hc_lr, vocab = 4, 32, 64
+hc_dim = hc * n_embd
+n_exp, top_k, n_ff_exp, n_ff_sh = 32, 4, 64, 128
+n_head, n_head_kv, head_dim, rope_dim = 4, 2, 64, 16
+hk, hv, s_dim, d_inner, d_conv = 2, 4, 32, 128, 4
+conv_dim = 2 * hk * s_dim + d_inner
+idx_nh, idx_d, idx_topk = 2, 32, 4
+ple_ng, ple_hpg, ple_ck, ple_hd = 3, 4, 3, 32
+
+kvs1 = [
+    ("general.architecture", 8, "qwen4exp"),
+    ("split.no", 2, 0),
+    ("split.count", 2, 2),
+    ("qwen4exp.block_count", 4, 2),
+    ("qwen4exp.embedding_length", 4, n_embd),
+    ("qwen4exp.hyper_connection.count", 4, hc),
+    ("qwen4exp.hyper_connection.low_rank", 4, hc_lr),
+    ("qwen4exp.expert_count", 4, n_exp),
+    ("qwen4exp.expert_used_count", 4, top_k),
+    ("qwen4exp.expert_feed_forward_length", 4, n_ff_exp),
+    ("qwen4exp.expert_shared_feed_forward_length", 4, n_ff_sh),
+    ("qwen4exp.attention.head_count", 4, n_head),
+    ("qwen4exp.attention.head_count_kv", 4, n_head_kv),
+    ("qwen4exp.attention.key_length", 4, head_dim),
+    ("qwen4exp.rope.dimension_count", 4, rope_dim),
+    ("qwen4exp.rope.freq_base", 6, 10000000.0),
+    ("qwen4exp.attention.layer_norm_rms_epsilon", 6, 1e-6),
+    ("qwen4exp.full_attention_interval", 4, 2),
+    ("qwen4exp.ssm.conv_kernel", 4, d_conv),
+    ("qwen4exp.ssm.state_size", 4, s_dim),
+    ("qwen4exp.ssm.group_count", 4, hk),
+    ("qwen4exp.ssm.time_step_rank", 4, hv),
+    ("qwen4exp.ssm.inner_size", 4, d_inner),
+    ("qwen4exp.attention.indexer.head_count", 4, idx_nh),
+    ("qwen4exp.attention.indexer.key_length", 4, idx_d),
+    ("qwen4exp.attention.indexer.top_k", 4, idx_topk),
+    ("qwen4exp.attention.compress_ratios", 94, [0, 2]),
+    ("qwen4exp.ple.layers", 94, [1]),
+    ("qwen4exp.ple.ngram_size", 4, ple_ng),
+    ("qwen4exp.ple.heads_per_ngram", 4, ple_hpg),
+    ("qwen4exp.embedding_length_per_layer_input", 4, ple_hd),
+    ("qwen4exp.ple.conv_kernel", 4, ple_ck),
+    ("qwen4exp.ple.eos_token_id", 4, 63),
+    ("qwen4exp.ple.image_token_id", 4, 62),
+    ("qwen4exp.ple.layer_multipliers", 910, [1315423911, 2654435761, 2246822519]),
+    ("qwen4exp.ple.head_offsets", 910, [i * 16 for i in range(8)]),
+    ("qwen4exp.ple.head_vocab_sizes", 910, [16 for _ in range(8)]),
+]
+
+t1 = []
+def add_f32_1d(name, n, lo=0.85, hi=1.15):
+    a = rng.uniform(lo, hi, n).astype(np.float32)
+    t1.append((name, (n,), 0, a.tobytes()))
+def add_bf16_1d(name, n, lo=0.85, hi=1.15):
+    a = rng.uniform(lo, hi, n).astype(np.float32)
+    bf = (a.view(np.uint32) >> 16).astype(np.uint16)
+    t1.append((name, (n,), 30, bf.tobytes()))
+def add_f32_mat(name, rows, cols, s=0.12):
+    a = rng.uniform(-s, s, (rows, cols)).astype(np.float32)
+    t1.append((name, (cols, rows), 0, a.tobytes()))
+def add_q8(name, rows, cols):
+    t1.append((name, (cols, rows), 8, pack_q8_0(rows, cols)))
+def add_q8_3d(name, ne, rows, cols):
+    t1.append((name, (cols, rows, ne), 8, pack_q8_0(ne * rows, cols)))
+
+add_q8("token_embd.weight", vocab, n_embd)
+add_q8("output.weight", vocab, n_embd)
+add_bf16_1d("output_hc_norm.weight", hc_dim)
+add_q8("output_hc_down.weight", hc_lr, hc_dim)
+add_q8("output_hc_up.weight", hc_dim, hc_lr)
+
+for il in range(2):
+    p = f"blk.{il}"
+    for kind in ["attn", "ffn"]:
+        add_bf16_1d(f"{p}.hc_{kind}_norm.weight", hc_dim)
+        add_q8(f"{p}.hc_{kind}_down.weight", hc_lr, hc_dim)
+        add_q8(f"{p}.hc_{kind}_up.weight", hc_dim, hc_lr)
+        add_f32_mat(f"{p}.hc_{kind}_inject.weight", hc, hc_dim, 0.08)
+
+    if il == 0:
+        add_q8(f"{p}.attn_qkv.weight", conv_dim, n_embd)
+        add_q8(f"{p}.attn_gate.weight", d_inner, n_embd)
+        add_f32_mat(f"{p}.ssm_alpha.weight", hv, n_embd, 0.1)
+        add_f32_mat(f"{p}.ssm_beta.weight", hv, n_embd, 0.1)
+        cw = rng.uniform(-0.25, 0.25, (conv_dim, d_conv)).astype(np.float32)
+        t1.append((f"{p}.ssm_conv1d.weight", (d_conv, conv_dim), 0, cw.tobytes()))
+        add_f32_1d(f"{p}.ssm_a", hv, -1.4, -0.6)
+        add_f32_1d(f"{p}.ssm_dt.bias", hv, -0.1, 0.1)
+        add_f32_1d(f"{p}.ssm_norm.weight", s_dim)
+        add_q8(f"{p}.ssm_out.weight", n_embd, d_inner)
+    else:
+        add_bf16_1d(f"{p}.attn_q_norm.weight", head_dim)
+        add_bf16_1d(f"{p}.attn_k_norm.weight", head_dim)
+        add_q8(f"{p}.attn_q.weight", 2 * n_head * head_dim, n_embd)
+        add_q8(f"{p}.attn_k.weight", n_head_kv * head_dim, n_embd)
+        add_q8(f"{p}.attn_v.weight", n_head_kv * head_dim, n_embd)
+        add_q8(f"{p}.attn_output.weight", n_embd, n_head * head_dim)
+        add_f32_mat(f"{p}.indexer.q_proj.weight", idx_nh * idx_d, n_embd, 0.35)
+        add_f32_mat(f"{p}.indexer.k_proj.weight", idx_d, n_embd, 0.35)
+        add_bf16_1d(f"{p}.indexer.q_norm.weight", idx_d)
+        add_bf16_1d(f"{p}.indexer.k_norm.weight", idx_d)
+        add_q8(f"{p}.ple_key.weight", hc_dim, n_embd)
+        add_q8(f"{p}.ple_value.weight", n_embd, n_embd)
+        add_bf16_1d(f"{p}.ple_norm_key.weight", hc_dim)
+        add_bf16_1d(f"{p}.ple_norm_query.weight", hc_dim)
+        add_bf16_1d(f"{p}.ple_norm_conv.weight", hc_dim)
+        pcw = rng.uniform(-0.2, 0.2, (hc_dim, ple_ck)).astype(np.float32)
+        t1.append((f"{p}.ple_conv1d.weight", (ple_ck, hc_dim), 0, pcw.tobytes()))
+
+    # Diverse router weights with small zero-centered bias so decode tokens actively hit
+    # VRAM, Tier-2 DRAM, AND Tier-3 Disk experts across steps!
+    add_f32_mat(f"{p}.ffn_gate_inp.weight", n_exp, n_embd, 0.55)
+    eb = rng.uniform(-0.15, 0.15, n_exp).astype(np.float32)
+    t1.append((f"{p}.exp_probs_b.bias", (n_exp,), 0, eb.tobytes()))
+    add_q8_3d(f"{p}.ffn_gate_exps.weight", n_exp, n_ff_exp, n_embd)
+    add_q8_3d(f"{p}.ffn_up_exps.weight", n_exp, n_ff_exp, n_embd)
+    add_q8_3d(f"{p}.ffn_down_exps.weight", n_exp, n_embd, n_ff_exp)
+    add_q8(f"{p}.ffn_gate_shexp.weight", n_ff_sh, n_embd)
+    add_q8(f"{p}.ffn_up_shexp.weight", n_ff_sh, n_embd)
+    add_q8(f"{p}.ffn_down_shexp.weight", n_embd, n_ff_sh)
+    add_f32_mat(f"{p}.ffn_gate_inp_shexp.weight", 1, n_embd, 0.2)
+
+write_gguf(s1, kvs1, t1)
+kvs2 = [("split.no", 2, 1), ("split.count", 2, 2)]
+t2 = [("per_layer_token_embd.weight", (ple_hd, 128), 20, pack_iq4_nl(128, ple_hd))]
+write_gguf(s2, kvs2, t2)
+"#;
+
+    assert!(
+        Command::new(&py)
+            .args([
+                "-c",
+                gen_py,
+                shard1.to_str().unwrap(),
+                shard2.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let env_keys = [
+        "TM_CUDA_MOE_HOST_OFFLOAD",
+        "TM_CUDA_MOE_CACHE_EXPERTS",
+        "TM_CUDA_MOE_RAM_MIB",
+        "TM_CUDA_MOE_TIER3_PROMOTE",
+    ];
+    let saved_env: Vec<(&str, Option<String>)> = env_keys
+        .iter()
+        .map(|&k| (k, std::env::var(k).ok()))
+        .collect();
+
+    let set_env = |pairs: &[(&str, Option<&str>)]| {
+        // SAFETY: `parity_cuda` runs single-threaded (`--test-threads=1`); env vars are restored before exit.
+        unsafe {
+            for &(k, v) in pairs {
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    };
+
+    let pp_24: Vec<u32> = (1u32..=24).collect();
+    let mid_6: Vec<u32> = vec![3, 17, 29, 41, 5, 53];
+    let decode_steps = 12usize;
+
+    let run_mode = |label: &str,
+                    pairs: &[(&str, Option<&str>)]|
+     -> (
+        Vec<f32>,
+        Vec<f32>,
+        Vec<Vec<f32>>,
+        Option<tm_cuda::Tier3StatsSnapshot>,
+    ) {
+        set_env(pairs);
+        let gguf = GgufFile::open(&shard1).unwrap();
+        let mut runner = CudaRunner::from_gguf_with_kv_type(&gguf, 64, KvType::Q8_0).unwrap();
+        let pp_logits = runner.forward_batch(&pp_24, 0, true).unwrap().to_vec();
+        let mut tok = argmax(&pp_logits) as u32;
+        let mut tg_logits = Vec::with_capacity(decode_steps);
+        for step in 0..decode_steps {
+            let lg = runner
+                .forward_token(tok, pp_24.len() + step, true)
+                .unwrap()
+                .to_vec();
+            tok = argmax(&lg) as u32;
+            tg_logits.push(lg);
+        }
+        // Also verify mid-batch (`n_tok = 6`, `3 * 6 * 4 = 72 > MOE_STAGE_SLOTS=64`) on fresh state!
+        runner.reset_state().unwrap();
+        let mid_logits = runner.forward_batch(&mid_6, 0, true).unwrap().to_vec();
+        let stats = runner.tier3_stats();
+        eprintln!(
+            "[ADR-048 parity] mode={label} wmode={:?} stats={stats:?}",
+            runner.weights_mode_override()
+        );
+        (pp_logits, mid_logits, tg_logits, stats)
+    };
+
+    let (pp_vram, mid_vram, tg_vram, st_vram) = run_mode(
+        "all-vram",
+        &[
+            ("TM_CUDA_MOE_HOST_OFFLOAD", Some("0")),
+            ("TM_CUDA_MOE_CACHE_EXPERTS", None),
+            ("TM_CUDA_MOE_RAM_MIB", None),
+            ("TM_CUDA_MOE_TIER3_PROMOTE", None),
+        ],
+    );
+    assert!(st_vram.is_none());
+
+    let (pp_2t, mid_2t, tg_2t, st_2t) = run_mode(
+        "2tier-vram-dram",
+        &[
+            ("TM_CUDA_MOE_HOST_OFFLOAD", Some("all")),
+            ("TM_CUDA_MOE_CACHE_EXPERTS", Some("6")),
+            ("TM_CUDA_MOE_RAM_MIB", None),
+            ("TM_CUDA_MOE_TIER3_PROMOTE", None),
+        ],
+    );
+    assert!(st_2t.is_none());
+
+    let (pp_3t, mid_3t, tg_3t, st_3t) = run_mode(
+        "3tier-vram-dram-disk-slru",
+        &[
+            ("TM_CUDA_MOE_HOST_OFFLOAD", Some("all")),
+            ("TM_CUDA_MOE_CACHE_EXPERTS", Some("6")),
+            ("TM_CUDA_MOE_RAM_MIB", Some("0.70")),
+            ("TM_CUDA_MOE_TIER3_PROMOTE", Some("1")),
+        ],
+    );
+    let s3 = st_3t.expect("3-tier mode must activate Tier3StatsSnapshot");
+    assert!(
+        s3.disk_bytes_read > 0 && s3.prefill_disk_exps > 0,
+        "3-tier mode must read cold experts from Disk O_DIRECT: {s3:?}"
+    );
+
+    let (pp_vd, mid_vd, tg_vd, st_vd) = run_mode(
+        "2tier-vram-disk-ram0",
+        &[
+            ("TM_CUDA_MOE_HOST_OFFLOAD", Some("all")),
+            ("TM_CUDA_MOE_CACHE_EXPERTS", Some("6")),
+            ("TM_CUDA_MOE_RAM_MIB", Some("0")),
+            ("TM_CUDA_MOE_TIER3_PROMOTE", Some("0")),
+        ],
+    );
+    let svd = st_vd.expect("VRAM+DISK (RAM=0) mode must activate Tier3StatsSnapshot");
+    assert!(
+        svd.disk_bytes_read > 0 && svd.decode_misses > 0,
+        "VRAM+DISK (RAM=0) mode must stream decode misses from Disk O_DIRECT: {svd:?}"
+    );
+
+    // Restore caller env before assertions.
+    // SAFETY: restoring original env vars in single-threaded parity test.
+    unsafe {
+        for (k, v) in saved_env {
+            match v {
+                Some(val) => std::env::set_var(k, val),
+                None => std::env::remove_var(k),
+            }
+        }
+    }
+
+    let assert_zero_ulp = |tag: &str, a: &[f32], b: &[f32]| {
+        assert_eq!(a.len(), b.len(), "{tag}: length mismatch");
+        for (i, (&x, &y)) in a.iter().zip(b.iter()).enumerate() {
+            assert_eq!(
+                x.to_bits(),
+                y.to_bits(),
+                "{tag}: ULP mismatch at idx={i}: a={x} (0x{:08x}) vs b={y} (0x{:08x})",
+                x.to_bits(),
+                y.to_bits()
+            );
+        }
+    };
+
+    // Prefill (n_tok=24): ALL 4 modes MUST be 0-ULP bit-exact!
+    assert_zero_ulp("pp24 all-vram vs 2tier", &pp_vram, &pp_2t);
+    assert_zero_ulp("pp24 all-vram vs 3tier-slru", &pp_vram, &pp_3t);
+    assert_zero_ulp("pp24 all-vram vs 2tier-vram-disk", &pp_vram, &pp_vd);
+
+    // Decode (12 greedy steps): ALL 4 modes MUST be 0-ULP bit-exact!
+    for step in 0..decode_steps {
+        assert_zero_ulp(
+            &format!("tg[{step}] all-vram vs 2tier"),
+            &tg_vram[step],
+            &tg_2t[step],
+        );
+        assert_zero_ulp(
+            &format!("tg[{step}] all-vram vs 3tier-slru"),
+            &tg_vram[step],
+            &tg_3t[step],
+        );
+        assert_zero_ulp(
+            &format!("tg[{step}] all-vram vs 2tier-vram-disk"),
+            &tg_vram[step],
+            &tg_vd[step],
+        );
+    }
+
+    // Mid-batch (n_tok=6): 2-tier matches All-VRAM at 0-ULP; 3-tier SLRU vs VRAM+Disk MUST be 0-ULP
+    // bit-exact with each other, and match All-VRAM within MMQ vs indexed rounding (< 5e-4, identical argmax)!
+    assert_zero_ulp("mid6 all-vram vs 2tier", &mid_vram, &mid_2t);
+    assert_zero_ulp("mid6 3tier-slru vs 2tier-vram-disk", &mid_3t, &mid_vd);
+    assert_eq!(argmax(&mid_vram), argmax(&mid_3t), "mid6 argmax mismatch");
+    let max_mid_diff = mid_vram
+        .iter()
+        .zip(mid_3t.iter())
+        .map(|(&a, &b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        max_mid_diff < 5e-4,
+        "mid6 all-vram vs 3tier max_diff={max_mid_diff}"
+    );
+
+    let _ = std::fs::remove_dir_all(&out_dir);
+}

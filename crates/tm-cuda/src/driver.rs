@@ -835,7 +835,7 @@ impl CudaContext {
         &self,
         total_bytes: usize,
     ) -> Result<Arc<CudaHostMappedArena>, CudaError> {
-        let alloc_bytes = total_bytes.max(256).next_multiple_of(256);
+        let alloc_bytes = total_bytes.max(4096).next_multiple_of(4096);
         self.bind_current()?;
         let (Some(alloc_fn), Some(free_fn), Some(dev_ptr_fn)) = (
             self.inner.drv.cu_mem_host_alloc,
@@ -1260,14 +1260,15 @@ impl CudaHostMappedArena {
         self.bytes
     }
 
-    /// Reserves a 256B-aligned sub-slice of `byte_len` bytes, returning a [`CudaBuffer`] view
-    /// that keeps this arena alive and a writable host pointer to the disjoint sub-slice.
+    /// Reserves a 4096B page-aligned sub-slice of `byte_len` bytes, returning a [`CudaBuffer`] view
+    /// that keeps this arena alive and a writable host pointer to the disjoint sub-slice (`ADR-048`:
+    /// page alignment enables zero-bounce `O_DIRECT` `pread64` directly into Tier-2 `DEVICEMAP` DRAM).
     pub fn sub_alloc_raw(
         self: &Arc<Self>,
         byte_len: usize,
     ) -> Result<(CudaBuffer, *mut u8), CudaError> {
         let alloc_len = byte_len.max(16);
-        let bump = alloc_len.next_multiple_of(256);
+        let bump = alloc_len.next_multiple_of(4096);
         let off = self
             .cursor
             .try_update(
@@ -1337,6 +1338,15 @@ impl CudaBuffer {
     #[inline]
     pub fn is_host_mapped(&self) -> bool {
         !self.host_mapped.is_null()
+    }
+
+    #[inline]
+    pub fn host_mapped_ptr(&self) -> Option<*mut u8> {
+        if self.host_mapped.is_null() {
+            None
+        } else {
+            Some(self.host_mapped.cast::<u8>())
+        }
     }
     #[inline]
     pub fn device_ptr(&self) -> CUdeviceptr {

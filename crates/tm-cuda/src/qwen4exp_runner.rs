@@ -7,9 +7,10 @@
 //!   `CudaGraphExec` across all 48 layers!
 
 use std::ffi::c_void;
+use std::sync::Arc;
 
 use tm_core::{KvType, dequantize_row_bytes};
-use tm_gguf::GgufFile;
+use tm_gguf::{DirectTensorReader, GgufFile, PageAlignedSlot};
 use tm_models::{
     ExpertGatingFunc, MAX_SPEC_WINDOW, PackedExperts, Qwen4ExpAttnWeights, Qwen4ExpConfig,
     Qwen4ExpHcWeights, Qwen4ExpModel, Qwen4ExpPleWeights, RawMatView, SharedExpertWeights,
@@ -22,8 +23,9 @@ use crate::driver::{
 };
 use crate::kernels::{BLOCK_Q8_1_BYTES, CudaKernels, CudaMat, is_q8_1_mmvq_dtype};
 use crate::llama_runner::{
-    CudaMoeLayer, CudaMoeScratch, CudaProfileReport, CudaStageStat, MAX_CUDA_BATCH, MoeLoadAccel,
-    MoeTensorFileSrc, moe_expert_only_bytes, moe_weight_bytes, plan_moe_layer_placement,
+    CudaMoeLayer, CudaMoeScratch, CudaProfileReport, CudaStageStat, MAX_CUDA_BATCH,
+    MoeDirectFileSrc, MoeLoadAccel, MoeTensorFileSrc, Tier3SharedIo, Tier3StatsSnapshot,
+    moe_expert_only_bytes, moe_weight_bytes, plan_moe_host_dram_slots, plan_moe_layer_placement,
     try_load_expert_profile, upload_mat, upload_mat_concat, upload_mat_host_mapped,
 };
 
@@ -239,6 +241,22 @@ struct CudaQwen4Mtp {
     n_fix: usize,
 }
 
+const TOK_EMBD_CACHE_SLOTS: usize = 4096;
+
+/// `ADR-048`: Disk-backed (`O_DIRECT`) `token_embd.weight` row gather with a compact direct-mapped
+/// quantized row cache (`4,096` slots = `~8.5 MiB` DRAM) — frees `515.3 MiB` of pinned DRAM on
+/// constrained `12 GiB` hosts (`+4` extra Tier-2 MoE experts per layer!) with `0` OS page cache.
+struct DiskTokenEmbd {
+    reader: Arc<DirectTensorReader>,
+    base_off: usize,
+    dtype: tm_core::DType,
+    row_bytes: usize,
+    cache_tags: Vec<u32>,
+    cache_raw: Vec<u8>,
+    io_slot: PageAlignedSlot,
+    pinned_emb: CudaPinnedBuffer,
+}
+
 pub struct Qwen4ExpCudaRunner {
     pub ctx: CudaContext,
     pub kernels: CudaKernels,
@@ -250,8 +268,14 @@ pub struct Qwen4ExpCudaRunner {
     pub model_weight_bytes: usize,
     pub active_decode_bytes: usize,
     pub host_offloaded_moe_layers: usize,
+    pub disk_offloaded_moe_layers: usize,
+    tier3_shared: Option<Arc<Tier3SharedIo>>,
+    tier_vram_slots_total: usize,
+    tier_dram_slots_total: usize,
+    tier_disk_slots_total: usize,
 
     token_embd: CudaMat,
+    disk_token_embd: Option<DiskTokenEmbd>,
     hc_head: CudaHc,
     output: CudaMat,
     rope_inv_freqs: CudaBuffer,
@@ -260,6 +284,7 @@ pub struct Qwen4ExpCudaRunner {
 
     // Host PLE N-gram state (owns read-only `GgufFile` mmap handle — zero RAM copy, 100% safe!)
     ple_gguf: Option<(GgufFile, tm_core::DType, usize)>,
+    ple_direct: Option<(Arc<DirectTensorReader>, usize, PageAlignedSlot)>,
     ple_cache_tags: Vec<u32>,
     ple_cache_vals: Vec<f32>,
     seq_tokens: Vec<u32>,
@@ -316,6 +341,47 @@ fn open_shard_fds(gguf: &GgufFile) -> Vec<Option<std::fs::File>> {
     (0..gguf.shard_count())
         .map(|s_idx| std::fs::File::open(gguf.shard_path(s_idx)).ok())
         .collect()
+}
+
+fn open_shard_direct_readers(gguf: &GgufFile) -> Vec<Option<Arc<DirectTensorReader>>> {
+    (0..gguf.shard_count())
+        .map(|s_idx| {
+            DirectTensorReader::open(gguf.shard_path(s_idx))
+                .ok()
+                .map(Arc::new)
+        })
+        .collect()
+}
+
+fn resolve_moe_direct_srcs(
+    gguf: &GgufFile,
+    shard_direct: &[Option<Arc<DirectTensorReader>>],
+    il: usize,
+    fused_gate_up: bool,
+) -> Option<MoeDirectFileSrc> {
+    let lookup = |name: &str| -> Option<(Arc<DirectTensorReader>, usize)> {
+        let info = gguf.tensor_info(name)?;
+        let rdr = shard_direct.get(info.shard_idx)?.as_ref()?;
+        Some((Arc::clone(rdr), gguf.tensor_file_offset(info)))
+    };
+    if fused_gate_up {
+        let up = lookup(&format!("blk.{il}.ffn_gate_up_exps.weight"))?;
+        let down = lookup(&format!("blk.{il}.ffn_down_exps.weight"))?;
+        Some(MoeDirectFileSrc {
+            gate: None,
+            up: Some(up),
+            down: Some(down),
+        })
+    } else {
+        let gate = lookup(&format!("blk.{il}.ffn_gate_exps.weight"));
+        let up = lookup(&format!("blk.{il}.ffn_up_exps.weight"))?;
+        let down = lookup(&format!("blk.{il}.ffn_down_exps.weight"))?;
+        Some(MoeDirectFileSrc {
+            gate,
+            up: Some(up),
+            down: Some(down),
+        })
+    }
 }
 
 #[cfg(unix)]
@@ -680,24 +746,76 @@ impl Qwen4ExpCudaRunner {
 
         #[cfg(unix)]
         let shard_fds = open_shard_fds(gguf);
+        let shard_direct = open_shard_direct_readers(gguf);
 
-        let token_embd = if host_map_token_embd {
-            upload_mat_host_mapped(&ctx, &cpu_m.token_embd)?
+        // `ADR-048`: Plan Tier-2 (`DEVICEMAP` DRAM) vs Tier-3 (`DISK O_DIRECT`) expert slots
+        // BEFORE allocating `token_embd` so constrained hosts (`12 GiB` 0-Swap RAM) can immediately
+        // offload `token_embd.weight` (`515 MiB`) to Tier-3 `O_DIRECT` + 8.5 MiB cache (`+4` DRAM slots/layer!).
+        let extra_tier3_ram_reserve = 160 * 1024 * 1024usize;
+        let (host_slots_plan, planned_disk_layers) = plan_moe_host_dram_slots(
+            &moe_placement,
+            &moe_exp_sizes,
+            cfg.n_expert,
+            expert_profile.as_ref(),
+            extra_tier3_ram_reserve,
+        );
+        let use_disk_token_embd = planned_disk_layers > 0
+            && host_map_token_embd
+            && !tied_out
+            && !want_spec
+            && gguf
+                .tensor_info("token_embd.weight")
+                .and_then(|ti| shard_direct.get(ti.shard_idx)?.as_ref())
+                .is_some();
+
+        let (token_embd, disk_token_embd) = if use_disk_token_embd {
+            let ti = gguf
+                .tensor_info("token_embd.weight")
+                .expect("checked Some above");
+            let rdr = Arc::clone(
+                shard_direct[ti.shard_idx]
+                    .as_ref()
+                    .expect("checked Some above"),
+            );
+            let rb = ti.dtype.row_bytes(d);
+            let dummy = CudaMat {
+                buf: Arc::new(ctx.alloc_zeroed(16)?),
+                offset: 0,
+                dtype: ti.dtype,
+                rows: cfg.vocab_size,
+                cols: d,
+                row_bytes: rb,
+            };
+            let dte = DiskTokenEmbd {
+                reader: rdr,
+                base_off: gguf.tensor_file_offset(ti),
+                dtype: ti.dtype,
+                row_bytes: rb,
+                cache_tags: vec![u32::MAX; TOK_EMBD_CACHE_SLOTS],
+                cache_raw: vec![0u8; TOK_EMBD_CACHE_SLOTS * rb],
+                io_slot: PageAlignedSlot::new(rb.max(4096) + 8192),
+                pinned_emb: ctx.alloc_pinned(MAX_CUDA_BATCH * d * 4)?,
+            };
+            (dummy, Some(dte))
+        } else if host_map_token_embd {
+            (upload_mat_host_mapped(&ctx, &cpu_m.token_embd)?, None)
         } else {
-            upload_mat(&ctx, &cpu_m.token_embd)?
+            (upload_mat(&ctx, &cpu_m.token_embd)?, None)
         };
         let output = if tied_out {
             token_embd.clone()
         } else {
             upload_mat(&ctx, &cpu_m.output)?
         };
-        if gguf.shard_count() > 1 {
-            gguf.drop_tensor_page_cache("token_embd.weight");
-            #[cfg(all(
-                target_os = "linux",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            ))]
-            fadvise_tensor_dontneed(gguf, &shard_fds, "token_embd.weight");
+        if gguf.shard_count() > 1 || planned_disk_layers > 0 {
+            if disk_token_embd.is_none() {
+                gguf.drop_tensor_page_cache("token_embd.weight");
+                #[cfg(all(
+                    target_os = "linux",
+                    any(target_arch = "x86_64", target_arch = "aarch64")
+                ))]
+                fadvise_tensor_dontneed(gguf, &shard_fds, "token_embd.weight");
+            }
             if !tied_out {
                 gguf.drop_tensor_page_cache("output.weight");
                 #[cfg(all(
@@ -711,23 +829,49 @@ impl Qwen4ExpCudaRunner {
         let inv_f32: Vec<f32> = cpu_m.rope_inv_freqs.iter().map(|&v| v as f32).collect();
         let rope_inv_freqs = ctx.alloc_from_f32(&inv_f32)?;
 
-        // `ADR-045` (`P2-2`): Pre-size one single contiguous `CU_MEMHOSTALLOC_DEVICEMAP` host
-        // arena across all offloaded MoE layers (`1` IOMMU pin lock instead of `120`!) plus one
-        // reusable page-locked `CudaPinnedBuffer` for zero-heap-alloc async H2D VRAM uploads and
-        // one persistent `io_threads` pool for parallel `pread64` scatter-gather.
+        let tier3_shared = if planned_disk_layers > 0 {
+            Some(Tier3SharedIo::new(
+                &ctx,
+                est_sub_exp_bytes,
+                cfg.n_expert_used,
+            )?)
+        } else {
+            None
+        };
+
+        // `ADR-045` (`P2-2`) + `ADR-048` (3-Tier): Pre-size ONE contiguous 4096B-aligned
+        // `CU_MEMHOSTALLOC_DEVICEMAP` host arena covering ONLY the planned Tier-2 DRAM slots
+        // (`host_slots_plan[il] <= ne - vram_slots`), leaving Tier-3 experts strictly on Disk!
         let mut total_arena_bytes = 0usize;
         let mut max_vram_cache_sub_bytes = 0usize;
+        let mut tier_vram_slots_total = 0usize;
+        let mut tier_dram_slots_total = 0usize;
+        let mut tier_disk_slots_total = 0usize;
         for (il, lw) in cpu_m.layers.iter().enumerate() {
             let (host_map_moe, slot_ovr) = moe_placement.get(il).copied().unwrap_or((false, None));
+            let ne = lw.moe.cfg.n_expert;
             if !host_map_moe {
+                tier_vram_slots_total += ne;
                 continue;
             }
-            let ne = lw.moe.cfg.n_expert;
             let slots = slot_ovr.unwrap_or(0).min(ne);
             if slots >= ne {
+                tier_vram_slots_total += ne;
                 continue;
             }
-            let host_n = ne - slots;
+            let host_n = if planned_disk_layers > 0 {
+                host_slots_plan
+                    .get(il)
+                    .copied()
+                    .unwrap_or(0)
+                    .min(ne - slots)
+            } else {
+                ne - slots
+            };
+            let disk_n = (ne - slots).saturating_sub(host_n);
+            tier_vram_slots_total += slots;
+            tier_dram_slots_total += host_n;
+            tier_disk_slots_total += disk_n;
             match &lw.moe.experts {
                 PackedExperts::Separate {
                     gate_exps,
@@ -737,16 +881,22 @@ impl Qwen4ExpCudaRunner {
                     ..
                 } => {
                     if gate_exps.is_some() {
-                        total_arena_bytes = total_arena_bytes.saturating_add(
-                            (host_n * *gate_exp_bytes).max(16).next_multiple_of(256),
-                        );
+                        if host_n > 0 {
+                            total_arena_bytes = total_arena_bytes.saturating_add(
+                                (host_n * *gate_exp_bytes).max(16).next_multiple_of(4096),
+                            );
+                        }
                         max_vram_cache_sub_bytes =
                             max_vram_cache_sub_bytes.max(slots * *gate_exp_bytes);
                     }
-                    total_arena_bytes = total_arena_bytes
-                        .saturating_add((host_n * *up_exp_bytes).max(16).next_multiple_of(256));
-                    total_arena_bytes = total_arena_bytes
-                        .saturating_add((host_n * *down_exp_bytes).max(16).next_multiple_of(256));
+                    if host_n > 0 {
+                        total_arena_bytes = total_arena_bytes.saturating_add(
+                            (host_n * *up_exp_bytes).max(16).next_multiple_of(4096),
+                        );
+                        total_arena_bytes = total_arena_bytes.saturating_add(
+                            (host_n * *down_exp_bytes).max(16).next_multiple_of(4096),
+                        );
+                    }
                     max_vram_cache_sub_bytes = max_vram_cache_sub_bytes
                         .max(slots * *up_exp_bytes)
                         .max(slots * *down_exp_bytes);
@@ -756,23 +906,29 @@ impl Qwen4ExpCudaRunner {
                     down_exp_bytes,
                     ..
                 } => {
-                    total_arena_bytes = total_arena_bytes.saturating_add(
-                        (host_n * *gate_up_exp_bytes).max(16).next_multiple_of(256),
-                    );
-                    total_arena_bytes = total_arena_bytes
-                        .saturating_add((host_n * *down_exp_bytes).max(16).next_multiple_of(256));
+                    if host_n > 0 {
+                        total_arena_bytes = total_arena_bytes.saturating_add(
+                            (host_n * *gate_up_exp_bytes).max(16).next_multiple_of(4096),
+                        );
+                        total_arena_bytes = total_arena_bytes.saturating_add(
+                            (host_n * *down_exp_bytes).max(16).next_multiple_of(4096),
+                        );
+                    }
                     max_vram_cache_sub_bytes = max_vram_cache_sub_bytes
                         .max(slots * *gate_up_exp_bytes)
                         .max(slots * *down_exp_bytes);
                 }
             }
         }
-        let mut moe_load_accel = if total_arena_bytes > 0 {
+        let mut moe_load_accel = if total_arena_bytes > 0 || max_vram_cache_sub_bytes > 0 {
             let io_threads =
                 std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 4));
-            let arena = ctx
-                .alloc_host_mapped_arena(total_arena_bytes.saturating_add(4096))
-                .ok();
+            let arena = if total_arena_bytes > 0 {
+                ctx.alloc_host_mapped_arena(total_arena_bytes.saturating_add(8192))
+                    .ok()
+            } else {
+                None
+            };
             let pinned_stage = if max_vram_cache_sub_bytes > 0 {
                 ctx.alloc_pinned_uninit(max_vram_cache_sub_bytes).ok()
             } else {
@@ -787,7 +943,27 @@ impl Qwen4ExpCudaRunner {
             None
         };
 
+        if planned_disk_layers > 0 {
+            let nl = cfg.n_layers.max(1);
+            let exp_b = moe_exp_sizes.first().copied().unwrap_or(0) / cfg.n_expert.max(1);
+            eprintln!(
+                "[tm-cuda] qwen4exp 3-tier placement (0-swap): vram={}/{} ({:.2} GiB), dram={}/{} ({:.2} GiB DEVICEMAP), disk={}/{} ({:.2} GiB O_DIRECT), disk_tok_emb={}, promote={}",
+                tier_vram_slots_total / nl,
+                cfg.n_expert,
+                (tier_vram_slots_total * exp_b) as f64 / (1024.0 * 1024.0 * 1024.0),
+                tier_dram_slots_total / nl,
+                cfg.n_expert,
+                total_arena_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+                tier_disk_slots_total / nl,
+                cfg.n_expert,
+                (tier_disk_slots_total * exp_b) as f64 / (1024.0 * 1024.0 * 1024.0),
+                disk_token_embd.is_some(),
+                tier3_shared.as_ref().is_some_and(|s| s.promote_enabled),
+            );
+        }
+
         let mut offload_moe_count = 0usize;
+        let mut disk_moe_count = 0usize;
         let mut max_offloaded_sub_exp_bytes = 0usize;
         let mut layers = Vec::with_capacity(cfg.n_layers);
         for (il, lw) in cpu_m.layers.iter().enumerate() {
@@ -907,6 +1083,11 @@ impl Qwen4ExpCudaRunner {
                 }
             };
             let (host_map_moe, slot_ovr) = moe_placement.get(il).copied().unwrap_or((false, None));
+            let host_slot_ovr = if planned_disk_layers > 0 && host_map_moe {
+                host_slots_plan.get(il).copied()
+            } else {
+                None
+            };
             let prof_row = expert_profile
                 .as_ref()
                 .and_then(|p| p.layer_scores(il, cfg.n_expert));
@@ -919,26 +1100,38 @@ impl Qwen4ExpCudaRunner {
             };
             #[cfg(not(unix))]
             let moe_file_srcs: Option<MoeTensorFileSrc<'_>> = None;
-            let moe = CudaMoeLayer::upload_with_offload_cache_and_accel(
+            let moe_direct_srcs = if host_map_moe && planned_disk_layers > 0 {
+                let is_fused = matches!(lw.moe.experts, PackedExperts::FusedGateUp { .. });
+                resolve_moe_direct_srcs(gguf, &shard_direct, il, is_fused)
+            } else {
+                None
+            };
+            let moe = CudaMoeLayer::upload_with_3tier(
                 &ctx,
                 &lw.moe,
                 d,
                 host_map_moe,
                 slot_ovr,
+                host_slot_ovr,
                 prof_row,
                 moe_load_accel.as_mut(),
                 moe_file_srcs,
+                moe_direct_srcs.as_ref(),
+                tier3_shared.as_ref(),
             )?;
             if moe.host_mapped {
                 offload_moe_count += 1;
                 max_offloaded_sub_exp_bytes =
                     max_offloaded_sub_exp_bytes.max(moe.max_single_sub_exp_bytes());
             }
-            if gguf.shard_count() > 1 {
+            if moe.has_disk_tier() {
+                disk_moe_count += 1;
+            }
+            if gguf.shard_count() > 1 || planned_disk_layers > 0 {
                 let ng = format!("blk.{il}.ffn_gate_exps.weight");
                 let nu = format!("blk.{il}.ffn_up_exps.weight");
                 let nd = format!("blk.{il}.ffn_down_exps.weight");
-                if moe_file_srcs.is_none() {
+                if moe_file_srcs.is_none() && moe_direct_srcs.is_none() {
                     gguf.drop_tensor_page_cache(&ng);
                     gguf.drop_tensor_page_cache(&nu);
                     gguf.drop_tensor_page_cache(&nd);
@@ -951,6 +1144,10 @@ impl Qwen4ExpCudaRunner {
                     fadvise_tensor_dontneed(gguf, &shard_fds, &ng);
                     fadvise_tensor_dontneed(gguf, &shard_fds, &nu);
                     fadvise_tensor_dontneed(gguf, &shard_fds, &nd);
+                    // Periodically drop clean page cache from uploaded dense trunk tensors on 12 GiB hosts!
+                    if planned_disk_layers > 0 && (il + 1).is_multiple_of(4) {
+                        drop_non_ple_shard_page_cache(gguf);
+                    }
                 }
             }
             layers.push(CudaQwen4Layer {
@@ -974,10 +1171,25 @@ impl Qwen4ExpCudaRunner {
         ))]
         drop_non_ple_shard_page_cache(gguf);
 
+        let ple_direct = if disk_moe_count > 0
+            && let Some(pi) = gguf.tensor_info("per_layer_token_embd.weight")
+            && let Some(Some(rdr)) = shard_direct.get(pi.shard_idx)
+        {
+            let rb = pi.dtype.row_bytes(pi.dims.first().copied().unwrap_or(128));
+            Some((
+                Arc::clone(rdr),
+                gguf.tensor_file_offset(pi),
+                PageAlignedSlot::new(rb.max(4096) + 8192),
+            ))
+        } else {
+            None
+        };
+
         let ple_gguf = match cpu_m.per_layer_token_embd {
             Some(RawMatView { dtype, cols, .. }) => {
                 let pf = GgufFile::open(gguf.path())?;
-                if let Ok((_, ple_b)) = pf.tensor_bytes("per_layer_token_embd.weight", "global")
+                if ple_direct.is_none()
+                    && let Ok((_, ple_b)) = pf.tensor_bytes("per_layer_token_embd.weight", "global")
                     && let Ok(mem) = tm_core::probe_system_memory()
                     && {
                         let ple_headroom = if ple_b.len() >= (4 << 30) {
@@ -1101,13 +1313,20 @@ impl Qwen4ExpCudaRunner {
             model_weight_bytes,
             active_decode_bytes,
             host_offloaded_moe_layers: offload_moe_count,
+            disk_offloaded_moe_layers: disk_moe_count,
+            tier3_shared,
+            tier_vram_slots_total,
+            tier_dram_slots_total,
+            tier_disk_slots_total,
             token_embd,
+            disk_token_embd,
             hc_head,
             output,
             rope_inv_freqs,
             layers,
             mtp: None,
             ple_gguf,
+            ple_direct,
             ple_cache_tags,
             ple_cache_vals,
             seq_tokens: vec![cfg.ple_eos_token_id; max_ctx.max(1)],
@@ -1183,6 +1402,27 @@ impl Qwen4ExpCudaRunner {
     #[inline]
     pub fn has_builtin_mtp(&self) -> bool {
         self.mtp.is_some()
+    }
+
+    pub fn tier3_stats(&self) -> Option<Tier3StatsSnapshot> {
+        self.tier3_shared.as_ref().map(|s| s.snapshot())
+    }
+
+    pub fn weights_mode_summary(&self) -> String {
+        if self.disk_offloaded_moe_layers > 0 {
+            let nl = self.cfg.n_layers.max(1);
+            let v = self.tier_vram_slots_total / nl;
+            let d = self.tier_dram_slots_total / nl;
+            let k = self.tier_disk_slots_total / nl;
+            format!(
+                "device-vram({v})+ddr_moe_{}({d})+disk_odirect({k})",
+                self.host_offloaded_moe_layers
+            )
+        } else if self.host_offloaded_moe_layers > 0 {
+            format!("device-vram+ddr_moe_{}", self.host_offloaded_moe_layers)
+        } else {
+            "device-vram".to_string()
+        }
     }
 
     /// Attaches either a packed `qwen4exp-mtp` GGUF (`Strata/terminal/tools/mtp_pack.py`, 31 `mtp.*`
@@ -2153,6 +2393,38 @@ impl Qwen4ExpCudaRunner {
         }
     }
 
+    /// `ADR-048`: Stages `token_ids` embeddings directly from Tier-3 Disk (`O_DIRECT` + `4,096`-slot
+    /// quantized row cache) into `self.cur_buf`, returning `true` (`preloaded_embed = true`) when active.
+    fn stage_token_embd_to_gpu(&mut self, token_ids: &[u32]) -> Result<bool, CudaError> {
+        let Some(ref mut dte) = self.disk_token_embd else {
+            return Ok(false);
+        };
+        let n_tok = token_ids.len();
+        if n_tok == 0 {
+            return Ok(true);
+        }
+        let d = self.cfg.n_embd;
+        let rb = dte.row_bytes;
+        let dst_all = dte.pinned_emb.as_f32_slice_mut(n_tok * d);
+        for (i, &tid) in token_ids.iter().enumerate() {
+            let slot = (tid as usize) & (TOK_EMBD_CACHE_SLOTS - 1);
+            let dst_row = &mut dst_all[i * d..(i + 1) * d];
+            if dte.cache_tags[slot] == tid {
+                let raw = &dte.cache_raw[slot * rb..(slot + 1) * rb];
+                dequantize_row_bytes(dte.dtype, raw, dst_row);
+            } else {
+                let f_off = (dte.base_off + (tid as usize) * rb) as u64;
+                let raw = dte.reader.read_into_slot(f_off, rb, &mut dte.io_slot)?;
+                dte.cache_tags[slot] = tid;
+                dte.cache_raw[slot * rb..(slot + 1) * rb].copy_from_slice(raw);
+                dequantize_row_bytes(dte.dtype, raw, dst_row);
+            }
+        }
+        self.cur_buf
+            .copy_from_pinned_async(0, &dte.pinned_emb, 0, n_tok * d * 4)?;
+        Ok(true)
+    }
+
     fn stage_ple_to_gpu(&mut self, token_ids: &[u32], start_pos: usize) -> Result<(), CudaError> {
         for (i, &tid) in token_ids.iter().enumerate() {
             self.seq_tokens[start_pos + i] = tid;
@@ -2160,7 +2432,6 @@ impl Qwen4ExpCudaRunner {
         let Some((ref ple_f, dtype, hd)) = self.ple_gguf else {
             return Ok(());
         };
-        let (_, ple_bytes) = ple_f.tensor_bytes("per_layer_token_embd.weight", "global")?;
         let n_tok = token_ids.len();
         let rb = dtype.row_bytes(hd);
         let d = self.cfg.n_embd;
@@ -2169,6 +2440,122 @@ impl Qwen4ExpCudaRunner {
         let cache_tags = &mut self.ple_cache_tags[..];
         let cache_vals = &mut self.ple_cache_vals[..];
         let dst_all = self.pinned_ple.as_f32_slice_mut(n_tok * d);
+
+        if let Some((ref rdr, ple_base_off, ref mut io_slot)) = self.ple_direct {
+            // `ADR-048`: Zero-page-cache `O_DIRECT` PLE Engram gather (`0 B` OS page cache on 20.27 GiB Shard 2!).
+            if n_tok >= 32 && d > 0 {
+                let n_workers = n_tok.div_ceil(32).min(6);
+                let chunk_toks = n_tok.div_ceil(n_workers);
+                let rdr_ref = rdr.as_ref();
+                let err_slot: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+                std::thread::scope(|s| {
+                    for (w_i, dst_chunk) in dst_all.chunks_mut(chunk_toks * d).enumerate() {
+                        let t_start = w_i * chunk_toks;
+                        let t_end = (t_start + chunk_toks).min(n_tok);
+                        let sub_toks = &token_ids[t_start..t_end];
+                        let err_ref = &err_slot;
+                        s.spawn(move || {
+                            let mut w_slot = PageAlignedSlot::new(rb.max(4096) + 8192);
+                            let mut rows = [(0usize, 0usize); 32];
+                            for (k, &tok) in sub_toks.iter().enumerate() {
+                                let n_rows = Self::compute_ple_token_rows(
+                                    seq_ref,
+                                    cfg_ref,
+                                    start_pos + t_start + k,
+                                    tok,
+                                    &mut rows,
+                                );
+                                let dst_tok = &mut dst_chunk[k * d..(k + 1) * d];
+                                for &(row, h_i) in &rows[..n_rows] {
+                                    let f_off = (ple_base_off + row * rb) as u64;
+                                    match rdr_ref.read_into_slot(f_off, rb, &mut w_slot) {
+                                        Ok(raw) => tm_core::dequantize_row_bytes(
+                                            dtype,
+                                            raw,
+                                            &mut dst_tok[h_i * hd..(h_i + 1) * hd],
+                                        ),
+                                        Err(e) => {
+                                            if let Ok(mut g) = err_ref.lock()
+                                                && g.is_none()
+                                            {
+                                                *g = Some(format!("PLE O_DIRECT read failed: {e}"));
+                                            }
+                                            return;
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                    }
+                });
+                if let Ok(mut g) = err_slot.lock()
+                    && let Some(msg) = g.take()
+                {
+                    return Err(CudaError::InvalidDimensions(msg));
+                }
+                if cache_tags.len() == PLE_CACHE_SLOTS && hd > 0 {
+                    let warm_start = n_tok.saturating_sub(256);
+                    let mut rows = [(0usize, 0usize); 32];
+                    for (i, &tok) in token_ids.iter().enumerate().take(n_tok).skip(warm_start) {
+                        let n_rows = Self::compute_ple_token_rows(
+                            seq_ref,
+                            cfg_ref,
+                            start_pos + i,
+                            tok,
+                            &mut rows,
+                        );
+                        let src_tok = &dst_all[i * d..(i + 1) * d];
+                        for &(row, h_i) in &rows[..n_rows] {
+                            if let Ok(tag32) = u32::try_from(row)
+                                && tag32 != u32::MAX
+                            {
+                                let slot = row & (PLE_CACHE_SLOTS - 1);
+                                cache_tags[slot] = tag32;
+                                cache_vals[slot * hd..(slot + 1) * hd]
+                                    .copy_from_slice(&src_tok[h_i * hd..(h_i + 1) * hd]);
+                            }
+                        }
+                    }
+                }
+            } else {
+                let mut rows = [(0usize, 0usize); 32];
+                for (i, &tok) in token_ids.iter().enumerate().take(n_tok) {
+                    let n_rows = Self::compute_ple_token_rows(
+                        seq_ref,
+                        cfg_ref,
+                        start_pos + i,
+                        tok,
+                        &mut rows,
+                    );
+                    let dst_tok = &mut dst_all[i * d..(i + 1) * d];
+                    for &(row, h_i) in &rows[..n_rows] {
+                        let dst_slice = &mut dst_tok[h_i * hd..(h_i + 1) * hd];
+                        let slot = row & (PLE_CACHE_SLOTS - 1);
+                        if cache_tags.len() == PLE_CACHE_SLOTS
+                            && u64::from(cache_tags[slot]) == row as u64
+                        {
+                            dst_slice.copy_from_slice(&cache_vals[slot * hd..(slot + 1) * hd]);
+                        } else {
+                            let f_off = (ple_base_off + row * rb) as u64;
+                            let raw = rdr.read_into_slot(f_off, rb, io_slot)?;
+                            tm_core::dequantize_row_bytes(dtype, raw, dst_slice);
+                            if cache_tags.len() == PLE_CACHE_SLOTS
+                                && let Ok(tag32) = u32::try_from(row)
+                                && tag32 != u32::MAX
+                            {
+                                cache_tags[slot] = tag32;
+                                cache_vals[slot * hd..(slot + 1) * hd].copy_from_slice(dst_slice);
+                            }
+                        }
+                    }
+                }
+            }
+            return self
+                .ple_emb_buf
+                .copy_from_pinned_async(0, &self.pinned_ple, 0, n_tok * d * 4);
+        }
+
+        let (_, ple_bytes) = ple_f.tensor_bytes("per_layer_token_embd.weight", "global")?;
 
         if n_tok >= 32 && d > 0 {
             let n_workers = n_tok.div_ceil(32).min(8);
@@ -4450,26 +4837,46 @@ impl Qwen4ExpCudaRunner {
             .copy_from_pinned_async(0, &self.pinned_ids, 0, 4)?;
         self.pos_buf
             .copy_from_pinned_async(0, &self.pinned_pos, 0, 4)?;
+        let preloaded_embed = self.stage_token_embd_to_gpu(&[token_id])?;
         self.stage_ple_to_gpu(&[token_id], pos)?;
-        let slot = if !compute_logits {
-            0
-        } else if !compute_argmax {
-            1
-        } else {
-            2
-        };
-        if self.decode_graphs[slot].is_none() {
+        if self.disk_offloaded_moe_layers > 0 {
             let pos_ptr = self.pos_buf.device_ptr();
-            let ctx = self.ctx.clone();
-            let g = CudaGraphExec::capture(&ctx, || {
-                self.encode_chunk(1, 0, pos_ptr, false, compute_logits, compute_argmax)
-            })?;
-            self.decode_graphs[slot] = Some(g);
+            self.encode_chunk(
+                1,
+                0,
+                pos_ptr,
+                preloaded_embed,
+                compute_logits,
+                compute_argmax,
+            )?;
+        } else {
+            let slot = if !compute_logits {
+                0
+            } else if !compute_argmax {
+                1
+            } else {
+                2
+            };
+            if self.decode_graphs[slot].is_none() {
+                let pos_ptr = self.pos_buf.device_ptr();
+                let ctx = self.ctx.clone();
+                let g = CudaGraphExec::capture(&ctx, || {
+                    self.encode_chunk(
+                        1,
+                        0,
+                        pos_ptr,
+                        preloaded_embed,
+                        compute_logits,
+                        compute_argmax,
+                    )
+                })?;
+                self.decode_graphs[slot] = Some(g);
+            }
+            self.decode_graphs[slot]
+                .as_ref()
+                .expect("captured qwen4exp decode graph")
+                .launch()?;
         }
-        self.decode_graphs[slot]
-            .as_ref()
-            .expect("captured qwen4exp decode graph")
-            .launch()?;
 
         if let Some(ref m) = self.mtp {
             self.kernels.launch_copy_2d_rows(
@@ -4527,20 +4934,26 @@ impl Qwen4ExpCudaRunner {
             .copy_from_pinned_async(0, &self.pinned_ids, 0, w * 4)?;
         self.pos_buf
             .copy_from_pinned_async(0, &self.pinned_pos, 0, 4)?;
+        let preloaded_embed = self.stage_token_embd_to_gpu(win_toks)?;
         self.stage_ple_to_gpu(win_toks, start_pos)?;
-        let g_slot = d_len - 1;
-        if self.verify_graphs[g_slot].is_none() {
+        if self.disk_offloaded_moe_layers > 0 {
             let pos_ptr = self.pos_buf.device_ptr();
-            let ctx = self.ctx.clone();
-            let g = CudaGraphExec::capture(&ctx, || {
-                self.encode_chunk_impl(w, 0, pos_ptr, false, false, false, true)
-            })?;
-            self.verify_graphs[g_slot] = Some(g);
+            self.encode_chunk_impl(w, 0, pos_ptr, preloaded_embed, false, false, true)?;
+        } else {
+            let g_slot = d_len - 1;
+            if self.verify_graphs[g_slot].is_none() {
+                let pos_ptr = self.pos_buf.device_ptr();
+                let ctx = self.ctx.clone();
+                let g = CudaGraphExec::capture(&ctx, || {
+                    self.encode_chunk_impl(w, 0, pos_ptr, preloaded_embed, false, false, true)
+                })?;
+                self.verify_graphs[g_slot] = Some(g);
+            }
+            self.verify_graphs[g_slot]
+                .as_ref()
+                .expect("captured qwen4exp verify graph")
+                .launch()?;
         }
-        self.verify_graphs[g_slot]
-            .as_ref()
-            .expect("captured qwen4exp verify graph")
-            .launch()?;
         // SAFETY: `[u32]` is POD; `w <= MAX_SPEC_WINDOW + 1`.
         let pick_bytes =
             unsafe { core::slice::from_raw_parts_mut(picks.as_mut_ptr().cast::<u8>(), w * 4) };
@@ -4875,12 +5288,13 @@ impl Qwen4ExpCudaRunner {
             self.pinned_ids.write_u32_at(0, chunk);
             self.token_ids_buf
                 .copy_from_pinned_async(0, &self.pinned_ids, 0, chunk.len() * 4)?;
+            let preloaded_embed = self.stage_token_embd_to_gpu(chunk)?;
             self.stage_ple_to_gpu(chunk, start_pos + off)?;
             self.encode_chunk(
                 chunk.len(),
                 start_pos + off,
                 0,
-                false,
+                preloaded_embed,
                 compute_last_logits && is_last,
                 false,
             )?;

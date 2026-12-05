@@ -2395,12 +2395,43 @@ impl DirectTensorReader {
 
     /// Streams a large tensor range `[file_offset .. file_offset + dst.len())` into `dst` in
     /// reusable `O_DIRECT` chunks (`slot`), leaving 0 bytes of clean file cache behind in RAM.
+    /// When `file_offset`, `dst.as_ptr()`, and `dst.len()` are all 4096B-aligned, reads straight
+    /// into `dst` via `O_DIRECT` with zero bounce copy (`ADR-048`).
     pub fn read_exact_uncached(
         &self,
         file_offset: u64,
         dst: &mut [u8],
         slot: &mut PageAlignedSlot,
     ) -> Result<(), GgufError> {
+        if dst.is_empty() {
+            return Ok(());
+        }
+        #[cfg(unix)]
+        if let Some(ref df) = self.direct_file
+            && file_offset.is_multiple_of(4096)
+            && (dst.as_ptr() as usize).is_multiple_of(4096)
+            && dst.len().is_multiple_of(4096)
+        {
+            use std::os::unix::fs::FileExt;
+            let mut done = 0usize;
+            let mut ok = true;
+            while done < dst.len() {
+                match df.read_at(&mut dst[done..], file_offset + done as u64) {
+                    Ok(0) => {
+                        ok = false;
+                        break;
+                    }
+                    Ok(n) => done += n,
+                    Err(_) => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok && done == dst.len() {
+                return Ok(());
+            }
+        }
         let max_chunk = slot.cap_aligned.saturating_sub(8192).max(4096);
         let mut done = 0usize;
         while done < dst.len() {

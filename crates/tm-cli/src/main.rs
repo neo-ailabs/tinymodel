@@ -3977,6 +3977,7 @@ fn cmd_bench_cuda(opts: RunOpts) -> Result<()> {
                 probe::collect_telemetry()
             };
 
+            let t3_before = runner.tier3_stats();
             let t_pp = Instant::now();
             let first_tok = if let tm_cuda::CudaRunner::Inkling2(ik) = &mut runner {
                 if let Some(ref mut ds) = dspark_cuda {
@@ -4383,11 +4384,48 @@ fn cmd_bench_cuda(opts: RunOpts) -> Result<()> {
                 && ik.has_host_offload_layers()
             {
                 ik.weights_mode()
+            } else if let Some(wm) = runner.weights_mode_override() {
+                wm
             } else if runner.host_offloaded_moe_layers() > 0 {
                 format!("device-vram+ddr_moe_{}", runner.host_offloaded_moe_layers())
             } else {
                 "device-vram".to_string()
             };
+            if let Some(t3s) = runner.tier3_stats() {
+                let d_steps = t3_before
+                    .map(|b| t3s.decode_steps.saturating_sub(b.decode_steps))
+                    .unwrap_or(t3s.decode_steps);
+                let d_miss_layers = t3_before
+                    .map(|b| {
+                        t3s.decode_disk_miss_layers
+                            .saturating_sub(b.decode_disk_miss_layers)
+                    })
+                    .unwrap_or(t3s.decode_disk_miss_layers);
+                let d_misses = t3_before
+                    .map(|b| t3s.decode_misses.saturating_sub(b.decode_misses))
+                    .unwrap_or(t3s.decode_misses);
+                let d_promotes = t3_before
+                    .map(|b| t3s.decode_promotes.saturating_sub(b.decode_promotes))
+                    .unwrap_or(t3s.decode_promotes);
+                let d_pp_exps = t3_before
+                    .map(|b| t3s.prefill_disk_exps.saturating_sub(b.prefill_disk_exps))
+                    .unwrap_or(t3s.prefill_disk_exps);
+                let d_disk_bytes = t3_before
+                    .map(|b| t3s.disk_bytes_read.saturating_sub(b.disk_bytes_read))
+                    .unwrap_or(t3s.disk_bytes_read);
+                eprintln!(
+                    "[tm-cuda] tier3_stats case={} r{}: d_steps={} d_miss_layers={} d_tg_misses={} d_promotes={} d_pp_exps={} d_disk_mib={:.1} (cum_disk_mib={:.1})",
+                    case_name,
+                    round_idx + 1,
+                    d_steps,
+                    d_miss_layers,
+                    d_misses,
+                    d_promotes,
+                    d_pp_exps,
+                    d_disk_bytes as f64 / (1024.0 * 1024.0),
+                    t3s.disk_bytes_read as f64 / (1024.0 * 1024.0),
+                );
+            }
             let wmode = if dspark_cuda.is_some() {
                 format!(
                     "{base_wmode}+dspark_gpu_k{}({}/{})",

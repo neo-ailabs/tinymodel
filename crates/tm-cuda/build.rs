@@ -58,11 +58,13 @@ fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let cu_src = manifest_dir.join("kernels/cuda_ops.cu");
     let prebuilt_ptx = manifest_dir.join("ptx/cuda_ops.ptx");
+    let prebuilt_ptx_sm80 = manifest_dir.join("ptx/cuda_ops_sm80.ptx");
     let dst_ptx = out_dir.join("cuda_ops.ptx");
     let dst_ptx_sm80 = out_dir.join("cuda_ops_sm80.ptx");
 
     println!("cargo:rerun-if-changed={}", cu_src.display());
     println!("cargo:rerun-if-changed={}", prebuilt_ptx.display());
+    println!("cargo:rerun-if-changed={}", prebuilt_ptx_sm80.display());
     println!("cargo:rerun-if-env-changed=NVCC");
     println!("cargo:rerun-if-env-changed=CUDA_HOME");
     println!("cargo:rerun-if-env-changed=TM_CUDA_ARCH");
@@ -87,7 +89,12 @@ fn main() {
 
     if prebuilt_ptx.exists() {
         fs::copy(&prebuilt_ptx, &dst_ptx).expect("failed to copy prebuilt cuda_ops.ptx");
-        fs::copy(&prebuilt_ptx, &dst_ptx_sm80).expect("failed to copy prebuilt cuda_ops_sm80.ptx");
+        let src_sm80 = if prebuilt_ptx_sm80.exists() {
+            &prebuilt_ptx_sm80
+        } else {
+            &prebuilt_ptx
+        };
+        fs::copy(src_sm80, &dst_ptx_sm80).expect("failed to copy prebuilt cuda_ops_sm80.ptx");
     } else {
         let stub = ".version 7.0\n.target sm_75\n.address_size 64\n\0";
         fs::write(&dst_ptx, stub).expect("failed to write stub PTX");

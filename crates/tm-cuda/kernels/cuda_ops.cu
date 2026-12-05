@@ -7133,6 +7133,8 @@ __global__ void moe_stage_decode_misses(
     __shared__ uint8_t miss_ts[24];
     __shared__ int miss_sh[24];
 
+    const int part_bits = part_mask & 0xFF;
+    const int host_lim = (part_mask >> 8) - 1;
     const int lim = min(rows_slots, 21);
     if (threadIdx.x < 32u) {
         const int lane = int(threadIdx.x);
@@ -7144,11 +7146,15 @@ __global__ void moe_stage_decode_misses(
                 c_slot = (opt_slot_of_exp != nullptr) ? opt_slot_of_exp[exp_id] : (-1 - int(exp_id));
             }
         }
-        const uint32_t mask = __ballot_sync(0xffffffffu, lane < lim && exp_id != 0xFFFFFFFFu && c_slot < 0);
+        const bool is_host_miss = (lane < lim)
+            && (exp_id != 0xFFFFFFFFu)
+            && (c_slot < 0)
+            && (host_lim < 0 || (-1 - c_slot) < host_lim);
+        const uint32_t mask = __ballot_sync(0xffffffffu, is_host_miss);
         if (lane == 0) {
             s_n_miss = __popc(mask);
         }
-        if (lane < lim && exp_id != 0xFFFFFFFFu && c_slot < 0) {
+        if (is_host_miss) {
             const int rank = __popc(mask & ((1u << lane) - 1u));
             miss_ts[rank] = uint8_t(lane);
             miss_sh[rank] = -1 - c_slot;
@@ -7190,11 +7196,11 @@ __global__ void moe_stage_decode_misses(
         }
     };
 
-    if ((part_mask & 1) != 0) {
+    if ((part_bits & 1) != 0) {
         copy_all_misses(host_g, g_exp_bytes, 0u);
         copy_all_misses(host_u, u_exp_bytes, 1u);
     }
-    if ((part_mask & 2) != 0) {
+    if ((part_bits & 2) != 0) {
         copy_all_misses(host_d, d_exp_bytes, 2u);
     }
 }
@@ -7398,7 +7404,8 @@ __global__ void moe_cache_tick_decide(
             uint32_t best_miss_cnt = 0u;
             if (is_prefill) {
                 for (int e = 0; e < n_expert; ++e) {
-                    if (slot_of_exp[e] < 0) {
+                    const int se = slot_of_exp[e];
+                    if (se < 0 && (-1 - se) < host_slots) {
                         const uint32_t c = hit_counts[e];
                         if (c > best_miss_cnt) {
                             best_miss_cnt = c;
@@ -7410,11 +7417,14 @@ __global__ void moe_cache_tick_decide(
                 const int check_ent = min(n_ent, 24);
                 for (int i = 0; i < check_ent; ++i) {
                     const uint32_t e = top_ids[i];
-                    if (e < uint32_t(n_expert) && slot_of_exp[e] < 0) {
-                        const uint32_t c = hit_counts[e];
-                        if (c > best_miss_cnt) {
-                            best_miss_cnt = c;
-                            best_miss = int(e);
+                    if (e < uint32_t(n_expert)) {
+                        const int se = slot_of_exp[e];
+                        if (se < 0 && (-1 - se) < host_slots) {
+                            const uint32_t c = hit_counts[e];
+                            if (c > best_miss_cnt) {
+                                best_miss_cnt = c;
+                                best_miss = int(e);
+                            }
                         }
                     }
                 }

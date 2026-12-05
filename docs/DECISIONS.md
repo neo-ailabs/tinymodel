@@ -617,6 +617,30 @@
     - **Google Pixel 8（Tensor G3，Android）** 与 **Rockchip RK3588（`4×A76 + 4×A55`，Linux SBC）**：端侧编译完全隔离 `tm-cuda`，二进制体积、`mmap` 零拷贝与 `<5 W` / `6.5–9.5 W` 功耗包络零回退。
     - **Raspberry Pi 5（`4×A76`）** 与 **Raspberry Pi 4B / Zero 2W（`micro` 档 `ARMv8.0 NEON`）**：`edge`/`micro` 构建完全隔离 `tm-cuda`，`micro` 纯静态 ELF `≤ 2 MiB`、`0` 条 `sdot`/`smmla` 指令及生成路径零堆分配不变。
 
+## ADR-048：真三级异构存储（`VRAM + DRAM DEVICEMAP + DISK O_DIRECT`）零 Swap 稀疏 MoE 调度与 SLRU 动态晋升（2026-12-04）
+
+- **状态**：Accepted（2026-12-04）
+- **背景**：在仅配 `15 GB` VRAM 与 `12.67 GiB` 主机 RAM（`SwapTotal = 0 B`）的标准 Colab Tesla T4 等低内存主机上运行 `59.993 GB`（`55.873 GiB`）`Qwen4-35B-A3B Q8_0` 时，模型总量是 `VRAM + DRAM` 之和（`27.67 GiB`）的 `2.02×`，仅 40 层 MoE 专家即占 `31.875 GiB`；原有两级 `VRAM + DRAM DEVICEMAP`（`ADR-045`/`ADR-046`）需 `20.42 GiB` 锁页主机内存直接触发 `CUDA_ERROR_OUT_OF_MEMORY`，而普通 CPU `mmap` 则在 `12.67 GiB` 内存下剧烈页缓存抖动跌至 `0.43 tok/s`。必须在**全程零 Swap**约束下打通 `VRAM / DRAM / DISK` 真三级存储协同。
+- **决策**：
+  1. **三态统一路由编码与双 PTX 零溢出内核保护（`cuda_ops.cu`、`build.rs`）**：
+     - 保持 `slot_of_exp[e]` 单数组零扩容编码：`>= 0` 为 Tier-1 VRAM，`-host_slots ..= -1` 为 Tier-2 DRAM `DEVICEMAP`，`< -host_slots`（`-1 - host_slots - e`）为 Tier-3 DISK `O_DIRECT`；
+     - 收紧 `moe_cache_tick_decide` 仅在 `Tier-1 <-> Tier-2` 间执行 GPU 交换，永不触碰 Tier-3 磁盘专家；扩展 `moe_stage_decode_misses` 通过 `part_mask` 高位解析 `host_lim` 以跳过 `host_slots == 0` 与预装填 Tier-3 槽位；修复 `build.rs` 预编译 `cuda_ops_sm80.ptx` 回退路径；`compute_75`/`compute_80` 双 PTX 均保持 `0` 寄存器溢出。
+  2. **4096B 页对齐零反弹 `O_DIRECT` 与单遍加载（`tm-gguf/src/lib.rs`、`tm-cuda/src/driver.rs`、`llama_runner.rs`）**：
+     - `DirectTensorReader::read_exact_uncached` 对 4096B 对齐的偏移、目标指针与长度启用零反弹直读路径；`CudaHostMappedArena` 保证所有子分配 4096B 对齐（恰好匹配 `Q8_0` 单专家 `1,114,112 B = 272 × 4096 B`）；
+     - 新增 `plan_moe_host_dram_slots`（支持 `TM_CUDA_MOE_RAM_MIB` 与自动 `/proc/meminfo` + cgroup v2 `1.5–2.5 GiB` 安全水位守护），`load_compact_moe_proj_single_pass` 单遍升序 `O_DIRECT` 仅载入 `Tier-1 + Tier-2` 专家，跳过 Tier-3 冷专家且不产生任何 OS 页缓存。
+  3. **零堆分配 `Tier3SharedIo`、SLRU 试用环动态晋升与 `DiskTokenEmbd` / `ple_direct`（`llama_runner.rs`、`qwen4exp_runner.rs`、`tm-cli`）**：
+     - `Tier3SharedIo` 以固定栈数组（零生成路径堆分配）驱动 `QD ≤ 6` 并发合并 `O_DIRECT` 读取；Decode 缺失采用 SLRU 试用环淘汰 Tier-2 非活跃冷槽（只读 GGUF 零回写 I/O），Prefill 采用频率门控预热晋升 + `≤ 32` 专家波次合并流式读取；受 `TM_CUDA_MOE_TIER3_PROMOTE` 控制，且 `disk_offloaded_moe_layers == 0` 时完整保留既有 `CudaGraphExec` 路径零回归；
+     - 在 Tier-3 激活时自动启用 `DiskTokenEmbd`（`4,096` 槽行缓存 + `O_DIRECT`，释放 `515.3 MiB` 宿主内存换取 `+4` 专家/层）与 Shard 2 PLE `O_DIRECT` 直读。
+- **后果与全参考设备分析**：
+  - **Colab `NVIDIA Tesla T4 15GB + 12.67 GiB RAM（0 Swap）` 实测验收（2026-12-04，详见 `docs/research/28-qwen4-35b-a3b-q8-t4-12gb-3tier-storage.md` 与 `bench/results/nvidia-t4/2026-12-04-qwen4-35b-a3b-q8-12gb-3tier.json`）**：
+    - **全栈 `0-ULP` 与零 Swap 验收**：实机 Tesla T4（`TMPDIR=/content/work` 真 `O_DIRECT`）通过 `parity_cuda_l1_adr048_3tier_vram_dram_disk_odirect`（All-VRAM / 2-Tier / 3-Tier SLRU / VRAM+Disk `RAM=0` 四模式 `pp24` + 12 步 Decode + `mid6` 全 `0-ULP`）及 `2/2` `parity_cuda_l3_qwen4exp` 回归；11 组 59.99 GB 实测全程 `SwapTotal = 0 B / SwapUsed = 0 B`、`aborted_low_mem = false`，`RAM=2/4/6/9.03 GiB` 与 `PROMOTE=0` 共 45 轮 128-token 贪心哈希 **100% 逐位一致**；
+    - **性能与消融结论**：`auto` 自动排布 `86 VRAM (10.81 GiB) + 72 DRAM (9.03 GiB) + 96 DISK (12.03 GiB)`，最低 `MemAvailable 1.84 GiB`，冷加载 **`116.40 s`**（快于 `50 GiB` 两级 `147.20 s` `-30.8 s`），收敛 Decode 达 **`p_code 18.41 tok/s`（`F16-KV`）/ `16.35`（`Q8_0-KV`）、`p_math 17.05 tok/s`（`0.49 tok/J`）、`p_json 8.13`、`bench512 7.73 tok/s`（`pp 25.43`）**，较同机 2T CPU `mmap`（`0.43 tok/s`）提速 **`38.0×–42.8×`**；SLRU 动态晋升较静态三级（`PROMOTE=0` `0.72–1.37 tok/s`）提速 **`10.5×–17.2×`**、磁盘读量降 **`13.1×–43.4×`**（缺失降 `29.4×–70.8×`，命中率最高 **`99.66%`**）；`TM_CUDA_MOE_RAM_MIB=0` 仅用 **`0.13 GiB` 私有脏内存**即可运行 `59.99 GB Q8_0`，`2 GiB` 即提速 `5.1×–6.3×`，`6/9 GiB` 呈现清晰工作集相变拐点。
+  - **六类固定参考设备影响分析**：
+    - **独立 CUDA GPU 主机（`Tesla T4 15GB + 12.67 GiB` 实测；兼顾 L4/4090/A100/Blackwell）**：低内存宿主机直接解锁超大 `Q8_0` MoE 零 Swap 高速运行，大内存主机 `disk_offloaded_moe_layers == 0` 零开销零回退；搭配本机 NVMe SSD（`3.5–7 GB/s`）将进一步放大冷启动与长提示吞吐。
+    - **Apple M4（`16 GB` macOS）**：`tm-metal` 完全隔离无回归，SLRU + 零反弹直读范式可直接指导后续 Metal + NVMe 三级 MoE 扩展。
+    - **Google Pixel 8（Tensor G3，`8 GB` Android）** 与 **Rockchip RK3588（`4×A76 + 4×A55`，`8/16/32 GB` Linux SBC）**：端侧编译完全隔离 `tm-cuda`，二进制体积与现有性能/功耗（Pixel 8 `<5 W`、RK3588 `6.5–9.5 W`）零回退；`tm-gguf` 新增的 4096B 零反弹 `O_DIRECT` 快速路径在 UFS 4.0（Pixel 8）与 PCIe 3.0 NVMe（RK3588 `3.2 GB/s`）上可直接赋能端侧低内存大 MoE 零页缓存流式读取。
+    - **Raspberry Pi 5（`4×A76`）** 与 **Raspberry Pi 4B / Zero 2W（`micro` 档 `ARMv8.0 NEON`）**：`edge`/`micro` 构建完全隔离 `tm-cuda`，保持 `≤ 2 MiB` 纯静态 ELF、`0` 条 `sdot`/`smmla` 指令及生成路径零堆分配不变。
+
 ## ADR-046：跨后端 `#33626` 单次派发与 `UD-Q4_K_XL` / `--kv-type q8_0` 甜点档全栈内核优化（`P3-1 + P3-2`，2026-12-04）
 
 - **状态**：Accepted（2026-12-04）
@@ -670,3 +694,27 @@
     - **Apple M4（`16 GB` macOS / `64 GB+` M4 Max）**：CUDA 内核改动完整隔离在 `tm-cuda`，`tm-runtime` `SpecController` 修复纯安全 Rust 无回归，`12–22 W` 功耗与 `Gemma 4 E2B` `52.3 tok/s` 不变。
     - **Google Pixel 8（Tensor G3，`8 GB` Android）** 与 **Rockchip RK3588（`4×A76 + 4×A55`，`16/32 GB` Linux SBC）**：端侧编译完全隔离 `tm-cuda`，`SpecController` 消除合并计时双重扣费使端侧自适应投机门控更精确，Pixel 8 `<5 W` / `1.47 GiB` RSS 与 RK3588 `6.5–9.5 W` / 零堆分配不变。
     - **Raspberry Pi 5（`4×A76`）** 与 **Raspberry Pi 4B / Zero 2W（`micro` 档 `ARMv8.0 NEON`）**：`edge`/`micro` 构建完全隔离 `tm-cuda`，`micro` 纯静态 ELF `≤ 2 MiB`、`0` 条 `sdot`/`smmla` 指令及生成路径零堆分配不变。
+
+## ADR-048：真三级异构存储（`VRAM + DRAM DEVICEMAP + DISK O_DIRECT`）零 Swap 稀疏 MoE 调度与 SLRU 动态晋升（2026-12-04）
+
+- **状态**：Accepted（2026-12-04）
+- **背景**：在仅配 `15 GB` VRAM 与 `12.67 GiB` 主机 RAM（`SwapTotal = 0 B`）的标准 Colab Tesla T4 等低内存主机上运行 `59.993 GB`（`55.873 GiB`）`Qwen4-35B-A3B Q8_0` 时，模型总量是 `VRAM + DRAM` 之和（`27.67 GiB`）的 `2.02×`，仅 40 层 MoE 专家即占 `31.875 GiB`；原有两级 `VRAM + DRAM DEVICEMAP`（`ADR-045`/`ADR-046`）需 `20.42 GiB` 锁页主机内存直接触发 `CUDA_ERROR_OUT_OF_MEMORY`，而普通 CPU `mmap` 则在 `12.67 GiB` 内存下剧烈页缓存抖动跌至 `0.43 tok/s`。必须在**全程零 Swap**约束下打通 `VRAM / DRAM / DISK` 真三级存储协同。
+- **决策**：
+  1. **三态统一路由编码与双 PTX 零溢出内核保护（`cuda_ops.cu`、`build.rs`）**：
+     - 保持 `slot_of_exp[e]` 单数组零扩容编码：`>= 0` 为 Tier-1 VRAM，`-host_slots ..= -1` 为 Tier-2 DRAM `DEVICEMAP`，`< -host_slots`（`-1 - host_slots - e`）为 Tier-3 DISK `O_DIRECT`；
+     - 收紧 `moe_cache_tick_decide` 仅在 `Tier-1 <-> Tier-2` 间执行 GPU 交换，永不触碰 Tier-3 磁盘专家；扩展 `moe_stage_decode_misses` 通过 `part_mask` 高位解析 `host_lim` 以跳过 `host_slots == 0` 与预装填 Tier-3 槽位；修复 `build.rs` 预编译 `cuda_ops_sm80.ptx` 回退路径；`compute_75`/`compute_80` 双 PTX 均保持 `0` 寄存器溢出。
+  2. **4096B 页对齐零反弹 `O_DIRECT` 与单遍加载（`tm-gguf/src/lib.rs`、`tm-cuda/src/driver.rs`、`llama_runner.rs`）**：
+     - `DirectTensorReader::read_exact_uncached` 对 4096B 对齐的偏移、目标指针与长度启用零反弹直读路径；`CudaHostMappedArena` 保证所有子分配 4096B 对齐（恰好匹配 `Q8_0` 单专家 `1,114,112 B = 272 × 4096 B`）；
+     - 新增 `plan_moe_host_dram_slots`（支持 `TM_CUDA_MOE_RAM_MIB` 与自动 `/proc/meminfo` + cgroup v2 `1.5–2.5 GiB` 安全水位守护），`load_compact_moe_proj_single_pass` 单遍升序 `O_DIRECT` 仅载入 `Tier-1 + Tier-2` 专家，跳过 Tier-3 冷专家且不产生任何 OS 页缓存。
+  3. **零堆分配 `Tier3SharedIo`、SLRU 试用环动态晋升与 `DiskTokenEmbd` / `ple_direct`（`llama_runner.rs`、`qwen4exp_runner.rs`、`tm-cli`）**：
+     - `Tier3SharedIo` 以固定栈数组（零生成路径堆分配）驱动 `QD ≤ 6` 并发合并 `O_DIRECT` 读取；Decode 缺失采用 SLRU 试用环淘汰 Tier-2 非活跃冷槽（只读 GGUF 零回写 I/O），Prefill 采用频率门控预热晋升 + `≤ 32` 专家波次合并流式读取；受 `TM_CUDA_MOE_TIER3_PROMOTE` 控制，且 `disk_offloaded_moe_layers == 0` 时完整保留既有 `CudaGraphExec` 路径零回归；
+     - 在 Tier-3 激活时自动启用 `DiskTokenEmbd`（`4,096` 槽行缓存 + `O_DIRECT`，释放 `515.3 MiB` 宿主内存换取 `+4` 专家/层）与 Shard 2 PLE `O_DIRECT` 直读。
+- **后果与全参考设备分析**：
+  - **Colab `NVIDIA Tesla T4 15GB + 12.67 GiB RAM（0 Swap）` 实测验收（2026-12-04，详见 `docs/research/28-qwen4-35b-a3b-q8-t4-12gb-3tier-storage.md` 与 `bench/results/nvidia-t4/2026-12-04-qwen4-35b-a3b-q8-12gb-3tier.json`）**：
+    - **全栈 `0-ULP` 与零 Swap 验收**：实机 Tesla T4（`TMPDIR=/content/work` 真 `O_DIRECT`）通过 `parity_cuda_l1_adr048_3tier_vram_dram_disk_odirect`（All-VRAM / 2-Tier / 3-Tier SLRU / VRAM+Disk `RAM=0` 四模式 `pp24` + 12 步 Decode + `mid6` 全 `0-ULP`）及 `2/2` `parity_cuda_l3_qwen4exp` 回归；11 组 59.99 GB 实测全程 `SwapTotal = 0 B / SwapUsed = 0 B`、`aborted_low_mem = false`，`RAM=2/4/6/9.03 GiB` 与 `PROMOTE=0` 共 45 轮 128-token 贪心哈希 **100% 逐位一致**；
+    - **性能与消融结论**：`auto` 自动排布 `86 VRAM (10.81 GiB) + 72 DRAM (9.03 GiB) + 96 DISK (12.03 GiB)`，最低 `MemAvailable 1.84 GiB`，冷加载 **`116.40 s`**（快于 `50 GiB` 两级 `147.20 s` `-30.8 s`），收敛 Decode 达 **`p_code 18.41 tok/s`（`F16-KV`）/ `16.35`（`Q8_0-KV`）、`p_math 17.05 tok/s`（`0.49 tok/J`）、`p_json 8.13`、`bench512 7.73 tok/s`（`pp 25.43`）**，较同机 2T CPU `mmap`（`0.43 tok/s`）提速 **`38.0×–42.8×`**；SLRU 动态晋升较静态三级（`PROMOTE=0` `0.72–1.37 tok/s`）提速 **`10.5×–17.2×`**、磁盘读量降 **`13.1×–43.4×`**（缺失降 `29.4×–70.8×`，命中率最高 **`99.66%`**）；`TM_CUDA_MOE_RAM_MIB=0` 仅用 **`0.13 GiB` 私有脏内存**即可运行 `59.99 GB Q8_0`，`2 GiB` 即提速 `5.1×–6.3×`，`6/9 GiB` 呈现清晰工作集相变拐点。
+  - **六类固定参考设备影响分析**：
+    - **独立 CUDA GPU 主机（`Tesla T4 15GB + 12.67 GiB` 实测；兼顾 L4/4090/A100/Blackwell）**：低内存宿主机直接解锁超大 `Q8_0` MoE 零 Swap 高速运行，大内存主机 `disk_offloaded_moe_layers == 0` 零开销零回退；搭配本机 NVMe SSD（`3.5–7 GB/s`）将进一步放大冷启动与长提示吞吐。
+    - **Apple M4（`16 GB` macOS）**：`tm-metal` 完全隔离无回归，SLRU + 零反弹直读范式可直接指导后续 Metal + NVMe 三级 MoE 扩展。
+    - **Google Pixel 8（Tensor G3，`8 GB` Android）** 与 **Rockchip RK3588（`4×A76 + 4×A55`，`8/16/32 GB` Linux SBC）**：端侧编译完全隔离 `tm-cuda`，二进制体积与现有性能/功耗（Pixel 8 `<5 W`、RK3588 `6.5–9.5 W`）零回退；`tm-gguf` 新增的 4096B 零反弹 `O_DIRECT` 快速路径在 UFS 4.0（Pixel 8）与 PCIe 3.0 NVMe（RK3588 `3.2 GB/s`）上可直接赋能端侧低内存大 MoE 零页缓存流式读取。
+    - **Raspberry Pi 5（`4×A76`）** 与 **Raspberry Pi 4B / Zero 2W（`micro` 档 `ARMv8.0 NEON`）**：`edge`/`micro` 构建完全隔离 `tm-cuda`，保持 `≤ 2 MiB` 纯静态 ELF、`0` 条 `sdot`/`smmla` 指令及生成路径零堆分配不变。
