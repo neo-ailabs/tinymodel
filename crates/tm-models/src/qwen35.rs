@@ -270,6 +270,10 @@ impl Qwen35State {
     pub fn logits(&self) -> &[f32] {
         &self.logits
     }
+
+    pub fn logits_mut(&mut self) -> &mut [f32] {
+        &mut self.logits
+    }
 }
 
 /// CPU operator timing breakdown for Qwen3.5 hybrid decode.

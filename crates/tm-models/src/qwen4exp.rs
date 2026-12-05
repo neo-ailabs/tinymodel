@@ -2125,6 +2125,10 @@ impl Qwen4ExpState {
     pub fn logits(&self) -> &[f32] {
         &self.logits
     }
+
+    pub fn logits_mut(&mut self) -> &mut [f32] {
+        &mut self.logits
+    }
 }
 
 #[cfg(test)]

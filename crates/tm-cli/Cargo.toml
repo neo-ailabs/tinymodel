@@ -12,13 +12,14 @@ name = "tinymodel"
 path = "src/main.rs"
 
 [features]
-default = ["edge", "cuda", "metal", "vulkan", "train"]
+default = ["edge", "cuda", "metal", "vulkan", "train", "serve"]
 micro = ["tm-cpu/micro"]
-edge = ["tm-cpu/edge"]
-cuda = ["dep:tm-cuda"]
+edge = ["tm-cpu/edge", "serve"]
+cuda = ["dep:tm-cuda", "tm-server?/cuda"]
 metal = ["dep:tm-metal"]
 vulkan = ["dep:tm-vulkan"]
 train = ["dep:tm-train"]
+serve = ["dep:tm-server"]
 
 [dependencies]
 anyhow = "1"
@@ -30,6 +31,7 @@ tm-lora = { path = "../tm-lora" }
 tm-metal = { path = "../tm-metal", optional = true }
 tm-models = { path = "../tm-models" }
 tm-runtime = { path = "../tm-runtime" }
+tm-server = { path = "../tm-server", optional = true }
 tm-tokenizer = { path = "../tm-tokenizer" }
 tm-train = { path = "../tm-train", optional = true }
 tm-vulkan = { path = "../tm-vulkan", optional = true }

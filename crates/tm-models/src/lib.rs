@@ -11,6 +11,7 @@ pub mod lfm2;
 pub mod llama;
 pub mod mamba2;
 pub mod moe;
+pub mod paged;
 pub mod qwen35;
 pub mod qwen4exp;
 pub mod sampler;
@@ -36,8 +37,8 @@ pub use inkling2::{
 };
 pub use lfm2::{Lfm2Config, Lfm2LayerWeights, Lfm2Model, Lfm2OpWeights, Lfm2State};
 pub use llama::{
-    CpuDecodeProfile, LlamaConfig, LlamaLayerWeights, LlamaModel, LlamaState, ModelError,
-    RawMatView,
+    CpuDecodeProfile, LlamaConfig, LlamaLayerWeights, LlamaModel, LlamaPagedScratch, LlamaState,
+    ModelError, PagedDecodeItem, RawMatView,
 };
 pub use mamba2::{
     Mamba2AttnWeights, Mamba2Block, Mamba2Config, Mamba2FfnWeights, Mamba2LayerWeights,
@@ -48,6 +49,9 @@ pub use moe::{
     ExpertGatingFunc, MOE_NORM_CLAMP_F16_MIN, MoeArchParams, MoeScratch, PackedExperts,
     SharedExpertWeights, SparseMoeConfig, SparseMoeFfn, compute_moe_routing_row,
     eval_sparse_moe_ffn, load_layer_moe_ffn, parse_moe_arch_params,
+};
+pub use paged::{
+    DEFAULT_KV_PAGE_SIZE, PagedKvPool, PagedKvStats, PagedPrefillReport, SeqPageTable,
 };
 pub use qwen4exp::{
     Qwen4ExpAttnWeights, Qwen4ExpConfig, Qwen4ExpHcWeights, Qwen4ExpLayerWeights, Qwen4ExpModel,

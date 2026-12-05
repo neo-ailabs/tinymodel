@@ -4,6 +4,8 @@
 //! architectures (`llama`, `qwen3`, `qwen35`, `gemma4`, `lfm2`), `Q8_0` KV cache (`F-14`),
 //! speculative decoding (`F-12`, `ADR-005`), and LRU `PrefixCache` (`F-13`).
 
+pub mod holdback;
+pub mod persist;
 pub mod prefix_cache;
 pub mod spec;
 
@@ -23,11 +25,23 @@ pub use tm_models::{
     PreprocessedImage, RgbImage, VisionConfig, VisionEmbeddings, VisionModel, VisionProjectorType,
 };
 
+pub use holdback::{HoldbackStep, StopHoldback, utf8_safe_emit_len};
+pub use persist::SessionPersistError;
 pub use prefix_cache::{CachedLayer, PrefixCache};
 pub use spec::{
     DraftChoice, LinearMtpHead, MAX_DRAFT_TOKENS, MIN_NET_GAIN_THRESHOLD, MtpDrafter,
     SpecController, SpecMode, SpecStats, SuffixDrafter,
 };
+pub use tm_models::{
+    DEFAULT_KV_PAGE_SIZE, LlamaPagedScratch, PagedDecodeItem, PagedKvPool, PagedKvStats,
+    PagedPrefillReport, SeqPageTable,
+};
+
+/// Returns `true` if any logit is `NaN` or `±Inf` (`ARCHITECTURE.md` §6: cache must be purged).
+#[inline]
+pub fn has_non_finite_logits(logits: &[f32]) -> bool {
+    !logits.iter().all(|v| v.is_finite())
+}
 
 /// A contiguous text or vision segment in a multimodal prompt (`ADR-019`).
 pub enum MultimodalChunk<'a> {
@@ -742,6 +756,31 @@ impl<'a> Session<'a> {
 
     pub fn pos(&self) -> usize {
         self.pos
+    }
+
+    pub(crate) fn set_pos(&mut self, pos: usize) {
+        self.pos = pos;
+    }
+
+    /// Saves current session state and `history_tokens` to disk (`F-15`).
+    pub fn save_state_file(
+        &self,
+        path: &Path,
+        history_tokens: &[u32],
+    ) -> Result<(), SessionPersistError> {
+        persist::save_session_file(self, path, history_tokens)
+    }
+
+    /// Validates and restores a saved session file from disk (`F-15`), returning saved `history_tokens`.
+    pub fn load_state_file(&mut self, path: &Path) -> Result<Vec<u32>, SessionPersistError> {
+        persist::load_session_file(self, path)
+    }
+
+    /// Clears `PrefixCache` and resets session state when non-finite logits are detected (`ARCHITECTURE.md` §6).
+    pub fn purge_on_non_finite(&mut self) {
+        self.cache.clear();
+        self.state.reset();
+        self.pos = 0;
     }
 
     pub fn logits(&self) -> &[f32] {

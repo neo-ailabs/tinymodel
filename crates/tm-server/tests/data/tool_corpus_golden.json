@@ -1,0 +1,336 @@
+[
+  {
+    "name": "xml_func_single_basic",
+    "format": "xml_function",
+    "initial_in_think": false,
+    "schemas": {
+      "get_weather": { "city": "string", "days": "integer", "celsius": "boolean" }
+    },
+    "raw": "<tool_call>\n<function=get_weather>\n<parameter=city>\nBeijing\n</parameter>\n<parameter=days>\n3\n</parameter>\n<parameter=celsius>\nTrue\n</parameter>\n</function>\n</tool_call>",
+    "expected": [
+      {
+        "type": "tool_call",
+        "index": 0,
+        "name": "get_weather",
+        "arguments": { "city": "Beijing", "days": 3, "celsius": true }
+      }
+    ]
+  },
+  {
+    "name": "xml_func_multi_with_prose_and_think",
+    "format": "xml_function",
+    "initial_in_think": false,
+    "schemas": {},
+    "raw": "<think>\nNeed weather for two cities.\n</think>\n\nChecking both cities now.\n<tool_call>\n<function=get_weather>\n<parameter=city>\n北京\n</parameter>\n</function>\n</tool_call>\n<tool_call>\n<function=get_weather>\n<parameter=city>\n上海🌤️\n</parameter>\n<parameter=verbose>\nFalse\n</parameter>\n</function>\n</tool_call>",
+    "expected": [
+      { "type": "reasoning", "text": "\nNeed weather for two cities.\n" },
+      { "type": "content", "text": "Checking both cities now.\n" },
+      { "type": "tool_call", "index": 0, "name": "get_weather", "arguments": { "city": "北京" } },
+      { "type": "content", "text": "\n" },
+      { "type": "tool_call", "index": 1, "name": "get_weather", "arguments": { "city": "上海🌤️", "verbose": false } }
+    ]
+  },
+  {
+    "name": "xml_func_prompt_preopened_think",
+    "format": "xml_function",
+    "initial_in_think": true,
+    "schemas": { "calc": { "expr": "string", "precision": "integer" } },
+    "raw": "Let me compute 6*7 via calc.</think>\n\n<tool_call>\n<function=calc>\n<parameter=expr>\n6 * 7\n</parameter>\n<parameter=precision>\n2\n</parameter>\n</function>\n</tool_call>",
+    "expected": [
+      { "type": "reasoning", "text": "Let me compute 6*7 via calc." },
+      { "type": "tool_call", "index": 0, "name": "calc", "arguments": { "expr": "6 * 7", "precision": 2 } }
+    ]
+  },
+  {
+    "name": "xml_func_unclosed_think_eof",
+    "format": "xml_function",
+    "initial_in_think": true,
+    "schemas": {},
+    "raw": "Still thinking deeply about recursion without closing tag... 你好世界",
+    "expected": [
+      { "type": "reasoning", "text": "Still thinking deeply about recursion without closing tag... 你好世界" }
+    ]
+  },
+  {
+    "name": "xml_func_explicit_unclosed_think_eof",
+    "format": "xml_function",
+    "initial_in_think": false,
+    "schemas": {},
+    "raw": "<think>Step 1: analyze input\nStep 2: hit max_tokens before closing",
+    "expected": [
+      { "type": "reasoning", "text": "Step 1: analyze input\nStep 2: hit max_tokens before closing" }
+    ]
+  },
+  {
+    "name": "xml_func_json_container_params_and_none",
+    "format": "xml_function",
+    "initial_in_think": false,
+    "schemas": {
+      "search": { "tags": "array", "filter": "object", "limit": "integer", "note": "string" }
+    },
+    "raw": "<tool_call>\n<function=search>\n<parameter=tags>\n[\"rust\", \"llm\"]\n</parameter>\n<parameter=filter>\n{\"active\": True, \"deleted\": False, \"owner\": None}\n</parameter>\n<parameter=limit>\n10\n</parameter>\n<parameter=note>\n42\n</parameter>\n</function>\n</tool_call>",
+    "expected": [
+      {
+        "type": "tool_call",
+        "index": 0,
+        "name": "search",
+        "arguments": {
+          "tags": ["rust", "llm"],
+          "filter": { "active": true, "deleted": false, "owner": null },
+          "limit": 10,
+          "note": "42"
+        }
+      }
+    ]
+  },
+  {
+    "name": "xml_func_bare_without_tool_call_wrapper",
+    "format": "xml_function",
+    "initial_in_think": false,
+    "schemas": {},
+    "raw": "Running command:\n<function=run_cmd>\n<parameter=cmd>\nls -la\n</parameter>\n</function>",
+    "expected": [
+      { "type": "content", "text": "Running command:\n" },
+      { "type": "tool_call", "index": 0, "name": "run_cmd", "arguments": { "cmd": "ls -la" } }
+    ]
+  },
+  {
+    "name": "xml_func_false_alarm_angle_brackets_in_prose",
+    "format": "xml_function",
+    "initial_in_think": false,
+    "schemas": {},
+    "raw": "In Rust, Vec<T> satisfies a < b && c <tool_not_a_call> and <func=nope>!",
+    "expected": [
+      { "type": "content", "text": "In Rust, Vec<T> satisfies a < b && c <tool_not_a_call> and <func=nope>!" }
+    ]
+  },
+  {
+    "name": "xml_json_single_basic",
+    "format": "xml_json",
+    "initial_in_think": false,
+    "schemas": {},
+    "raw": "<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Tokyo\", \"unit\": \"celsius\"}}\n</tool_call>",
+    "expected": [
+      {
+        "type": "tool_call",
+        "index": 0,
+        "name": "get_weather",
+        "arguments": { "city": "Tokyo", "unit": "celsius" }
+      }
+    ]
+  },
+  {
+    "name": "xml_json_multi_calls_and_prose",
+    "format": "xml_json",
+    "initial_in_think": false,
+    "schemas": {},
+    "raw": "Let me look those up.\n<tool_call>\n{\"name\": \"lookup\", \"arguments\": {\"id\": 1}}\n</tool_call>\n<tool_call>\n{\"name\": \"lookup\", \"arguments\": {\"id\": 2}}\n</tool_call>\nDone dispatching.",
+    "expected": [
+      { "type": "content", "text": "Let me look those up.\n" },
+      { "type": "tool_call", "index": 0, "name": "lookup", "arguments": { "id": 1 } },
+      { "type": "content", "text": "\n" },
+      { "type": "tool_call", "index": 1, "name": "lookup", "arguments": { "id": 2 } },
+      { "type": "content", "text": "\nDone dispatching." }
+    ]
+  },
+  {
+    "name": "xml_json_python_booleans_and_none_preserving_strings",
+    "format": "xml_json",
+    "initial_in_think": false,
+    "schemas": {},
+    "raw": "<tool_call>\n{\"name\": \"toggle\", \"arguments\": {\"enabled\": True, \"dry_run\": False, \"extra\": None, \"label\": \"True False None TrueValue\"}}\n</tool_call>",
+    "expected": [
+      {
+        "type": "tool_call",
+        "index": 0,
+        "name": "toggle",
+        "arguments": {
+          "enabled": true,
+          "dry_run": false,
+          "extra": null,
+          "label": "True False None TrueValue"
+        }
+      }
+    ]
+  },
+  {
+    "name": "xml_json_embedded_closing_tag_in_string",
+    "format": "xml_json",
+    "initial_in_think": false,
+    "schemas": {},
+    "raw": "<tool_call>\n{\"name\": \"write_doc\", \"arguments\": {\"body\": \"example </tool_call> literal inside json\"}}\n</tool_call>",
+    "expected": [
+      {
+        "type": "tool_call",
+        "index": 0,
+        "name": "write_doc",
+        "arguments": { "body": "example </tool_call> literal inside json" }
+      }
+    ]
+  },
+  {
+    "name": "xml_json_think_then_tool_call",
+    "format": "xml_json",
+    "initial_in_think": false,
+    "schemas": {},
+    "raw": "<think>\nFirst check file size.\n</think>\n\n<tool_call>\n{\"name\": \"stat_file\", \"arguments\": {\"path\": \"/tmp/测试.txt\"}}\n</tool_call>",
+    "expected": [
+      { "type": "reasoning", "text": "\nFirst check file size.\n" },
+      { "type": "tool_call", "index": 0, "name": "stat_file", "arguments": { "path": "/tmp/测试.txt" } }
+    ]
+  },
+  {
+    "name": "xml_json_parameters_alias_and_stringified_args",
+    "format": "xml_json",
+    "initial_in_think": false,
+    "schemas": {},
+    "raw": "<tool_call>\n{\"name\": \"ping\", \"parameters\": \"{\\\"host\\\": \\\"127.0.0.1\\\", \\\"ok\\\": True}\"}\n</tool_call>",
+    "expected": [
+      {
+        "type": "tool_call",
+        "index": 0,
+        "name": "ping",
+        "arguments": { "host": "127.0.0.1", "ok": true }
+      }
+    ]
+  },
+  {
+    "name": "xml_json_malformed_recovers_to_content",
+    "format": "xml_json",
+    "initial_in_think": false,
+    "schemas": {},
+    "raw": "Note: <tool_call>not valid json at all</tool_call> end.",
+    "expected": [
+      { "type": "content", "text": "Note: <tool_call>not valid json at all</tool_call> end." }
+    ]
+  },
+  {
+    "name": "xml_json_unclosed_think_no_tool",
+    "format": "xml_json",
+    "initial_in_think": true,
+    "schemas": {},
+    "raw": "Reasoning cut off at token limit before </thin",
+    "expected": [
+      { "type": "reasoning", "text": "Reasoning cut off at token limit before </thin" }
+    ]
+  },
+  {
+    "name": "llama_python_tag_basic",
+    "format": "llama_json",
+    "initial_in_think": false,
+    "schemas": {},
+    "raw": "<|python_tag|>{\"name\": \"get_weather\", \"parameters\": {\"city\": \"Shenzhen\", \"metric\": True}}",
+    "expected": [
+      {
+        "type": "tool_call",
+        "index": 0,
+        "name": "get_weather",
+        "arguments": { "city": "Shenzhen", "metric": true }
+      }
+    ]
+  },
+  {
+    "name": "llama_bare_json_single",
+    "format": "llama_json",
+    "initial_in_think": false,
+    "schemas": {},
+    "raw": "{\"name\": \"read_file\", \"parameters\": {\"path\": \"Cargo.toml\", \"lines\": [1, 20]}}",
+    "expected": [
+      {
+        "type": "tool_call",
+        "index": 0,
+        "name": "read_file",
+        "arguments": { "path": "Cargo.toml", "lines": [1, 20] }
+      }
+    ]
+  },
+  {
+    "name": "llama_bare_json_with_nested_braces_in_string",
+    "format": "llama_json",
+    "initial_in_think": false,
+    "schemas": {},
+    "raw": "{\"name\": \"eval_code\", \"parameters\": {\"src\": \"fn f() { let x = \\\"}\\\"; }\"}}",
+    "expected": [
+      {
+        "type": "tool_call",
+        "index": 0,
+        "name": "eval_code",
+        "arguments": { "src": "fn f() { let x = \"}\"; }" }
+      }
+    ]
+  },
+  {
+    "name": "llama_mistral_tool_calls_array",
+    "format": "llama_json",
+    "initial_in_think": false,
+    "schemas": {},
+    "raw": "[TOOL_CALLS][{\"name\": \"a\", \"arguments\": {\"x\": 1}}, {\"name\": \"b\", \"arguments\": {\"y\": False}}]",
+    "expected": [
+      { "type": "tool_call", "index": 0, "name": "a", "arguments": { "x": 1 } },
+      { "type": "tool_call", "index": 1, "name": "b", "arguments": { "y": false } }
+    ]
+  },
+  {
+    "name": "llama_prose_then_newline_json_call",
+    "format": "llama_json",
+    "initial_in_think": false,
+    "schemas": {},
+    "raw": "Sure, calling now:\n{\"name\": \"sum\", \"parameters\": {\"a\": 3, \"b\": 4}}",
+    "expected": [
+      { "type": "content", "text": "Sure, calling now:\n" },
+      { "type": "tool_call", "index": 0, "name": "sum", "arguments": { "a": 3, "b": 4 } }
+    ]
+  },
+  {
+    "name": "llama_non_tool_json_stays_prose",
+    "format": "llama_json",
+    "initial_in_think": false,
+    "schemas": {},
+    "raw": "Here is config: {\"host\": \"localhost\", \"port\": 8080}",
+    "expected": [
+      { "type": "content", "text": "Here is config: {\"host\": \"localhost\", \"port\": 8080}" }
+    ]
+  },
+  {
+    "name": "llama_think_and_python_tag",
+    "format": "llama_json",
+    "initial_in_think": false,
+    "schemas": {},
+    "raw": "<think>Use python_tag.</think>\n<|python_tag|>{\"name\": \"now\", \"parameters\": {}}",
+    "expected": [
+      { "type": "reasoning", "text": "Use python_tag." },
+      { "type": "tool_call", "index": 0, "name": "now", "arguments": {} }
+    ]
+  },
+  {
+    "name": "none_mode_keeps_tags_verbatim",
+    "format": "none",
+    "initial_in_think": false,
+    "schemas": {},
+    "raw": "Literal <tool_call>{\"name\":\"x\"}</tool_call> stays text.",
+    "expected": [
+      { "type": "content", "text": "Literal <tool_call>{\"name\":\"x\"}</tool_call> stays text." }
+    ]
+  },
+  {
+    "name": "none_mode_still_extracts_think",
+    "format": "none",
+    "initial_in_think": false,
+    "schemas": {},
+    "raw": "<think>plan</think>\n\nFinal answer: 🚀🎉中文测试",
+    "expected": [
+      { "type": "reasoning", "text": "plan" },
+      { "type": "content", "text": "Final answer: 🚀🎉中文测试" }
+    ]
+  },
+  {
+    "name": "xml_func_empty_arguments_function",
+    "format": "xml_function",
+    "initial_in_think": false,
+    "schemas": {},
+    "raw": "<tool_call>\n<function=get_current_time>\n</function>\n</tool_call>",
+    "expected": [
+      { "type": "tool_call", "index": 0, "name": "get_current_time", "arguments": {} }
+    ]
+  }
+]

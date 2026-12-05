@@ -1,6 +1,6 @@
 # 架构设计（Architecture）
 
-> 状态：v0.2（已同步 M1–M4、T1–T4、M5 CUDA `ADR-026` 与 M6 多模态 / 稀疏 MoE 实装架构）。需求见 `REQUIREMENTS.md`，决策记录见 `DECISIONS.md`，环境变量见 `SETTINGS.md`。
+> 状态：v0.3（已同步 M1–M5、T1–T4 及 M6 全栈落地架构，含 `ADR-049` 服务与生态闭环）。需求见 `REQUIREMENTS.md`，决策记录见 `DECISIONS.md`，环境变量见 `SETTINGS.md`。
 
 ## 1. 核心原理
 
@@ -12,7 +12,7 @@
 
 ```mermaid
 flowchart TD
-    API["tm-cli（已落地）/ tm-server / tm-ffi / tm-py"] --> RT["tm-runtime：Session、Sampler、投机控制器、LRU PrefixCache、LayerState"]
+    API["tm-cli / tm-server / tm-ffi / tm-py（均已落地）"] --> RT["tm-runtime：Session、PagedKvPool、StopHoldback、Sampler、投机控制器、LRU PrefixCache、持久化"]
     API --> TRN["tm-train：100% Safe Rust 逐层重算 QLoRA & train-mtp"]
     RT --> MDL["tm-models：手写零分配 forward、.strata 容器、多模态 ViT、内置 MTP/DFly2/DSpark"]
     TRN --> MDL
@@ -49,9 +49,12 @@ tinymodel/
 │  │                          #   混合（qwen35/gemma2-4/lfm2-3/mamba2）、稀疏 MoE（9 架构 + inkling2 + qwen4exp + hy4）、
 │  │                          #   多模态视觉编码器（vision.rs）与神经草稿头（nextn MTP / qwen4exp-mtp / DFly2 / DSpark）
 │  ├─ tm-train/               # #![forbid(unsafe_code)] 手写逐层激活重算 QLoRA 与 MTP 训练
-│  ├─ tm-runtime/             # Session、LayerState、Sampler、spec.rs、prefix_cache.rs
+│  ├─ tm-runtime/             # Session、LayerState、PagedKvPool、StopHoldback、TMSESS01 持久化、spec、PrefixCache
 │  ├─ tm-tokenizer/           # GPT-2/Qwen/DeepSeek3 Byte-BPE、LlamaSpm、Gemma4 SPM-BPE、HF JSON 加载器
-│  └─ tm-cli/                 # run / bench / convert / finetune / train-mtp / lora-merge / probe
+│  ├─ tm-server/              # #![forbid(unsafe_code)] OpenAI HTTP 服务、minijinja 模板、流式工具解析、连续批处理
+│  ├─ tm-ffi/                 # 零 panic 越界 C ABI（cdylib/staticlib + include/tinymodel.h）与 Arc 安全句柄
+│  ├─ tm-py/                  # #![deny(unsafe_code)] PyO3 abi3-py39 Python 绑定（maturin wheel）
+│  └─ tm-cli/                 # run / chat / serve / bench / convert / finetune / train-mtp / lora-merge / probe
 ├─ tools/                     # Python FP64 oracle、logits_diff.py、quant_quality.py、LEGO DRC 微调流水线
 ├─ bench/                     # 基准协议、device_harness.py（ADB/SSH/Local）、基线与实测报告
 ├─ website/                   # 零构建依赖纯静态双语项目官网
@@ -96,7 +99,8 @@ tinymodel/
 - 原生支持五类草稿源：零参数 4-gram `SuffixDrafter`、通用 `train-mtp` GGUF 头、`Qwen3.5/3.6` 内置 `blk.{L}.nextn.*` MTP、`Qwen3.8` 独立 `qwen4exp-mtp` GGUF（QSA+MoE）、`Hy4-Flash` 内置 5 层并行掩码 `DFly2`、以及 `Inkling-2` `DSpark`（`dflash`）分块草稿器。
 - `SpecController` 自动测量当前模型单步解码基准耗时，在线追踪净吞吐增益；低于 5% 阈值自动熔断并零开销切回单图 `CudaGraphExec` 解码。
 
-## 6. 服务层要点（M5 下一阶段）
-- stop 串**在文本层判断**，并带回扣（holdback）机制（已在 `tm-runtime` 落地）。
-- 工具调用解析器根据聊天模板选择（XML 形态还是 JSON 形态）；用语料驱动的切片测试。
-- 请求生命周期写成状态机（排队、运行、取消、完成）；出现非有限 logits 时清空缓存。
+## 6. 服务层与生态要点（M5 已落地，见 `ADR-049`）
+- **文本层 `StopHoldback`**：在 `tm-runtime/src/holdback.rs` 落地，按字节流同时回扣多 stop 串前缀与不完整 UTF-8 续字节，杜绝分词级误截断与流式乱码。
+- **模板与流式工具调用解析（`tm-server`）**：`ChatTemplateEngine`（`minijinja 3.1` + `pycompat` + CRLF 规范化 + HF `tojson`）与 `StreamingToolParser`（按模板自动选择 `XmlFunction` / `XmlJson` / `LlamaJson`，处理 `<think>` 及 Python `True`/`False`/`None` 字面量），全部通过 `L5` 全切片语料测试与 HF Jinja2 golden 逐字符对齐。
+- **分页 KV、连续批处理与请求状态机**：`PagedKvPool`（`F16`/`Q8_0`、CoW 引用计数前缀块共享、LRU 淘汰）+ `2–8` 槽位 `forward_paged_continuous_batch`（`0-ULP` 批不变性）；`RequestLifecycle`（`Queued` / `Running` / `Completed` / `Cancelled` / `Failed`）在客户端 SSE 断连时即时回收物理页，检测到非有限 logits 时立即清空未钉住缓存。
+- **C ABI 与 Python 绑定**：`tm-ffi`（`include/tinymodel.h`，`catch_unwind` + `Arc<OwnedModelInner>`）与 `tm-py`（`pyo3 0.29` `abi3-py39` + `py.detach` 释放 GIL）。

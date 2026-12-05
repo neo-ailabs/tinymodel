@@ -2643,8 +2643,8 @@ impl CudaMoeLayer {
             for (cand_hc, e_disk) in cands.into_iter().take(max_prom) {
                 let mut best_sh: Option<usize> = None;
                 let mut best_hc = u32::MAX;
-                for s_h in 0..host_slots {
-                    if used_sh[s_h] {
+                for (s_h, &is_used) in used_sh.iter().enumerate().take(host_slots) {
+                    if is_used {
                         continue;
                     }
                     let old_e = st.host_exp_of_host[s_h] as usize;

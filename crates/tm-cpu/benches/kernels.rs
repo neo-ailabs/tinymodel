@@ -441,6 +441,127 @@ fn bench_q4_k_gemv() {
     );
 }
 
+fn bench_paged_gqa_kv() {
+    let kt = active_kernels();
+    let pool = tm_cpu::ThreadPool::new(4);
+    let n_heads = 32usize;
+    let n_kv_heads = 8usize;
+    let head_dim = 128usize;
+    let kv_dim = n_kv_heads * head_dim;
+    let page_size = 16usize;
+    let seq_len = 512usize;
+    let n_pages = seq_len / page_size;
+    let page_table: Vec<u32> = (0..n_pages).map(|i| (n_pages - 1 - i) as u32).collect();
+    let q: Vec<f32> = (0..n_heads * head_dim)
+        .map(|i| ((i as f32) * 0.013).sin())
+        .collect();
+    let k_f16 = vec![f32_to_f16(0.05); seq_len * kv_dim];
+    let v_f16 = vec![f32_to_f16(0.05); seq_len * kv_dim];
+    let mut out = vec![0.0f32; n_heads * head_dim];
+    let mut scores = vec![0.0f32; n_heads * seq_len];
+    let scale = 1.0 / (head_dim as f32).sqrt();
+    let iters = 200usize;
+    for _ in 0..16 {
+        tm_cpu::gqa_attention_paged_f16_kv_parallel(
+            &pool,
+            kt,
+            &mut out,
+            black_box(&q),
+            black_box(&k_f16),
+            black_box(&v_f16),
+            black_box(&page_table),
+            page_size,
+            n_heads,
+            n_kv_heads,
+            head_dim,
+            seq_len - 1,
+            scale,
+            None,
+            None,
+            seq_len,
+            &mut scores,
+        );
+    }
+    let t0 = Instant::now();
+    for _ in 0..iters {
+        tm_cpu::gqa_attention_paged_f16_kv_parallel(
+            &pool,
+            kt,
+            &mut out,
+            black_box(&q),
+            black_box(&k_f16),
+            black_box(&v_f16),
+            black_box(&page_table),
+            page_size,
+            n_heads,
+            n_kv_heads,
+            head_dim,
+            seq_len - 1,
+            scale,
+            None,
+            None,
+            seq_len,
+            &mut scores,
+        );
+    }
+    let secs = t0.elapsed().as_secs_f64();
+    let bytes = (iters * 2 * seq_len * kv_dim * 2) as f64;
+    println!(
+        "gqa_attention_paged_f16_kv (isa={}, 4T, ctx={seq_len}, pg={page_size}): {:.1} GB/s ({:.1} us/step, sink={:.4})",
+        kt.isa.name(),
+        bytes / secs / 1e9,
+        secs * 1e6 / (iters as f64),
+        out[0]
+    );
+
+    let kv_blocks = kv_dim / 32;
+    let k_q8 = vec![
+        BlockQ8_0 {
+            d: f32_to_f16(0.05),
+            qs: [2; 32]
+        };
+        seq_len * kv_blocks
+    ];
+    let v_q8 = vec![
+        BlockQ8_0 {
+            d: f32_to_f16(0.05),
+            qs: [2; 32]
+        };
+        seq_len * kv_blocks
+    ];
+    let t1 = Instant::now();
+    for _ in 0..iters {
+        tm_cpu::gqa_attention_paged_q8_0_kv_parallel(
+            &pool,
+            kt,
+            &mut out,
+            black_box(&q),
+            black_box(&k_q8),
+            black_box(&v_q8),
+            black_box(&page_table),
+            page_size,
+            n_heads,
+            n_kv_heads,
+            head_dim,
+            seq_len - 1,
+            scale,
+            None,
+            None,
+            seq_len,
+            &mut scores,
+        );
+    }
+    let secs_q8 = t1.elapsed().as_secs_f64();
+    let bytes_q8 = (iters * 2 * seq_len * kv_blocks * 34) as f64;
+    println!(
+        "gqa_attention_paged_q8_0_kv (isa={}, 4T, ctx={seq_len}, pg={page_size}): {:.1} GB/s ({:.1} us/step, sink={:.4})",
+        kt.isa.name(),
+        bytes_q8 / secs_q8 / 1e9,
+        secs_q8 * 1e6 / (iters as f64),
+        out[0]
+    );
+}
+
 fn main() {
     bench_mamba2_scan();
     bench_q4_0_gemv();
@@ -451,4 +572,5 @@ fn main() {
     bench_q5_k_gemv();
     bench_f32_q8_0_gemv_gemm();
     bench_f16_kv_ops();
+    bench_paged_gqa_kv();
 }

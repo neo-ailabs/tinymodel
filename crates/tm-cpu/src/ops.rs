@@ -5404,3 +5404,357 @@ pub fn eval_moe_slots_parallel(
 
     true
 }
+
+/// Scalar `generic` reference implementation of paged F16 GQA attention (`AGENTS.md` Rule #3).
+#[allow(clippy::too_many_arguments)]
+pub fn gqa_attention_paged_f16_kv_ref(
+    out: &mut [f32],
+    q: &[f32],
+    k_pool: &[u16],
+    v_pool: &[u16],
+    page_table: &[u32],
+    page_size: usize,
+    n_heads: usize,
+    n_kv_heads: usize,
+    head_dim: usize,
+    pos: usize,
+    attn_scale: f32,
+    window: Option<usize>,
+    attn_softcap: Option<f32>,
+    scores: &mut [f32],
+) {
+    let kt = crate::registry::select_kernels(crate::isa::Isa::Generic);
+    gqa_attention_paged_f16_kv(
+        kt,
+        out,
+        q,
+        k_pool,
+        v_pool,
+        page_table,
+        page_size,
+        n_heads,
+        n_kv_heads,
+        head_dim,
+        pos,
+        attn_scale,
+        window,
+        attn_softcap,
+        scores,
+    );
+}
+
+/// Single-threaded paged F16 GQA attention over block-indexed KV pool (`0-ULP` parity with contiguous KV).
+#[allow(clippy::too_many_arguments)]
+pub fn gqa_attention_paged_f16_kv(
+    kt: &KernelTable,
+    out: &mut [f32],
+    q: &[f32],
+    k_pool: &[u16],
+    v_pool: &[u16],
+    page_table: &[u32],
+    page_size: usize,
+    n_heads: usize,
+    n_kv_heads: usize,
+    head_dim: usize,
+    pos: usize,
+    attn_scale: f32,
+    window: Option<usize>,
+    attn_softcap: Option<f32>,
+    scores: &mut [f32],
+) {
+    debug_assert!(page_size > 0);
+    let end_pos = pos + 1;
+    let start_kv = match window {
+        Some(w) if w > 0 => end_pos.saturating_sub(w),
+        _ => 0,
+    };
+    let win_len = end_pos - start_kv;
+    let kv_dim = n_kv_heads * head_dim;
+    let group = n_heads / n_kv_heads;
+    let sc = &mut scores[..win_len];
+
+    for h in 0..n_heads {
+        let kv_h = h / group;
+        let qh = &q[h * head_dim..(h + 1) * head_dim];
+        for (idx, t) in (start_kv..end_pos).enumerate() {
+            let phys_row = (page_table[t / page_size] as usize) * page_size + (t % page_size);
+            let k_off = phys_row * kv_dim + kv_h * head_dim;
+            sc[idx] = (kt.dot_f32_f16)(qh, &k_pool[k_off..k_off + head_dim]) * attn_scale;
+        }
+        apply_attn_softcap(sc, attn_softcap);
+        softmax_inplace(sc);
+        let oh = &mut out[h * head_dim..(h + 1) * head_dim];
+        oh.fill(0.0);
+        for (idx, t) in (start_kv..end_pos).enumerate() {
+            let phys_row = (page_table[t / page_size] as usize) * page_size + (t % page_size);
+            let v_off = phys_row * kv_dim + kv_h * head_dim;
+            (kt.axpy_f32_f16)(oh, sc[idx], &v_pool[v_off..v_off + head_dim]);
+        }
+    }
+}
+
+/// Parallelized paged F16 GQA attention across heads (`0-ULP` bit-exact with contiguous KV).
+/// `scores` must have length `>= n_heads * max_ctx`.
+#[allow(clippy::too_many_arguments)]
+pub fn gqa_attention_paged_f16_kv_parallel(
+    pool: &ThreadPool,
+    kt: &KernelTable,
+    out: &mut [f32],
+    q: &[f32],
+    k_pool: &[u16],
+    v_pool: &[u16],
+    page_table: &[u32],
+    page_size: usize,
+    n_heads: usize,
+    n_kv_heads: usize,
+    head_dim: usize,
+    pos: usize,
+    attn_scale: f32,
+    window: Option<usize>,
+    attn_softcap: Option<f32>,
+    max_ctx: usize,
+    scores: &mut [f32],
+) {
+    let end_pos = pos + 1;
+    let start_kv = match window {
+        Some(w) if w > 0 => end_pos.saturating_sub(w),
+        _ => 0,
+    };
+    let win_len = end_pos - start_kv;
+    if pool.num_threads() == 1 || win_len < 24 {
+        gqa_attention_paged_f16_kv(
+            kt,
+            out,
+            q,
+            k_pool,
+            v_pool,
+            page_table,
+            page_size,
+            n_heads,
+            n_kv_heads,
+            head_dim,
+            pos,
+            attn_scale,
+            window,
+            attn_softcap,
+            scores,
+        );
+        return;
+    }
+
+    let kv_dim = n_kv_heads * head_dim;
+    let group = n_heads / n_kv_heads;
+    let out_ptr = out.as_mut_ptr() as usize;
+    let scores_ptr = scores.as_mut_ptr() as usize;
+    let chunk = if pool.num_threads() <= 4 {
+        n_heads.div_ceil(pool.num_threads()).max(1)
+    } else {
+        1
+    };
+
+    pool.parallel_for(n_heads, chunk, |h0, h1| {
+        for h in h0..h1 {
+            let kv_h = h / group;
+            let qh = &q[h * head_dim..(h + 1) * head_dim];
+            // SAFETY: Disjoint `[h * max_ctx .. h * max_ctx + win_len)` per head `h`.
+            let sc = unsafe {
+                core::slice::from_raw_parts_mut((scores_ptr as *mut f32).add(h * max_ctx), win_len)
+            };
+            for (idx, t) in (start_kv..end_pos).enumerate() {
+                let phys_row = (page_table[t / page_size] as usize) * page_size + (t % page_size);
+                let k_off = phys_row * kv_dim + kv_h * head_dim;
+                sc[idx] = (kt.dot_f32_f16)(qh, &k_pool[k_off..k_off + head_dim]) * attn_scale;
+            }
+            apply_attn_softcap(sc, attn_softcap);
+            softmax_inplace(sc);
+            // SAFETY: Disjoint `[h * head_dim .. (h + 1) * head_dim)` per head `h`.
+            let oh = unsafe {
+                core::slice::from_raw_parts_mut((out_ptr as *mut f32).add(h * head_dim), head_dim)
+            };
+            oh.fill(0.0);
+            for (idx, t) in (start_kv..end_pos).enumerate() {
+                let phys_row = (page_table[t / page_size] as usize) * page_size + (t % page_size);
+                let v_off = phys_row * kv_dim + kv_h * head_dim;
+                (kt.axpy_f32_f16)(oh, sc[idx], &v_pool[v_off..v_off + head_dim]);
+            }
+        }
+    });
+}
+
+/// Scalar `generic` reference implementation of paged Q8_0 GQA attention (`AGENTS.md` Rule #3).
+#[allow(clippy::too_many_arguments)]
+pub fn gqa_attention_paged_q8_0_kv_ref(
+    out: &mut [f32],
+    q: &[f32],
+    k_pool: &[BlockQ8_0],
+    v_pool: &[BlockQ8_0],
+    page_table: &[u32],
+    page_size: usize,
+    n_heads: usize,
+    n_kv_heads: usize,
+    head_dim: usize,
+    pos: usize,
+    attn_scale: f32,
+    window: Option<usize>,
+    attn_softcap: Option<f32>,
+    scores: &mut [f32],
+) {
+    let kt = crate::registry::select_kernels(crate::isa::Isa::Generic);
+    gqa_attention_paged_q8_0_kv(
+        kt,
+        out,
+        q,
+        k_pool,
+        v_pool,
+        page_table,
+        page_size,
+        n_heads,
+        n_kv_heads,
+        head_dim,
+        pos,
+        attn_scale,
+        window,
+        attn_softcap,
+        scores,
+    );
+}
+
+/// Single-threaded paged Q8_0 GQA attention over block-indexed KV pool (`0-ULP` parity with contiguous KV).
+#[allow(clippy::too_many_arguments)]
+pub fn gqa_attention_paged_q8_0_kv(
+    kt: &KernelTable,
+    out: &mut [f32],
+    q: &[f32],
+    k_pool: &[BlockQ8_0],
+    v_pool: &[BlockQ8_0],
+    page_table: &[u32],
+    page_size: usize,
+    n_heads: usize,
+    n_kv_heads: usize,
+    head_dim: usize,
+    pos: usize,
+    attn_scale: f32,
+    window: Option<usize>,
+    attn_softcap: Option<f32>,
+    scores: &mut [f32],
+) {
+    debug_assert!(page_size > 0);
+    let end_pos = pos + 1;
+    let start_kv = match window {
+        Some(w) if w > 0 => end_pos.saturating_sub(w),
+        _ => 0,
+    };
+    let win_len = end_pos - start_kv;
+    let hb = head_dim / QK8_0;
+    let kv_blocks = n_kv_heads * hb;
+    let group = n_heads / n_kv_heads;
+    let sc = &mut scores[..win_len];
+
+    for h in 0..n_heads {
+        let kv_h = h / group;
+        let qh = &q[h * head_dim..(h + 1) * head_dim];
+        for (idx, t) in (start_kv..end_pos).enumerate() {
+            let phys_row = (page_table[t / page_size] as usize) * page_size + (t % page_size);
+            let k_off = phys_row * kv_blocks + kv_h * hb;
+            sc[idx] = (kt.dot_f32_q8_0)(qh, &k_pool[k_off..k_off + hb]) * attn_scale;
+        }
+        apply_attn_softcap(sc, attn_softcap);
+        softmax_inplace(sc);
+        let oh = &mut out[h * head_dim..(h + 1) * head_dim];
+        oh.fill(0.0);
+        for (idx, t) in (start_kv..end_pos).enumerate() {
+            let phys_row = (page_table[t / page_size] as usize) * page_size + (t % page_size);
+            let v_off = phys_row * kv_blocks + kv_h * hb;
+            (kt.axpy_f32_q8_0)(oh, sc[idx], &v_pool[v_off..v_off + hb]);
+        }
+    }
+}
+
+/// Parallelized paged Q8_0 GQA attention across heads (`0-ULP` bit-exact with contiguous KV).
+/// `scores` must have length `>= n_heads * max_ctx`.
+#[allow(clippy::too_many_arguments)]
+pub fn gqa_attention_paged_q8_0_kv_parallel(
+    pool: &ThreadPool,
+    kt: &KernelTable,
+    out: &mut [f32],
+    q: &[f32],
+    k_pool: &[BlockQ8_0],
+    v_pool: &[BlockQ8_0],
+    page_table: &[u32],
+    page_size: usize,
+    n_heads: usize,
+    n_kv_heads: usize,
+    head_dim: usize,
+    pos: usize,
+    attn_scale: f32,
+    window: Option<usize>,
+    attn_softcap: Option<f32>,
+    max_ctx: usize,
+    scores: &mut [f32],
+) {
+    let end_pos = pos + 1;
+    let start_kv = match window {
+        Some(w) if w > 0 => end_pos.saturating_sub(w),
+        _ => 0,
+    };
+    let win_len = end_pos - start_kv;
+    if pool.num_threads() == 1 || win_len < 24 {
+        gqa_attention_paged_q8_0_kv(
+            kt,
+            out,
+            q,
+            k_pool,
+            v_pool,
+            page_table,
+            page_size,
+            n_heads,
+            n_kv_heads,
+            head_dim,
+            pos,
+            attn_scale,
+            window,
+            attn_softcap,
+            scores,
+        );
+        return;
+    }
+
+    let hb = head_dim / QK8_0;
+    let kv_blocks = n_kv_heads * hb;
+    let group = n_heads / n_kv_heads;
+    let out_ptr = out.as_mut_ptr() as usize;
+    let scores_ptr = scores.as_mut_ptr() as usize;
+    let chunk = if pool.num_threads() <= 4 {
+        n_heads.div_ceil(pool.num_threads()).max(1)
+    } else {
+        1
+    };
+
+    pool.parallel_for(n_heads, chunk, |h0, h1| {
+        for h in h0..h1 {
+            let kv_h = h / group;
+            let qh = &q[h * head_dim..(h + 1) * head_dim];
+            // SAFETY: Disjoint `[h * max_ctx .. h * max_ctx + win_len)` per head `h`.
+            let sc = unsafe {
+                core::slice::from_raw_parts_mut((scores_ptr as *mut f32).add(h * max_ctx), win_len)
+            };
+            for (idx, t) in (start_kv..end_pos).enumerate() {
+                let phys_row = (page_table[t / page_size] as usize) * page_size + (t % page_size);
+                let k_off = phys_row * kv_blocks + kv_h * hb;
+                sc[idx] = (kt.dot_f32_q8_0)(qh, &k_pool[k_off..k_off + hb]) * attn_scale;
+            }
+            apply_attn_softcap(sc, attn_softcap);
+            softmax_inplace(sc);
+            // SAFETY: Disjoint `[h * head_dim .. (h + 1) * head_dim)` per head `h`.
+            let oh = unsafe {
+                core::slice::from_raw_parts_mut((out_ptr as *mut f32).add(h * head_dim), head_dim)
+            };
+            oh.fill(0.0);
+            for (idx, t) in (start_kv..end_pos).enumerate() {
+                let phys_row = (page_table[t / page_size] as usize) * page_size + (t % page_size);
+                let v_off = phys_row * kv_blocks + kv_h * hb;
+                (kt.axpy_f32_q8_0)(oh, sc[idx], &v_pool[v_off..v_off + hb]);
+            }
+        }
+    });
+}

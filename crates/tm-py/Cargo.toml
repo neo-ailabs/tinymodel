@@ -1,0 +1,27 @@
+[package]
+name = "tm-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "PyO3 abi3 Python bindings for tinymodel (F-22)"
+
+[lib]
+name = "_tinymodel"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+extension-module = ["pyo3/extension-module"]
+
+[dependencies]
+pyo3 = { version = "0.29", features = ["abi3-py39"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tm-core = { path = "../tm-core" }
+tm-ffi = { path = "../tm-ffi" }
+tm-models = { path = "../tm-models" }
+tm-server = { path = "../tm-server" }
+
+[build-dependencies]
+pyo3-build-config = "0.29"

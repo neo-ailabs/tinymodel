@@ -6938,6 +6938,10 @@ impl Inkling2State {
         &self.logits
     }
 
+    pub fn logits_mut(&mut self) -> &mut [f32] {
+        &mut self.logits
+    }
+
     pub fn mv_scratch_mut(&mut self) -> &mut MatvecScratch {
         &mut self.mv_scratch
     }

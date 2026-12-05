@@ -1,0 +1,13 @@
+language = "C"
+header = "/* Auto-aligned C ABI header for tinymodel (crates/tm-ffi, MIT OR Apache-2.0). */"
+include_guard = "TINYMODEL_H"
+pragma_once = true
+cpp_compat = true
+tab_width = 4
+
+[enum]
+rename_variants = "ScreamingSnakeCase"
+prefix_with_name = false
+
+[export]
+include = ["TmStatus", "TmKvType", "TmSamplerParams", "TmModel", "TmSession"]

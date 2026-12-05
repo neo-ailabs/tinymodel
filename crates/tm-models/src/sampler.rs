@@ -1,7 +1,7 @@
 //! Token sampler supporting greedy, temperature, top-k, top-p, min-p,
-//! and repeat penalty with deterministic PRNG seeding.
+//! repeat/frequency/presence penalties, and logit bias with deterministic PRNG seeding.
 
-/// Sampling hyperparameters.
+/// Sampling hyperparameters (`F-11`).
 #[derive(Debug, Clone, Copy)]
 pub struct SamplerConfig {
     pub temperature: f32,
@@ -9,6 +9,8 @@ pub struct SamplerConfig {
     pub top_p: f32,
     pub min_p: f32,
     pub repeat_penalty: f32,
+    pub frequency_penalty: f32,
+    pub presence_penalty: f32,
     pub seed: u64,
 }
 
@@ -20,16 +22,21 @@ impl Default for SamplerConfig {
             top_p: 0.95,
             min_p: 0.0,
             repeat_penalty: 1.0,
+            frequency_penalty: 0.0,
+            presence_penalty: 0.0,
             seed: 42,
         }
     }
 }
 
-/// Reusable token sampler with pre-allocated candidate scratch buffer.
+/// Reusable token sampler with pre-allocated candidate and frequency scratch buffers
+/// (zero heap allocations during token sampling).
 pub struct Sampler {
     cfg: SamplerConfig,
     rng_state: u64,
     candidates: Vec<(u32, f32)>,
+    freq_counts: Vec<u32>,
+    touched_ids: Vec<u32>,
 }
 
 impl Sampler {
@@ -43,7 +50,13 @@ impl Sampler {
             cfg,
             rng_state: seed,
             candidates: Vec::with_capacity(vocab_size),
+            freq_counts: vec![0u32; vocab_size],
+            touched_ids: Vec::with_capacity(256),
         }
+    }
+
+    pub fn config(&self) -> SamplerConfig {
+        self.cfg
     }
 
     fn next_f32(&mut self) -> f32 {
@@ -59,7 +72,26 @@ impl Sampler {
 
     /// Samples the next token ID from `logits` (optionally penalizing `recent_tokens`).
     pub fn sample(&mut self, logits: &[f32], recent_tokens: &[u32]) -> u32 {
-        if self.cfg.temperature <= 0.0 && (self.cfg.repeat_penalty - 1.0).abs() < 1e-6 {
+        self.sample_with_bias(logits, recent_tokens, &[])
+    }
+
+    /// Samples the next token ID from `logits`, applying optional `logit_bias`,
+    /// `repeat_penalty`, `frequency_penalty`, and `presence_penalty` (`F-11`).
+    pub fn sample_with_bias(
+        &mut self,
+        logits: &[f32],
+        recent_tokens: &[u32],
+        logit_bias: &[(u32, f32)],
+    ) -> u32 {
+        let has_repeat = (self.cfg.repeat_penalty - 1.0).abs() >= 1e-6;
+        let has_freq = self.cfg.frequency_penalty.abs() >= 1e-6;
+        let has_pres = self.cfg.presence_penalty.abs() >= 1e-6;
+        if self.cfg.temperature <= 0.0
+            && !has_repeat
+            && !has_freq
+            && !has_pres
+            && logit_bias.is_empty()
+        {
             return argmax(logits);
         }
 
@@ -68,15 +100,48 @@ impl Sampler {
             self.candidates.push((id as u32, val));
         }
 
-        // Apply repeat penalty (matches llama.cpp convention: divide positive, multiply negative).
-        if (self.cfg.repeat_penalty - 1.0).abs() >= 1e-6 && !recent_tokens.is_empty() {
-            let pen = self.cfg.repeat_penalty;
+        // Apply additive logit bias (OpenAI `logit_bias`)
+        for &(tid, bias) in logit_bias {
+            if let Some(entry) = self.candidates.get_mut(tid as usize) {
+                entry.1 += bias;
+            }
+        }
+
+        // Apply repeat / frequency / presence penalties without heap allocation
+        if (has_repeat || has_freq || has_pres) && !recent_tokens.is_empty() {
+            if self.freq_counts.len() < logits.len() {
+                self.freq_counts.resize(logits.len(), 0);
+            }
+            self.touched_ids.clear();
             for &tid in recent_tokens {
-                if let Some(entry) = self.candidates.get_mut(tid as usize) {
-                    if entry.1 > 0.0 {
-                        entry.1 /= pen;
-                    } else {
-                        entry.1 *= pen;
+                let idx = tid as usize;
+                if idx < self.freq_counts.len() {
+                    if self.freq_counts[idx] == 0 {
+                        self.touched_ids.push(tid);
+                    }
+                    self.freq_counts[idx] = self.freq_counts[idx].saturating_add(1);
+                }
+            }
+            let pen = self.cfg.repeat_penalty;
+            let fpen = self.cfg.frequency_penalty;
+            let ppen = self.cfg.presence_penalty;
+            for &tid in &self.touched_ids {
+                let idx = tid as usize;
+                let cnt = self.freq_counts[idx];
+                self.freq_counts[idx] = 0;
+                if let Some(entry) = self.candidates.get_mut(idx) {
+                    if has_repeat {
+                        if entry.1 > 0.0 {
+                            entry.1 /= pen;
+                        } else {
+                            entry.1 *= pen;
+                        }
+                    }
+                    if has_freq {
+                        entry.1 -= fpen * (cnt as f32);
+                    }
+                    if has_pres {
+                        entry.1 -= ppen;
                     }
                 }
             }
@@ -183,6 +248,8 @@ mod tests {
             top_p: 0.9,
             min_p: 0.05,
             repeat_penalty: 1.1,
+            frequency_penalty: 0.0,
+            presence_penalty: 0.0,
             seed: 12345,
         };
         let mut s1 = Sampler::new(cfg, logits.len());
@@ -190,5 +257,18 @@ mod tests {
         let seq1: Vec<u32> = (0..16).map(|_| s1.sample(&logits, &[1])).collect();
         let seq2: Vec<u32> = (0..16).map(|_| s2.sample(&logits, &[1])).collect();
         assert_eq!(seq1, seq2);
+
+        // Logit bias & frequency/presence penalty test
+        let mut sb = Sampler::new(SamplerConfig::default(), logits.len());
+        assert_eq!(sb.sample_with_bias(&logits, &[], &[(3, 10.0)]), 3);
+        let cfg_fp = SamplerConfig {
+            temperature: 0.0,
+            frequency_penalty: 1.0,
+            presence_penalty: 0.5,
+            ..SamplerConfig::default()
+        };
+        let mut sfp = Sampler::new(cfg_fp, logits.len());
+        // Token 1 appeared twice -> penalty = 2.0 + 0.5 = 2.5 -> 2.5 - 2.5 = 0.0, so token 4 (2.4) wins
+        assert_eq!(sfp.sample(&logits, &[1, 1]), 4);
     }
 }

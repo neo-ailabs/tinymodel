@@ -33,6 +33,8 @@ fn print_usage() {
   tinymodel convert -i <in.gguf> -o <out.gguf> [--quant q4_0x4|q4_0|q8_0|iq4_nl|iq3_xxs|q2_0|iq2_xxs|tq2_0] [--lm-head-quant <fmt>] [--prune-vocab <N>] [--vocab-corpus <file>]
   tinymodel lora-merge -m <base.gguf> --lora <adapter.gguf>[:scale] -o <out.gguf> [--quant <fmt>] [--lm-head-quant <fmt>]
   tinymodel run -m <model.gguf|model.strata> [--engram <engram.strata>] [--mmproj <mmproj.gguf> --image <img.ppm|bmp>] [-md <dspark.gguf>] [--draft-max <k>] [-p <prompt> | -f <file>] [-n <tokens>] [-t <threads>] [-c <ctx>] [--kv-type f16|q8_0] [--spec off|auto|suffix|mtp] [--mtp <mtp.gguf>] [--lora <adapter.gguf>[:scale]] [--cuda | --vulkan | --metal | --gpu <cuda|vulkan|metal|cpu>]
+  tinymodel chat -m <model.gguf> [-s <system>] [-n <tokens>] [-t <threads>] [-c <ctx>] [--kv-type f16|q8_0] [--temp <T>] [--lora <adapter.gguf>[:scale]] [--chat-template <file.jinja>]
+  tinymodel serve -m <model.gguf> [--host 127.0.0.1] [--port 8080] [--slots 4] [-c <ctx>] [--page-size 16] [--kv-pages <N>] [--kv-type f16|q8_0] [-t <threads>] [--lora <adapter.gguf>[:scale]] [--chat-template <file.jinja>] [--model-id <name>]
   tinymodel bench -m <model.gguf|model.strata> [--engram <engram.strata>] [-md <dspark.gguf>] [--draft-max <k>] [-p <prompt> | -f <file>] [-n <tokens>] [-t <threads>] [-c <ctx>] [--kv-type f16|q8_0] [--spec off|auto|suffix|mtp] [--mtp <mtp.gguf>] [--lora <adapter.gguf>[:scale]] [--cuda | --vulkan | --metal | --gpu <cuda|vulkan|metal|cpu>] [--json]
   tinymodel profile -m <model.gguf|model.strata> [--engram <engram.strata>] [-n <tokens>] [-t <threads>] [-c <ctx>] [--lora <adapter.gguf>[:scale]] [--cuda | --vulkan | --metal | --gpu <cuda|vulkan|metal|cpu>]
   tinymodel logits -m <model.gguf|model.strata> [--engram <engram.strata>] -o <out.bin> [-p <prompt> | --tokens 1,2,3] [-t <threads>] [-c <ctx>] [--kv-type f16|q8_0] [--lora <adapter.gguf>[:scale]] [--cuda | --vulkan | --metal | --gpu <cuda|vulkan|metal|cpu>]
@@ -334,7 +336,9 @@ struct RunOpts {
     use_vulkan: bool,
     use_cuda: bool,
     json: bool,
+    #[cfg_attr(not(feature = "cuda"), allow(dead_code))]
     runs: usize,
+    #[cfg_attr(not(feature = "cuda"), allow(dead_code))]
     bench_manifest: Option<PathBuf>,
     sampler: SamplerConfig,
     mmproj_path: Option<PathBuf>,
@@ -7551,6 +7555,427 @@ fn cmd_eval(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "serve")]
+fn cmd_serve(args: &[String]) -> Result<()> {
+    let mut model_path: Option<PathBuf> = None;
+    let mut host = "127.0.0.1".to_string();
+    let mut port: u16 = 8080;
+    let mut slots: usize = 4;
+    let mut max_ctx: usize = 4096;
+    let mut page_size: usize = 16;
+    let mut kv_pages: Option<usize> = None;
+    let mut kv_type = KvType::F16;
+    let mut threads: usize = 0;
+    let mut lora_specs: Vec<(PathBuf, f32)> = Vec::new();
+    let mut chat_template: Option<String> = None;
+    let mut model_id: Option<String> = None;
+    let mut prefix_cache_mib: usize = 64;
+    let mut use_cuda = false;
+    let mut mtp_path: Option<PathBuf> = None;
+    let mut spec_mode = SpecMode::Off;
+    let mut draft_max: Option<usize> = None;
+
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-m" | "--model" => {
+                i += 1;
+                model_path = Some(PathBuf::from(
+                    args.get(i).context("missing value for -m/--model")?,
+                ));
+            }
+            "--host" => {
+                i += 1;
+                host = args.get(i).context("missing value for --host")?.clone();
+            }
+            "--port" => {
+                i += 1;
+                port = args
+                    .get(i)
+                    .context("missing value for --port")?
+                    .parse()
+                    .context("invalid --port")?;
+            }
+            "--slots" => {
+                i += 1;
+                slots = args
+                    .get(i)
+                    .context("missing value for --slots")?
+                    .parse()
+                    .context("invalid --slots")?;
+            }
+            "-c" | "--ctx" => {
+                i += 1;
+                max_ctx = args
+                    .get(i)
+                    .context("missing value for -c/--ctx")?
+                    .parse()
+                    .context("invalid --ctx")?;
+            }
+            "--page-size" => {
+                i += 1;
+                page_size = args
+                    .get(i)
+                    .context("missing value for --page-size")?
+                    .parse()
+                    .context("invalid --page-size")?;
+            }
+            "--kv-pages" => {
+                i += 1;
+                kv_pages = Some(
+                    args.get(i)
+                        .context("missing value for --kv-pages")?
+                        .parse()
+                        .context("invalid --kv-pages")?,
+                );
+            }
+            "--kv-type" => {
+                i += 1;
+                let raw = args.get(i).context("missing value for --kv-type")?;
+                kv_type = match raw.to_ascii_lowercase().as_str() {
+                    "f16" => KvType::F16,
+                    "q8_0" | "q8" => KvType::Q8_0,
+                    _ => bail!("unsupported --kv-type '{raw}' (expected f16 or q8_0)"),
+                };
+            }
+            "-t" | "--threads" => {
+                i += 1;
+                threads = args
+                    .get(i)
+                    .context("missing value for -t/--threads")?
+                    .parse()
+                    .context("invalid --threads")?;
+            }
+            "--lora" => {
+                i += 1;
+                let spec = args.get(i).context("missing value for --lora")?;
+                let (p, sc) = parse_lora_spec(spec).map_err(|e| anyhow::anyhow!(e))?;
+                lora_specs.push((PathBuf::from(p), sc));
+            }
+            "--chat-template" => {
+                i += 1;
+                let tp = args.get(i).context("missing value for --chat-template")?;
+                chat_template = Some(
+                    std::fs::read_to_string(tp)
+                        .with_context(|| format!("failed to read --chat-template '{tp}'"))?,
+                );
+            }
+            "--model-id" => {
+                i += 1;
+                model_id = Some(args.get(i).context("missing value for --model-id")?.clone());
+            }
+            "--prefix-cache-mib" => {
+                i += 1;
+                prefix_cache_mib = args
+                    .get(i)
+                    .context("missing value for --prefix-cache-mib")?
+                    .parse()
+                    .context("invalid --prefix-cache-mib")?;
+            }
+            "--cuda" => {
+                use_cuda = true;
+            }
+            "--mtp" => {
+                i += 1;
+                mtp_path = Some(PathBuf::from(
+                    args.get(i).context("missing value for --mtp")?,
+                ));
+            }
+            "--spec" => {
+                i += 1;
+                spec_mode = args
+                    .get(i)
+                    .context("missing value for --spec")?
+                    .parse()
+                    .map_err(|e: String| anyhow::anyhow!(e))?;
+            }
+            "--draft-max" => {
+                i += 1;
+                draft_max = Some(
+                    args.get(i)
+                        .context("missing value for --draft-max")?
+                        .parse()
+                        .context("invalid --draft-max")?,
+                );
+            }
+            other => bail!("unknown serve argument: {other}"),
+        }
+        i += 1;
+    }
+
+    let model_path = model_path.context("serve requires -m <model.gguf>")?;
+    let mut cfg = tm_server::EngineConfig::new(model_path);
+    cfg.model_id = model_id;
+    cfg.lora_specs = lora_specs;
+    cfg.threads = threads;
+    cfg.max_ctx = max_ctx;
+    cfg.max_slots = slots.clamp(1, 8);
+    cfg.page_size = page_size.max(1);
+    cfg.max_kv_pages = kv_pages;
+    cfg.kv_type = kv_type;
+    cfg.prefix_cache_mib = prefix_cache_mib;
+    cfg.chat_template_override = chat_template;
+    cfg.use_cuda = use_cuda;
+    cfg.mtp_path = mtp_path;
+    cfg.spec_draft_k =
+        if cfg.mtp_path.is_some() || matches!(spec_mode, SpecMode::Mtp | SpecMode::Auto) {
+            draft_max.unwrap_or(2).clamp(1, tm_models::MAX_SPEC_WINDOW)
+        } else {
+            0
+        };
+
+    let engine = tm_server::ServerEngine::spawn(cfg)?;
+    let info = engine.handle().info().clone();
+    let addr: std::net::SocketAddr = format!("{host}:{port}")
+        .parse()
+        .with_context(|| format!("invalid bind address '{host}:{port}'"))?;
+    let api_key = tm_server::api_key_from_env();
+    eprintln!(
+        "[tinymodel serve] listening on http://{addr} | backend={} device={:?} model={} arch={} ctx={} slots={} paged_kv={} tool_format={:?} auth={}",
+        info.backend,
+        info.device,
+        info.model_id,
+        info.arch,
+        info.max_ctx,
+        info.max_slots,
+        info.uses_paged_kv,
+        info.tool_format,
+        if api_key.is_some() { "bearer" } else { "none" }
+    );
+    tm_server::serve_addr_blocking(addr, engine.handle(), api_key)?;
+    engine.shutdown();
+    Ok(())
+}
+
+#[cfg(feature = "serve")]
+fn cmd_chat(args: &[String]) -> Result<()> {
+    use std::io::BufRead;
+
+    let mut model_path: Option<PathBuf> = None;
+    let mut system_prompt: Option<String> = None;
+    let mut max_ctx: usize = 4096;
+    let mut kv_type = KvType::F16;
+    let mut threads: usize = 0;
+    let mut n_predict: usize = 512;
+    let mut sampler_cfg = SamplerConfig::default();
+    let mut lora_specs: Vec<(PathBuf, f32)> = Vec::new();
+    let mut chat_template: Option<String> = None;
+    let mut enable_thinking: Option<bool> = None;
+
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-m" | "--model" => {
+                i += 1;
+                model_path = Some(PathBuf::from(
+                    args.get(i).context("missing value for -m/--model")?,
+                ));
+            }
+            "-s" | "--system" => {
+                i += 1;
+                system_prompt = Some(args.get(i).context("missing value for --system")?.clone());
+            }
+            "-c" | "--ctx" => {
+                i += 1;
+                max_ctx = args
+                    .get(i)
+                    .context("missing value for -c/--ctx")?
+                    .parse()
+                    .context("invalid --ctx")?;
+            }
+            "--kv-type" => {
+                i += 1;
+                let raw = args.get(i).context("missing value for --kv-type")?;
+                kv_type = match raw.to_ascii_lowercase().as_str() {
+                    "f16" => KvType::F16,
+                    "q8_0" | "q8" => KvType::Q8_0,
+                    _ => bail!("unsupported --kv-type '{raw}' (expected f16 or q8_0)"),
+                };
+            }
+            "-t" | "--threads" => {
+                i += 1;
+                threads = args
+                    .get(i)
+                    .context("missing value for -t/--threads")?
+                    .parse()
+                    .context("invalid --threads")?;
+            }
+            "-n" | "--n-predict" => {
+                i += 1;
+                n_predict = args
+                    .get(i)
+                    .context("missing value for -n/--n-predict")?
+                    .parse()
+                    .context("invalid -n")?;
+            }
+            "--temp" => {
+                i += 1;
+                sampler_cfg.temperature = args
+                    .get(i)
+                    .context("missing value for --temp")?
+                    .parse()
+                    .context("invalid --temp")?;
+            }
+            "--lora" => {
+                i += 1;
+                let spec = args.get(i).context("missing value for --lora")?;
+                let (p, sc) = parse_lora_spec(spec).map_err(|e| anyhow::anyhow!(e))?;
+                lora_specs.push((PathBuf::from(p), sc));
+            }
+            "--chat-template" => {
+                i += 1;
+                let tp = args.get(i).context("missing value for --chat-template")?;
+                chat_template = Some(
+                    std::fs::read_to_string(tp)
+                        .with_context(|| format!("failed to read --chat-template '{tp}'"))?,
+                );
+            }
+            "--no-think" => {
+                enable_thinking = Some(false);
+            }
+            "--think" => {
+                enable_thinking = Some(true);
+            }
+            other => bail!("unknown chat argument: {other}"),
+        }
+        i += 1;
+    }
+
+    let model_path = model_path.context("chat requires -m <model.gguf>")?;
+    let gguf = GgufFile::open(&model_path)?;
+    let tok = Tokenizer::from_gguf(&gguf)?;
+    let pool = ThreadPool::new(threads);
+    let mut model = CpuModel::from_gguf(&gguf)?;
+    let lora_set = load_lora_set(&lora_specs)?;
+    if !lora_set.is_empty() {
+        model.bind_lora(&gguf, &lora_set)?;
+    }
+    let tmpl = match chat_template {
+        Some(src) => tm_server::ChatTemplateEngine::new(src, "", "", model.arch())?,
+        None => tm_server::ChatTemplateEngine::from_gguf(&gguf)?,
+    };
+    let mut session = Session::new_with_options(&model, max_ctx, 64 * 1024 * 1024, kv_type);
+
+    let mut messages: Vec<tm_server::ChatMessage> = Vec::new();
+    if let Some(sys) = system_prompt {
+        messages.push(tm_server::ChatMessage {
+            role: "system".into(),
+            content: Some(tm_server::MessageContent::Text(sys)),
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+            reasoning_content: None,
+        });
+    }
+
+    eprintln!(
+        "[tinymodel chat] model={} arch={} ctx={} (type /clear to reset, /exit to quit)",
+        model_path.display(),
+        model.arch(),
+        max_ctx
+    );
+
+    let stdin = io::stdin();
+    let mut stdout = io::stdout();
+    let mut line = String::new();
+    let mut reader = stdin.lock();
+    loop {
+        write!(stdout, "> ")?;
+        stdout.flush()?;
+        line.clear();
+        let n = reader.read_line(&mut line)?;
+        if n == 0 {
+            break;
+        }
+        let user_text = line.trim();
+        if user_text.is_empty() {
+            continue;
+        }
+        if user_text == "/exit" || user_text == "/quit" {
+            break;
+        }
+        if user_text == "/clear" {
+            messages.retain(|m| m.role == "system");
+            session.cache.clear();
+            session.state.reset();
+            eprintln!("[chat cleared]");
+            continue;
+        }
+
+        messages.push(tm_server::ChatMessage {
+            role: "user".into(),
+            content: Some(tm_server::MessageContent::Text(user_text.to_string())),
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+            reasoning_content: None,
+        });
+        let rendered = tmpl.render(&messages, None, true, enable_thinking)?;
+        let has_bos = rendered.starts_with("<|begin_of_text|>")
+            || rendered.starts_with("<bos>")
+            || rendered.starts_with("<s>");
+        let prompt_ids = tok.encode(&rendered, tok.add_bos && !has_bos);
+        let _rep = session.prefill_with_cache(&pool, &prompt_ids, Some(64))?;
+
+        let mut sampler = Sampler::new(sampler_cfg, model.vocab_size());
+        let mut holdback = tm_runtime::StopHoldback::new(&["<|im_end|>", "<|eot_id|>"]);
+        let mut history = prompt_ids.clone();
+        let mut reply = String::new();
+        let mut next_id = sampler.sample(session.logits(), &history);
+
+        for _ in 0..n_predict {
+            if tok.is_stop_token(next_id) {
+                break;
+            }
+            history.push(next_id);
+            let bytes = tok.decode_token_bytes(next_id);
+            match holdback.push_bytes(&bytes) {
+                tm_runtime::HoldbackStep::Emit(s) => {
+                    write!(stdout, "{s}")?;
+                    stdout.flush()?;
+                    reply.push_str(&s);
+                }
+                tm_runtime::HoldbackStep::Hold => {}
+                tm_runtime::HoldbackStep::Stopped {
+                    text_before_stop, ..
+                } => {
+                    write!(stdout, "{text_before_stop}")?;
+                    stdout.flush()?;
+                    reply.push_str(&text_before_stop);
+                    break;
+                }
+            }
+            if session.pos() >= max_ctx {
+                break;
+            }
+            session.decode_step(&pool, next_id, true)?;
+            if tm_runtime::has_non_finite_logits(session.logits()) {
+                session.purge_on_non_finite();
+                eprintln!("\n[warning: non-finite logits detected; cache cleared]");
+                break;
+            }
+            next_id = sampler.sample(session.logits(), &history);
+        }
+        let rem = holdback.finish();
+        if !rem.is_empty() {
+            write!(stdout, "{rem}")?;
+            reply.push_str(&rem);
+        }
+        writeln!(stdout)?;
+        stdout.flush()?;
+
+        messages.push(tm_server::ChatMessage {
+            role: "assistant".into(),
+            content: Some(tm_server::MessageContent::Text(reply)),
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+            reasoning_content: None,
+        });
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
@@ -7567,6 +7992,14 @@ fn main() -> Result<()> {
         "convert" => cmd_convert(&args[2..]),
         "lora-merge" => cmd_lora_merge(&args[2..]),
         "run" => cmd_run(parse_run_opts(&args[2..])?),
+        #[cfg(feature = "serve")]
+        "serve" => cmd_serve(&args[2..]),
+        #[cfg(not(feature = "serve"))]
+        "serve" => bail!("'serve' requires compiling with feature 'serve'"),
+        #[cfg(feature = "serve")]
+        "chat" => cmd_chat(&args[2..]),
+        #[cfg(not(feature = "serve"))]
+        "chat" => bail!("'chat' requires compiling with feature 'serve'"),
         "bench" => cmd_bench(parse_run_opts(&args[2..])?),
         "profile" => cmd_profile(parse_run_opts(&args[2..])?),
         "logits" => cmd_logits(parse_run_opts(&args[2..])?),

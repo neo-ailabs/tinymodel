@@ -718,3 +718,28 @@
     - **Apple M4（`16 GB` macOS）**：`tm-metal` 完全隔离无回归，SLRU + 零反弹直读范式可直接指导后续 Metal + NVMe 三级 MoE 扩展。
     - **Google Pixel 8（Tensor G3，`8 GB` Android）** 与 **Rockchip RK3588（`4×A76 + 4×A55`，`8/16/32 GB` Linux SBC）**：端侧编译完全隔离 `tm-cuda`，二进制体积与现有性能/功耗（Pixel 8 `<5 W`、RK3588 `6.5–9.5 W`）零回退；`tm-gguf` 新增的 4096B 零反弹 `O_DIRECT` 快速路径在 UFS 4.0（Pixel 8）与 PCIe 3.0 NVMe（RK3588 `3.2 GB/s`）上可直接赋能端侧低内存大 MoE 零页缓存流式读取。
     - **Raspberry Pi 5（`4×A76`）** 与 **Raspberry Pi 4B / Zero 2W（`micro` 档 `ARMv8.0 NEON`）**：`edge`/`micro` 构建完全隔离 `tm-cuda`，保持 `≤ 2 MiB` 纯静态 ELF、`0` 条 `sdot`/`smmla` 指令及生成路径零堆分配不变。
+
+## ADR-049：M5 服务与生态闭环——`0-ULP` 分页 KV / 连续批处理、OpenAI 兼容服务与流式工具调用（`tm-server`）、C ABI（`tm-ffi`）及 `pyo3` `abi3` Python 绑定（`tm-py`）（2026-12-05）
+
+- **状态**：Accepted（2026-12-05）
+- **背景**：完成 `tm-cuda` 后端及 `ADR-020`–`ADR-048` 优化后，`ROADMAP.md` 中 M5 剩余核心目标为：① `F-14`/`F-16` 主机/端侧分页 KV 与 `2–8` 路并发连续批处理；② `F-15` 会话状态磁盘持久化；③ `F-20`/`F-21` OpenAI 兼容 HTTP 服务（SSE 流式、HuggingFace Jinja2 聊天模板、模板自适应 XML/JSON/Llama 工具调用解析、文本层 `StopHoldback` 回扣、请求生命周期状态机与非有限 logits 缓存清空）及 `L5` 全切片语料测试；④ `F-22` 稳定 C ABI（`tm-ffi`）与 Python 绑定（`tm-py`），同时严格守住 `AGENTS.md` 硬性规则（Rust stable、`unsafe` 仅限允许列表 crate、`micro` 二进制 `≤ 2 MB`、生成热路径零堆分配与 `0-ULP` 批不变性）。
+- **决策**：
+  1. **`0-ULP` 分页 GQA 注意力三件套 + CoW `PagedKvPool` 与多槽连续批处理（`tm-cpu`、`tm-models`、`tm-runtime`）**：
+     - 在 `tm-cpu/src/ops.rs` 补齐 `gqa_attention_paged_{f16,q8_0}_kv{_ref,_parallel}` 三件套（标量 `generic` 参考、跨 `page_size=1/4/8/16`/乱序页表/SWA/softcap/1T/4T 的 `0-ULP` 对齐测试 `parity_paged_attn.rs` 与 `kernels.rs` 微基准）；
+     - 在 `tm-models/src/paged.rs`（`#![forbid(unsafe_code)]`）实现启动期一次性预分配的 `PagedKvPool`（支持 `F16` 与 `Q8_0` KV、写时拷贝 CoW 引用计数前缀块共享、空闲缓存页 LRU 淘汰与 `clear_unpinned_cache`），并在 `LlamaModel` 实现 `forward_paged_chunk`/`forward_paged_prefill`/`forward_paged_continuous_batch`（`1..=8` 路活跃解码槽共享单遍权重读取，且在修改任何 KV 状态前预检并预分配页表以严格遵守 Rule #6）；
+     - 扩展 `Sampler` 支持零分配 `logit_bias`/`frequency_penalty`/`presence_penalty`（`F-11`），在 `tm-runtime` 落地文本层 UTF-8 + 多 stop 串回扣 `StopHoldback`、`has_non_finite_logits` 守卫以及校验先行的二进制会话持久化 `TMSESS01`（`Session::save_state_file`/`load_state_file`，`F-15`）。
+  2. **100% 安全 Rust OpenAI 兼容服务（`crates/tm-server`，`#![forbid(unsafe_code)]`）与 CLI `serve`/`chat`**：
+     - 推理引擎运行在专用工作线程栈帧上持有 `GgufFile`/`CpuModel`/`PagedKvPool`（`0` 处 `unsafe`），通过 `axum 0.8` 暴露 `/health`、`/v1/models`、`/v1/chat/completions`（含 `llama.cpp` 同名 `timings` 与可选 `TM_API_KEY` Bearer 鉴权）与 `/v1/completions`；客户端 SSE 断连经 `RequestCancelGuard` 即时触发 `RequestLifecycle` 状态机转向 `Cancelled` 并回收物理 KV 页；
+     - `ChatTemplateEngine` 基于 `minijinja 3.1` + `minijinja-contrib::pycompat`，自动规范化 CRLF 换行、提供对齐 Python `json.dumps(..., ensure_ascii=False)` 的 `tojson` 过滤器、解析 OpenAI 字符串化 `tool_calls[].function.arguments` 为对象并重排乱序 `role: "tool"` 结果；
+     - `StreamingToolParser` 按聊天模板自动分派 `XmlFunction`（`Qwen3.5`/`3.6`/`3.8` `<function=...><parameter=...>`）、`XmlJson`（`Qwen2.5`/`Qwen3`/`Hermes` `<tool_call>{...}</tool_call>`）或 `LlamaJson`（`<|python_tag|>` / `[TOOL_CALLS]` / 裸 JSON），具备 UTF-8 续字节回扣、标签前缀回扣、预开启及未闭合 `<think>` 优雅降级、Python `True`/`False`/`None` 清洗与 schema 类型强制转换；
+     - `tm-cli` 通过可选 feature `serve`（纳入 `default` 与 `edge`，彻底排除于 `micro`）接入 `tinymodel serve` 与 `tinymodel chat`，同时在根 `Cargo.toml` 声明 `default-members = ["crates/tm-cli"]` 防止默认跨平台构建拉入 `tm-py`/`tm-ffi`。
+  3. **零 panic 越界 C ABI（`crates/tm-ffi`）与零手写 `unsafe` 的 `pyo3` `abi3` Python 绑定（`crates/tm-py`）**：
+     - `tm-ffi`（`cdylib`/`staticlib`/`rlib`，`include/tinymodel.h` + `cbindgen.toml`）通过 `Arc<OwnedModelInner>` 与显式 `ManuallyDrop` 析构顺序保证 `TmSession` 可安全活过 `tm_model_free`，全部 `extern "C"` 入口用 `catch_unwind` 隔离 panic 并提供线程局部 `tm_last_error_message()`；
+     - `tm-py`（`#![deny(unsafe_code)]`，`pyo3 0.29` `abi3-py39`，`maturin` 构建）复用 `tm_ffi::safe::{SafeModel, SafeSession}` 并在推理/加载调用期通过 `py.detach` 释放 GIL；`build.rs` 在非 `extension-module` 测试模式下自动注入 `-Wl,-rpath` 以兼容 `cargo test --workspace`。
+- **后果与全参考设备分析**：
+  - **x86/CUDA 主机（实测 Intel Core i7-12700 Ubuntu 24.04）**：`tm-cpu` `parity_paged_attn` 在 `AVX2` 与 `generic` 下均 `0-ULP` 通过；`tm-runtime` 4 槽 CoW 连续批处理在合成模型与 `SmolLM2-360M-Instruct` 上 `F16`/`Q8_0` KV 全程 `0-ULP` 一致；`tm-server` `L5` 全门禁 `9/9` 通过（26 组语料 >2,000 次全切片测试 + 5 大家族 9 组 HF Jinja2 逐字符对齐 + 4 路并发 HTTP + `SmolLM2`/`Qwen3.5` 真机联调）；`libtm_ffi.so`（`3.2 MiB`）通过 `gcc -std=c11 -Wall -Wextra -Werror` 实测；`maturin` 产出的 `tinymodel-0.1.0-cp39-abi3-manylinux_2_34_x86_64.whl`（`1.5 MiB`）通过 Python 3.13 `SmolLM2`/`Qwen3.5` 全栈验收。
+  - **Apple M4（`16 GB` macOS）**：`tm-server`、`tm-ffi`（`.dylib`）与 `tm-py`（`abi3-py39` wheel）均为纯 Rust 零 C/OpenSSL 依赖，可原位运行 `4–8` 槽 CoW 连续批处理与 OpenAI Agent 工具调用，共享系统提示词显存/内存开销降为 `1/N`，不引入额外功耗回归（保持 `12–22 W`）。
+  - **Google Pixel 8（Tensor G3，`8 GB` Android）**：端侧 `edge` 档支持本地回环 `tinymodel serve --kv-type q8_0 --slots 2` 或通过 `libtm_ffi.so` 进程内直嵌 App（避免子进程管道协议开销），`Q8_0` 分页 KV 节省 ~45% 脏内存，待机与单路推理维持 `< 5 W` 功耗边界。
+  - **Rockchip RK3588（`4×A76 + 4×A55`，`8/16/32 GB` Linux SBC）**：`edge` 档单二进制直接提供内网 OpenAI 兼容网关（`2–4` 槽 CoW 共享系统/工具提示词 + 连续批处理共享 DDR 权重读带宽），`6.5–9.5 W` 功耗下支持局域网多 Agent 并发调用并保留完整 `aarch64-unknown-linux-gnu/musl` 纯 Rust 交叉编译能力。
+  - **Raspberry Pi 5（`4×A76`，`4/8 GB`）**：`edge` 档可开启 `--slots 2 --kv-type q8_0 --page-size 16` 提供轻量本地 OpenAI 服务与 Python `tm-py` 脚本调用，CoW 前缀块共享显著压低多轮工具调用 TTFT。
+  - **Raspberry Pi 4B / Zero 2W（`micro` 档 `ARMv8.0 NEON`）**：`micro` feature 完全隔离 `tm-server`/`tm-ffi`/`tm-py` 及所有 `tokio`/`axum`/`minijinja`/`serde` 依赖，纯静态 stripped 产物保持 `≤ 2 MiB`、`0` 条 `sdot`/`smmla` 指令及生成路径零堆分配不变。

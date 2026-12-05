@@ -1,0 +1,23 @@
+[package]
+name = "tm-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Stable panic-safe C ABI (cdylib/staticlib) and safe owned handles for tinymodel (F-22)"
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+tm-core = { path = "../tm-core" }
+tm-cpu = { path = "../tm-cpu", default-features = false }
+tm-gguf = { path = "../tm-gguf" }
+tm-lora = { path = "../tm-lora" }
+tm-models = { path = "../tm-models" }
+tm-runtime = { path = "../tm-runtime" }
+tm-server = { path = "../tm-server" }
+tm-tokenizer = { path = "../tm-tokenizer" }

@@ -17,4 +17,5 @@
 | `TM_CUDA_PREFILL_STAGE_SLOTS` | 未设置（自动利用层放置后剩余 VRAM，最多 `64` 槽；`<4` 槽时禁用） | `tm-cuda` | 控制 `Inkling2CudaRunner` `DEVICEMAP` 主机专家层在 `n_tok >= 16` 预填充时使用的 VRAM 波次暂存槽位数：`0` 禁用（回退旧 GPU+CPU 拆分路径），正整数 `N` 强制使用 `min(N, 64)` 槽 | Active |
 | `TM_CUDA_MOE_RAM_MIB` | 未设置（`auto`：按系统 `MemAvailable` 自动扣除 `1.5–2.5 GiB` 安全水位规划 Tier-2 `DEVICEMAP` 预算） | `tm-cuda` | `ADR-048` 三级存储（`VRAM + DRAM DEVICEMAP + DISK O_DIRECT`）主机锁页内存上限（单位 MiB，支持小数）：`0`/`off` 禁用 Tier-2 仅走 `VRAM + DISK` 零拷贝流式读取，`auto` 自动探测物理内存防 Swap / OOM，正数 `M` 显式指定 Tier-2 DRAM 预算（硬受物理安全余量封顶） | Active |
 | `TM_CUDA_MOE_TIER3_PROMOTE` | `1`（默认开启 SLRU 动态晋升） | `tm-cuda` | 控制 `ADR-048` 三级存储中 Tier-3（`DISK O_DIRECT`）冷专家向 Tier-2（`DEVICEMAP` DRAM）的频率门控预填充预热与 SLRU 试用环动态晋升开关：`0`/`off` 禁用（冷专家仅通过锁页暂存波次流式计算，不改写 Tier-2 驻留表） | Active |
+| `TM_API_KEY` | 未设置（默认无需鉴权，适合本机回环开发） | `tm-server` / `tm-cli` | 启用 `tinymodel serve` 的 `/v1/*` 路由 `Authorization: Bearer <TM_API_KEY>` 鉴权（`/health` 探针保持免鉴权）；未设置或为空串时关闭鉴权 | Active |
 

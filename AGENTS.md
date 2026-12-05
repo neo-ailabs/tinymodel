@@ -8,7 +8,7 @@
 
 ## 2. 当前阶段
 
-- **已落地阶段**：**M1–M4、T1–T4（LoRA / QLoRA / MTP）、M5 CUDA 后端及两轮 P0–P2 深度优化（`ADR-025` / `ADR-026`）、M6 多模态视觉 / Mamba-2 / 稀疏 MoE 与 `Strata` 四大家族支持均已完成**；下一步推进 **M5 HTTP 服务层（OpenAI 兼容、Tool Calling、分页 KV）与 C ABI / Python 绑定**，以及 Pi 5 / Zero 2W 物理板复核，见 `docs/ROADMAP.md`。
+- **已落地阶段**：**M1–M5（含 CUDA 后端及 `ADR-025`–`ADR-048` 深度优化、OpenAI 兼容服务 `tm-server` / 分页 KV 连续批处理 / `tm-ffi` C ABI / `tm-py` Python 绑定 `ADR-049`）、T1–T4（LoRA / QLoRA / MTP）、M6 多模态视觉 / Mamba-2 / 稀疏 MoE 与 `Strata` 四大家族支持均已完成**；下一步推进 **Pi 5 / Zero 2W 物理板复核** 与可选 NPU 硬件探索，见 `docs/ROADMAP.md`。
 - 开始任何任务前，先查看 `docs/ROADMAP.md` 的状态列；完成后把状态更新为 ✅，并写上日期。
 
 ## 3. 必读文档索引
@@ -34,9 +34,12 @@ crates/tm-cuda       NVIDIA CUDA 后端（动态 libcuda Driver API + compute_75
 crates/tm-lora       兼容 llama.cpp 的动态 GGUF LoRA 挂载与无损 lora-merge（100% safe Rust）
 crates/tm-models     各模型结构的零分配 forward、.strata 解析、多模态视觉 ViT 与神经投机头
 crates/tm-train      手写逐层激活重算 QLoRA 与 train-mtp 草稿头训练（100% safe Rust + GPU 加速）
-crates/tm-runtime    Session、LayerState、Sampler、spec（Suffix/MTP/DFly2/DSpark）、PrefixCache
+crates/tm-runtime    Session、LayerState、PagedKvPool、StopHoldback、TMSESS01 持久化、Sampler、spec、PrefixCache
 crates/tm-tokenizer  内置 BPE / SentencePiece / HF tokenizer.json（无外部重依赖）
-crates/tm-cli        CLI（run / bench / convert / finetune / train-mtp / lora-merge / probe）
+crates/tm-server     OpenAI 兼容 HTTP 服务、minijinja 聊天模板、流式工具调用解析、请求状态机与多槽连续批处理
+crates/tm-ffi        零 panic 越界 C ABI（cdylib / staticlib + include/tinymodel.h）
+crates/tm-py         PyO3 abi3-py39 Python 绑定（maturin wheel，零手写 unsafe）
+crates/tm-cli        CLI（run / chat / serve / bench / convert / finetune / train-mtp / lora-merge / probe）
 tools/               Python FP64 oracle、logits_diff.py、quant_quality.py、LEGO 微调流水线
 bench/               基准协议、设备统一调度器 device_harness.py、基线与实测结果
 docs/                正式设计文档与 SETTINGS.md；docs/research/ 存放硬件档案与实测报告

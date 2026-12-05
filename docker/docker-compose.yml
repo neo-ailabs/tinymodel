@@ -1,0 +1,35 @@
+services:
+  tinymodel-qwen4:
+    image: tinymodel:cuda-offline
+    container_name: tinymodel-qwen4
+    restart: unless-stopped
+    ipc: host
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    ports:
+      - "8080:8080"
+    volumes:
+      # Replace with your local Qwen4-35B-A3B-UD-Q8_K_XL directory (containing both shards)
+      - /data/models/Qwen4-35B-A3B-UD-Q8_K_XL:/models:ro
+    environment:
+      BACKEND: cuda
+      HOST: "0.0.0.0"
+      PORT: "8080"
+      CTX_SIZE: "8192"
+      KV_TYPE: "q8_0"
+      # Optional: set TM_API_KEY to enforce Authorization: Bearer <key>
+      # TM_API_KEY: "sk-your-secret-key"
+      # Optional: enable built-in nextn MTP greedy acceleration (for temperature=0 requests)
+      # SPEC_MODE: "mtp"
+      # DRAFT_MAX: "2"
+      # Optional: cap host DEVICEMAP pinned RAM (auto uses ~20 GiB cleanly out of 128 GB RAM)
+      # TM_CUDA_MOE_RAM_MIB: "auto"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

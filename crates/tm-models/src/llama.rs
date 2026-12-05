@@ -20,6 +20,7 @@ use tm_lora::{BoundLora, LoraScratch, LoraSet};
 use crate::moe::{
     MoeScratch, SparseMoeFfn, eval_sparse_moe_ffn, load_layer_moe_ffn, parse_moe_arch_params,
 };
+use crate::paged::{PagedKvPool, PagedPrefillReport, SeqPageTable};
 use crate::state::{MAX_SPEC_WINDOW, SpecVerifyBuf, decode_embedding_row};
 
 #[derive(Debug, Error)]
@@ -316,8 +317,16 @@ impl LlamaState {
         &self.logits
     }
 
+    pub fn logits_mut(&mut self) -> &mut [f32] {
+        &mut self.logits
+    }
+
     pub fn last_hidden(&self) -> &[f32] {
         &self.last_hidden
+    }
+
+    pub fn last_hidden_mut(&mut self) -> &mut [f32] {
+        &mut self.last_hidden
     }
 }
 
@@ -2790,6 +2799,1023 @@ impl<'a> LlamaModel<'a> {
         }
         scale_slice_inplace(out_emb, self.cfg.embedding_scale);
     }
+
+    /// Evaluates a contiguous chunk of `token_ids` at `start_pos` for one sequence backed by
+    /// `PagedKvPool` (`F-14`). Produces `0-ULP` bit-exact KV & logits vs `LlamaModel::forward_batch`.
+    /// When `compute_last_logits` is true, final logits are written into `scratch.logits_for(0)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn forward_paged_chunk(
+        &self,
+        pool: &ThreadPool,
+        kt: &KernelTable,
+        kv_pool: &mut PagedKvPool,
+        seq: &mut SeqPageTable,
+        scratch: &mut LlamaPagedScratch,
+        token_ids: &[u32],
+        start_pos: usize,
+        compute_last_logits: bool,
+    ) -> Result<(), ModelError> {
+        if token_ids.is_empty() {
+            return Ok(());
+        }
+        let end_pos = start_pos + token_ids.len() - 1;
+        if end_pos >= scratch.max_ctx {
+            return Err(ModelError::ContextOverflow {
+                pos: end_pos,
+                max_ctx: scratch.max_ctx,
+            });
+        }
+        for &tid in token_ids {
+            if (tid as usize) >= self.cfg.vocab_size {
+                return Err(ModelError::TokenOutOfRange {
+                    token_id: tid,
+                    vocab_size: self.cfg.vocab_size,
+                });
+            }
+        }
+
+        // Pre-validate & ensure physical pages for the entire chunk before mutating any KV data (Rule #6).
+        let orig_pages_len = seq.pages.len();
+        let page_size = kv_pool.page_size();
+        let first_blk = start_pos / page_size;
+        let last_blk = end_pos / page_size;
+        for blk in first_blk..=last_blk {
+            let pos = (blk * page_size).max(start_pos);
+            if !kv_pool.ensure_writable_for_pos(seq, pos) {
+                while seq.pages.len() > orig_pages_len {
+                    if let Some(pid) = seq.pages.pop() {
+                        kv_pool.release_page(pid);
+                    }
+                }
+                return Err(ModelError::InvalidConfig(
+                    "paged KV pool exhausted during prefill chunk".into(),
+                ));
+            }
+        }
+
+        let n_embd = self.cfg.n_embd;
+        let n_ff = self.cfg.n_ff;
+        let q_dim = self.cfg.n_head * self.cfg.head_dim;
+        let kv_dim = self.cfg.n_head_kv * self.cfg.head_dim;
+        let res_scale = self.cfg.residual_scale;
+        let total = token_ids.len();
+        let mut offset = 0usize;
+
+        while offset < total {
+            let b = (total - offset).min(scratch.max_batch);
+            let chunk = &token_ids[offset..offset + b];
+            let chunk_pos = start_pos + offset;
+            let is_last = offset + b == total;
+
+            for (t, &tok) in chunk.iter().enumerate() {
+                decode_embedding_row(
+                    self.token_embd.dtype,
+                    self.token_embd.bytes,
+                    n_embd,
+                    tok as usize,
+                    &mut scratch.x[t * n_embd..(t + 1) * n_embd],
+                );
+                self.lora.apply_embed_row(
+                    self.token_embd.lora_slot,
+                    kt,
+                    tok as usize,
+                    &mut scratch.x[t * n_embd..(t + 1) * n_embd],
+                );
+            }
+            scale_slice_inplace(&mut scratch.x[..b * n_embd], self.cfg.embedding_scale);
+
+            for (l, layer) in self.layers.iter().enumerate() {
+                if let Some(ref an) = layer.attn_norm {
+                    rms_norm_batch_parallel(
+                        pool,
+                        kt,
+                        &mut scratch.xb[..b * n_embd],
+                        &scratch.x[..b * n_embd],
+                        an,
+                        self.cfg.rms_eps,
+                        n_embd,
+                        b,
+                    );
+                } else {
+                    scratch.xb[..b * n_embd].copy_from_slice(&scratch.x[..b * n_embd]);
+                }
+
+                matmul_triple_f32(
+                    pool,
+                    kt,
+                    layer.wq.dtype,
+                    layer.wq.bytes,
+                    q_dim,
+                    &mut scratch.q[..b * q_dim],
+                    layer.wk.dtype,
+                    layer.wk.bytes,
+                    kv_dim,
+                    &mut scratch.k[..b * kv_dim],
+                    layer.wv.dtype,
+                    layer.wv.bytes,
+                    kv_dim,
+                    &mut scratch.v[..b * kv_dim],
+                    &scratch.xb[..b * n_embd],
+                    &mut scratch.mv_scratch,
+                    n_embd,
+                    b,
+                );
+                if !self.lora.is_empty() {
+                    self.lora.apply_linear_slice(
+                        layer.wq.lora_slot,
+                        pool,
+                        kt,
+                        &scratch.xb[..b * n_embd],
+                        &mut scratch.q[..b * q_dim],
+                        b,
+                        layer.wq.row_offset,
+                        q_dim,
+                        &mut scratch.lora_scratch,
+                    );
+                    self.lora.apply_linear_slice(
+                        layer.wk.lora_slot,
+                        pool,
+                        kt,
+                        &scratch.xb[..b * n_embd],
+                        &mut scratch.k[..b * kv_dim],
+                        b,
+                        layer.wk.row_offset,
+                        kv_dim,
+                        &mut scratch.lora_scratch,
+                    );
+                    self.lora.apply_linear_slice(
+                        layer.wv.lora_slot,
+                        pool,
+                        kt,
+                        &scratch.xb[..b * n_embd],
+                        &mut scratch.v[..b * kv_dim],
+                        b,
+                        layer.wv.row_offset,
+                        kv_dim,
+                        &mut scratch.lora_scratch,
+                    );
+                }
+                if let Some(ref bq) = layer.bq {
+                    add_bias_rows(&mut scratch.q[..b * q_dim], bq, b);
+                }
+                if let Some(ref bk) = layer.bk {
+                    add_bias_rows(&mut scratch.k[..b * kv_dim], bk, b);
+                }
+                if let Some(ref bv) = layer.bv {
+                    add_bias_rows(&mut scratch.v[..b * kv_dim], bv, b);
+                }
+
+                let rope_freqs_layer = self.rope_inv_freqs_for_layer(l, scratch.max_ctx);
+                for t in 0..b {
+                    let pos = chunk_pos + t;
+                    let qt = &mut scratch.q[t * q_dim..(t + 1) * q_dim];
+                    let kt_vec = &mut scratch.k[t * kv_dim..(t + 1) * kv_dim];
+                    let vt_vec = &scratch.v[t * kv_dim..(t + 1) * kv_dim];
+                    if let Some(ref qn) = layer.q_norm {
+                        apply_qk_norm_vec(
+                            qt,
+                            &mut scratch.xb[..q_dim],
+                            qn,
+                            self.cfg.n_head,
+                            self.cfg.head_dim,
+                            self.cfg.rms_eps,
+                        );
+                    }
+                    if let Some(ref kn) = layer.k_norm {
+                        apply_qk_norm_vec(
+                            kt_vec,
+                            &mut scratch.xb[..kv_dim],
+                            kn,
+                            self.cfg.n_head_kv,
+                            self.cfg.head_dim,
+                            self.cfg.rms_eps,
+                        );
+                    }
+                    if self.cfg.layer_uses_rope(l) {
+                        rope_compute_cos_sin(
+                            rope_freqs_layer,
+                            pos,
+                            &mut scratch.rope_cos,
+                            &mut scratch.rope_sin,
+                        );
+                        rope_inplace_tables(
+                            qt,
+                            self.cfg.n_head,
+                            self.cfg.head_dim,
+                            self.cfg.rope_dim,
+                            &scratch.rope_cos,
+                            &scratch.rope_sin,
+                            self.cfg.rope_type,
+                        );
+                        rope_inplace_tables(
+                            kt_vec,
+                            self.cfg.n_head_kv,
+                            self.cfg.head_dim,
+                            self.cfg.rope_dim,
+                            &scratch.rope_cos,
+                            &scratch.rope_sin,
+                            self.cfg.rope_type,
+                        );
+                    }
+                    kv_pool.write_kv_at(kt, l, seq, pos, kt_vec, vt_vec);
+                }
+
+                let win = self.cfg.layer_window(l);
+                for t in 0..b {
+                    let pos = chunk_pos + t;
+                    kv_pool.attend_layer_single(
+                        pool,
+                        kt,
+                        l,
+                        seq,
+                        &mut scratch.xb[t * q_dim..(t + 1) * q_dim],
+                        &scratch.q[t * q_dim..(t + 1) * q_dim],
+                        self.cfg.n_head,
+                        self.cfg.n_head_kv,
+                        self.cfg.head_dim,
+                        pos,
+                        self.cfg.attn_scale,
+                        win,
+                        None,
+                        scratch.max_ctx,
+                        &mut scratch.scores,
+                    );
+                }
+
+                matmul_f32(
+                    pool,
+                    kt,
+                    layer.wo.dtype,
+                    layer.wo.bytes,
+                    &scratch.xb[..b * q_dim],
+                    &mut scratch.mv_scratch,
+                    &mut scratch.xb2[..b * n_embd],
+                    n_embd,
+                    q_dim,
+                    b,
+                );
+                self.lora.apply_linear(
+                    layer.wo.lora_slot,
+                    pool,
+                    kt,
+                    &scratch.xb[..b * q_dim],
+                    &mut scratch.xb2[..b * n_embd],
+                    b,
+                    &mut scratch.lora_scratch,
+                );
+                if let Some(ref bo) = layer.bo {
+                    add_bias_rows(&mut scratch.xb2[..b * n_embd], bo, b);
+                }
+                if let Some(ref pan) = layer.post_attn_norm {
+                    rms_norm_batch_parallel(
+                        pool,
+                        kt,
+                        &mut scratch.xb[..b * n_embd],
+                        &scratch.xb2[..b * n_embd],
+                        pan,
+                        self.cfg.rms_eps,
+                        n_embd,
+                        b,
+                    );
+                    scratch.xb2[..b * n_embd].copy_from_slice(&scratch.xb[..b * n_embd]);
+                }
+                for i in 0..(b * n_embd) {
+                    scratch.x[i] += res_scale * scratch.xb2[i];
+                }
+
+                if let Some(ref fn_w) = layer.ffn_norm {
+                    rms_norm_batch_parallel(
+                        pool,
+                        kt,
+                        &mut scratch.xb[..b * n_embd],
+                        &scratch.x[..b * n_embd],
+                        fn_w,
+                        self.cfg.rms_eps,
+                        n_embd,
+                        b,
+                    );
+                } else {
+                    scratch.xb[..b * n_embd].copy_from_slice(&scratch.x[..b * n_embd]);
+                }
+
+                if let Some(ref moe) = layer.moe {
+                    eval_sparse_moe_ffn(
+                        moe,
+                        &self.lora,
+                        pool,
+                        kt,
+                        &scratch.xb[..b * n_embd],
+                        &mut scratch.xb2[..b * n_embd],
+                        n_embd,
+                        b,
+                        &mut scratch.mv_scratch,
+                        &mut scratch.lora_scratch,
+                        &mut scratch.moe_scratch,
+                    );
+                } else {
+                    matmul_pair_f32(
+                        pool,
+                        kt,
+                        layer.w_gate.dtype,
+                        layer.w_gate.bytes,
+                        n_ff,
+                        &mut scratch.hb[..b * n_ff],
+                        layer.w_up.dtype,
+                        layer.w_up.bytes,
+                        n_ff,
+                        &mut scratch.hb2[..b * n_ff],
+                        &scratch.xb[..b * n_embd],
+                        &mut scratch.mv_scratch,
+                        n_embd,
+                        b,
+                    );
+                    if !self.lora.is_empty() {
+                        self.lora.apply_linear_slice(
+                            layer.w_gate.lora_slot,
+                            pool,
+                            kt,
+                            &scratch.xb[..b * n_embd],
+                            &mut scratch.hb[..b * n_ff],
+                            b,
+                            layer.w_gate.row_offset,
+                            n_ff,
+                            &mut scratch.lora_scratch,
+                        );
+                        self.lora.apply_linear_slice(
+                            layer.w_up.lora_slot,
+                            pool,
+                            kt,
+                            &scratch.xb[..b * n_embd],
+                            &mut scratch.hb2[..b * n_ff],
+                            b,
+                            layer.w_up.row_offset,
+                            n_ff,
+                            &mut scratch.lora_scratch,
+                        );
+                    }
+                    if let Some(ref bg) = layer.b_gate {
+                        add_bias_rows(&mut scratch.hb[..b * n_ff], bg, b);
+                    }
+                    if let Some(ref bu) = layer.b_up {
+                        add_bias_rows(&mut scratch.hb2[..b * n_ff], bu, b);
+                    }
+                    swiglu_inplace_parallel(
+                        pool,
+                        &mut scratch.hb[..b * n_ff],
+                        &scratch.hb2[..b * n_ff],
+                    );
+                    matmul_f32(
+                        pool,
+                        kt,
+                        layer.w_down.dtype,
+                        layer.w_down.bytes,
+                        &scratch.hb[..b * n_ff],
+                        &mut scratch.mv_scratch,
+                        &mut scratch.xb2[..b * n_embd],
+                        n_embd,
+                        n_ff,
+                        b,
+                    );
+                    self.lora.apply_linear(
+                        layer.w_down.lora_slot,
+                        pool,
+                        kt,
+                        &scratch.hb[..b * n_ff],
+                        &mut scratch.xb2[..b * n_embd],
+                        b,
+                        &mut scratch.lora_scratch,
+                    );
+                    if let Some(ref bd) = layer.b_down {
+                        add_bias_rows(&mut scratch.xb2[..b * n_embd], bd, b);
+                    }
+                }
+                if let Some(ref pfn) = layer.post_ffn_norm {
+                    rms_norm_batch_parallel(
+                        pool,
+                        kt,
+                        &mut scratch.xb[..b * n_embd],
+                        &scratch.xb2[..b * n_embd],
+                        pfn,
+                        self.cfg.rms_eps,
+                        n_embd,
+                        b,
+                    );
+                    scratch.xb2[..b * n_embd].copy_from_slice(&scratch.xb[..b * n_embd]);
+                }
+                for i in 0..(b * n_embd) {
+                    scratch.x[i] += res_scale * scratch.xb2[i];
+                }
+            }
+
+            if is_last && compute_last_logits {
+                let last_row = &scratch.x[(b - 1) * n_embd..b * n_embd];
+                rms_norm(
+                    &mut scratch.xb[..n_embd],
+                    last_row,
+                    &self.output_norm,
+                    self.cfg.rms_eps,
+                );
+                let out_logits = &mut scratch.logits_batch[..self.cfg.vocab_size];
+                matvec_f32(
+                    pool,
+                    kt,
+                    self.output.dtype,
+                    self.output.bytes,
+                    &scratch.xb[..n_embd],
+                    &mut scratch.mv_scratch,
+                    out_logits,
+                    self.output.rows,
+                    self.output.cols,
+                );
+                self.lora.apply_linear(
+                    self.output.lora_slot,
+                    pool,
+                    kt,
+                    &scratch.xb[..n_embd],
+                    out_logits,
+                    1,
+                    &mut scratch.lora_scratch,
+                );
+                if let Some(ref ob) = self.output_bias {
+                    add_bias_slice(out_logits, ob);
+                }
+                scale_slice_inplace(out_logits, self.cfg.inv_logit_scale);
+            }
+            offset += b;
+        }
+
+        seq.seq_len = seq.seq_len.max(start_pos + token_ids.len());
+        Ok(())
+    }
+
+    /// Prefills `prompt_tokens` into `seq` backed by `PagedKvPool`, reusing any full `page_size`
+    /// prefix pages via CoW zero-copy sharing and registering newly computed full pages.
+    #[allow(clippy::too_many_arguments)]
+    pub fn forward_paged_prefill(
+        &self,
+        pool: &ThreadPool,
+        kt: &KernelTable,
+        kv_pool: &mut PagedKvPool,
+        seq: &mut SeqPageTable,
+        scratch: &mut LlamaPagedScratch,
+        prompt_tokens: &[u32],
+        compute_last_logits: bool,
+    ) -> Result<PagedPrefillReport, ModelError> {
+        let total = prompt_tokens.len();
+        if total == 0 {
+            return Ok(PagedPrefillReport {
+                total_tokens: 0,
+                cached_tokens: 0,
+                evaluated_tokens: 0,
+            });
+        }
+        let matched = kv_pool.match_prefix_pages(prompt_tokens, seq);
+        self.forward_paged_chunk(
+            pool,
+            kt,
+            kv_pool,
+            seq,
+            scratch,
+            &prompt_tokens[matched..],
+            matched,
+            compute_last_logits,
+        )?;
+        kv_pool.register_completed_pages(prompt_tokens, seq);
+        Ok(PagedPrefillReport {
+            total_tokens: total,
+            cached_tokens: matched,
+            evaluated_tokens: total - matched,
+        })
+    }
+
+    /// Continuous-batching decode step across `1..=max_slots` concurrent sequences (`F-16`).
+    ///
+    /// Shares all linear weight reads across all active slots in a single `[b, ...]` GEMM per layer
+    /// while each slot reads/writes its own `SeqPageTable` in `PagedKvPool` (with CoW), yielding
+    /// **`0-ULP` bit-exact** logits per slot compared to running `forward_token` solo!
+    pub fn forward_paged_continuous_batch(
+        &self,
+        pool: &ThreadPool,
+        kt: &KernelTable,
+        kv_pool: &mut PagedKvPool,
+        items: &mut [PagedDecodeItem<'_>],
+        scratch: &mut LlamaPagedScratch,
+    ) -> Result<(), ModelError> {
+        let b = items.len();
+        if b == 0 {
+            return Ok(());
+        }
+        if b > scratch.max_slots || b > scratch.max_batch {
+            return Err(ModelError::InvalidConfig(format!(
+                "continuous batch size {b} exceeds scratch capacity (max_slots={}, max_batch={})",
+                scratch.max_slots, scratch.max_batch
+            )));
+        }
+        for item in items.iter() {
+            if item.pos >= scratch.max_ctx {
+                return Err(ModelError::ContextOverflow {
+                    pos: item.pos,
+                    max_ctx: scratch.max_ctx,
+                });
+            }
+            if (item.token_id as usize) >= self.cfg.vocab_size {
+                return Err(ModelError::TokenOutOfRange {
+                    token_id: item.token_id,
+                    vocab_size: self.cfg.vocab_size,
+                });
+            }
+        }
+
+        // Pre-ensure writable physical pages for ALL slots before mutating any KV data (Rule #6).
+        let mut orig_lens = [0usize; 32];
+        debug_assert!(b <= orig_lens.len());
+        for i in 0..b {
+            orig_lens[i] = items[i].seq.pages.len();
+            if !kv_pool.ensure_writable_for_pos(items[i].seq, items[i].pos) {
+                for j in 0..=i {
+                    while items[j].seq.pages.len() > orig_lens[j] {
+                        if let Some(pid) = items[j].seq.pages.pop() {
+                            kv_pool.release_page(pid);
+                        }
+                    }
+                }
+                return Err(ModelError::InvalidConfig(
+                    "paged KV pool exhausted during continuous decode batch".into(),
+                ));
+            }
+        }
+
+        let n_embd = self.cfg.n_embd;
+        let n_ff = self.cfg.n_ff;
+        let q_dim = self.cfg.n_head * self.cfg.head_dim;
+        let kv_dim = self.cfg.n_head_kv * self.cfg.head_dim;
+        let res_scale = self.cfg.residual_scale;
+
+        for (t, item) in items.iter().enumerate() {
+            decode_embedding_row(
+                self.token_embd.dtype,
+                self.token_embd.bytes,
+                n_embd,
+                item.token_id as usize,
+                &mut scratch.x[t * n_embd..(t + 1) * n_embd],
+            );
+            self.lora.apply_embed_row(
+                self.token_embd.lora_slot,
+                kt,
+                item.token_id as usize,
+                &mut scratch.x[t * n_embd..(t + 1) * n_embd],
+            );
+        }
+        scale_slice_inplace(&mut scratch.x[..b * n_embd], self.cfg.embedding_scale);
+
+        for (l, layer) in self.layers.iter().enumerate() {
+            if let Some(ref an) = layer.attn_norm {
+                rms_norm_batch_parallel(
+                    pool,
+                    kt,
+                    &mut scratch.xb[..b * n_embd],
+                    &scratch.x[..b * n_embd],
+                    an,
+                    self.cfg.rms_eps,
+                    n_embd,
+                    b,
+                );
+            } else {
+                scratch.xb[..b * n_embd].copy_from_slice(&scratch.x[..b * n_embd]);
+            }
+
+            matmul_triple_f32(
+                pool,
+                kt,
+                layer.wq.dtype,
+                layer.wq.bytes,
+                q_dim,
+                &mut scratch.q[..b * q_dim],
+                layer.wk.dtype,
+                layer.wk.bytes,
+                kv_dim,
+                &mut scratch.k[..b * kv_dim],
+                layer.wv.dtype,
+                layer.wv.bytes,
+                kv_dim,
+                &mut scratch.v[..b * kv_dim],
+                &scratch.xb[..b * n_embd],
+                &mut scratch.mv_scratch,
+                n_embd,
+                b,
+            );
+            if !self.lora.is_empty() {
+                self.lora.apply_linear_slice(
+                    layer.wq.lora_slot,
+                    pool,
+                    kt,
+                    &scratch.xb[..b * n_embd],
+                    &mut scratch.q[..b * q_dim],
+                    b,
+                    layer.wq.row_offset,
+                    q_dim,
+                    &mut scratch.lora_scratch,
+                );
+                self.lora.apply_linear_slice(
+                    layer.wk.lora_slot,
+                    pool,
+                    kt,
+                    &scratch.xb[..b * n_embd],
+                    &mut scratch.k[..b * kv_dim],
+                    b,
+                    layer.wk.row_offset,
+                    kv_dim,
+                    &mut scratch.lora_scratch,
+                );
+                self.lora.apply_linear_slice(
+                    layer.wv.lora_slot,
+                    pool,
+                    kt,
+                    &scratch.xb[..b * n_embd],
+                    &mut scratch.v[..b * kv_dim],
+                    b,
+                    layer.wv.row_offset,
+                    kv_dim,
+                    &mut scratch.lora_scratch,
+                );
+            }
+            if let Some(ref bq) = layer.bq {
+                add_bias_rows(&mut scratch.q[..b * q_dim], bq, b);
+            }
+            if let Some(ref bk) = layer.bk {
+                add_bias_rows(&mut scratch.k[..b * kv_dim], bk, b);
+            }
+            if let Some(ref bv) = layer.bv {
+                add_bias_rows(&mut scratch.v[..b * kv_dim], bv, b);
+            }
+
+            let rope_freqs_layer = self.rope_inv_freqs_for_layer(l, scratch.max_ctx);
+            let win = self.cfg.layer_window(l);
+            for (t, item) in items.iter().enumerate() {
+                let qt = &mut scratch.q[t * q_dim..(t + 1) * q_dim];
+                let kt_vec = &mut scratch.k[t * kv_dim..(t + 1) * kv_dim];
+                let vt_vec = &scratch.v[t * kv_dim..(t + 1) * kv_dim];
+                if let Some(ref qn) = layer.q_norm {
+                    apply_qk_norm_vec(
+                        qt,
+                        &mut scratch.xb[..q_dim],
+                        qn,
+                        self.cfg.n_head,
+                        self.cfg.head_dim,
+                        self.cfg.rms_eps,
+                    );
+                }
+                if let Some(ref kn) = layer.k_norm {
+                    apply_qk_norm_vec(
+                        kt_vec,
+                        &mut scratch.xb[..kv_dim],
+                        kn,
+                        self.cfg.n_head_kv,
+                        self.cfg.head_dim,
+                        self.cfg.rms_eps,
+                    );
+                }
+                if self.cfg.layer_uses_rope(l) {
+                    rope_compute_cos_sin(
+                        rope_freqs_layer,
+                        item.pos,
+                        &mut scratch.rope_cos,
+                        &mut scratch.rope_sin,
+                    );
+                    rope_inplace_tables(
+                        qt,
+                        self.cfg.n_head,
+                        self.cfg.head_dim,
+                        self.cfg.rope_dim,
+                        &scratch.rope_cos,
+                        &scratch.rope_sin,
+                        self.cfg.rope_type,
+                    );
+                    rope_inplace_tables(
+                        kt_vec,
+                        self.cfg.n_head_kv,
+                        self.cfg.head_dim,
+                        self.cfg.rope_dim,
+                        &scratch.rope_cos,
+                        &scratch.rope_sin,
+                        self.cfg.rope_type,
+                    );
+                }
+                kv_pool.write_kv_at(kt, l, item.seq, item.pos, kt_vec, vt_vec);
+            }
+
+            for (t, item) in items.iter().enumerate() {
+                kv_pool.attend_layer_single(
+                    pool,
+                    kt,
+                    l,
+                    item.seq,
+                    &mut scratch.xb[t * q_dim..(t + 1) * q_dim],
+                    &scratch.q[t * q_dim..(t + 1) * q_dim],
+                    self.cfg.n_head,
+                    self.cfg.n_head_kv,
+                    self.cfg.head_dim,
+                    item.pos,
+                    self.cfg.attn_scale,
+                    win,
+                    None,
+                    scratch.max_ctx,
+                    &mut scratch.scores,
+                );
+            }
+
+            matmul_f32(
+                pool,
+                kt,
+                layer.wo.dtype,
+                layer.wo.bytes,
+                &scratch.xb[..b * q_dim],
+                &mut scratch.mv_scratch,
+                &mut scratch.xb2[..b * n_embd],
+                n_embd,
+                q_dim,
+                b,
+            );
+            self.lora.apply_linear(
+                layer.wo.lora_slot,
+                pool,
+                kt,
+                &scratch.xb[..b * q_dim],
+                &mut scratch.xb2[..b * n_embd],
+                b,
+                &mut scratch.lora_scratch,
+            );
+            if let Some(ref bo) = layer.bo {
+                add_bias_rows(&mut scratch.xb2[..b * n_embd], bo, b);
+            }
+            if let Some(ref pan) = layer.post_attn_norm {
+                rms_norm_batch_parallel(
+                    pool,
+                    kt,
+                    &mut scratch.xb[..b * n_embd],
+                    &scratch.xb2[..b * n_embd],
+                    pan,
+                    self.cfg.rms_eps,
+                    n_embd,
+                    b,
+                );
+                scratch.xb2[..b * n_embd].copy_from_slice(&scratch.xb[..b * n_embd]);
+            }
+            for i in 0..(b * n_embd) {
+                scratch.x[i] += res_scale * scratch.xb2[i];
+            }
+
+            if let Some(ref fn_w) = layer.ffn_norm {
+                rms_norm_batch_parallel(
+                    pool,
+                    kt,
+                    &mut scratch.xb[..b * n_embd],
+                    &scratch.x[..b * n_embd],
+                    fn_w,
+                    self.cfg.rms_eps,
+                    n_embd,
+                    b,
+                );
+            } else {
+                scratch.xb[..b * n_embd].copy_from_slice(&scratch.x[..b * n_embd]);
+            }
+
+            if let Some(ref moe) = layer.moe {
+                eval_sparse_moe_ffn(
+                    moe,
+                    &self.lora,
+                    pool,
+                    kt,
+                    &scratch.xb[..b * n_embd],
+                    &mut scratch.xb2[..b * n_embd],
+                    n_embd,
+                    b,
+                    &mut scratch.mv_scratch,
+                    &mut scratch.lora_scratch,
+                    &mut scratch.moe_scratch,
+                );
+            } else {
+                matmul_pair_f32(
+                    pool,
+                    kt,
+                    layer.w_gate.dtype,
+                    layer.w_gate.bytes,
+                    n_ff,
+                    &mut scratch.hb[..b * n_ff],
+                    layer.w_up.dtype,
+                    layer.w_up.bytes,
+                    n_ff,
+                    &mut scratch.hb2[..b * n_ff],
+                    &scratch.xb[..b * n_embd],
+                    &mut scratch.mv_scratch,
+                    n_embd,
+                    b,
+                );
+                if !self.lora.is_empty() {
+                    self.lora.apply_linear_slice(
+                        layer.w_gate.lora_slot,
+                        pool,
+                        kt,
+                        &scratch.xb[..b * n_embd],
+                        &mut scratch.hb[..b * n_ff],
+                        b,
+                        layer.w_gate.row_offset,
+                        n_ff,
+                        &mut scratch.lora_scratch,
+                    );
+                    self.lora.apply_linear_slice(
+                        layer.w_up.lora_slot,
+                        pool,
+                        kt,
+                        &scratch.xb[..b * n_embd],
+                        &mut scratch.hb2[..b * n_ff],
+                        b,
+                        layer.w_up.row_offset,
+                        n_ff,
+                        &mut scratch.lora_scratch,
+                    );
+                }
+                if let Some(ref bg) = layer.b_gate {
+                    add_bias_rows(&mut scratch.hb[..b * n_ff], bg, b);
+                }
+                if let Some(ref bu) = layer.b_up {
+                    add_bias_rows(&mut scratch.hb2[..b * n_ff], bu, b);
+                }
+                swiglu_inplace_parallel(
+                    pool,
+                    &mut scratch.hb[..b * n_ff],
+                    &scratch.hb2[..b * n_ff],
+                );
+                matmul_f32(
+                    pool,
+                    kt,
+                    layer.w_down.dtype,
+                    layer.w_down.bytes,
+                    &scratch.hb[..b * n_ff],
+                    &mut scratch.mv_scratch,
+                    &mut scratch.xb2[..b * n_embd],
+                    n_embd,
+                    n_ff,
+                    b,
+                );
+                self.lora.apply_linear(
+                    layer.w_down.lora_slot,
+                    pool,
+                    kt,
+                    &scratch.hb[..b * n_ff],
+                    &mut scratch.xb2[..b * n_embd],
+                    b,
+                    &mut scratch.lora_scratch,
+                );
+                if let Some(ref bd) = layer.b_down {
+                    add_bias_rows(&mut scratch.xb2[..b * n_embd], bd, b);
+                }
+            }
+            if let Some(ref pfn) = layer.post_ffn_norm {
+                rms_norm_batch_parallel(
+                    pool,
+                    kt,
+                    &mut scratch.xb[..b * n_embd],
+                    &scratch.xb2[..b * n_embd],
+                    pfn,
+                    self.cfg.rms_eps,
+                    n_embd,
+                    b,
+                );
+                scratch.xb2[..b * n_embd].copy_from_slice(&scratch.xb[..b * n_embd]);
+            }
+            for i in 0..(b * n_embd) {
+                scratch.x[i] += res_scale * scratch.xb2[i];
+            }
+        }
+
+        // Batched final RMSNorm + LM Head across all `b` concurrent decoding slots
+        rms_norm_batch_parallel(
+            pool,
+            kt,
+            &mut scratch.xb[..b * n_embd],
+            &scratch.x[..b * n_embd],
+            &self.output_norm,
+            self.cfg.rms_eps,
+            n_embd,
+            b,
+        );
+        let vocab = self.cfg.vocab_size;
+        matmul_f32(
+            pool,
+            kt,
+            self.output.dtype,
+            self.output.bytes,
+            &scratch.xb[..b * n_embd],
+            &mut scratch.mv_scratch,
+            &mut scratch.logits_batch[..b * vocab],
+            self.output.rows,
+            self.output.cols,
+            b,
+        );
+        self.lora.apply_linear(
+            self.output.lora_slot,
+            pool,
+            kt,
+            &scratch.xb[..b * n_embd],
+            &mut scratch.logits_batch[..b * vocab],
+            b,
+            &mut scratch.lora_scratch,
+        );
+        if let Some(ref ob) = self.output_bias {
+            add_bias_rows(&mut scratch.logits_batch[..b * vocab], ob, b);
+        }
+        scale_slice_inplace(
+            &mut scratch.logits_batch[..b * vocab],
+            self.cfg.inv_logit_scale,
+        );
+
+        for item in items.iter_mut() {
+            item.seq.seq_len = item.seq.seq_len.max(item.pos + 1);
+        }
+        Ok(())
+    }
+}
+
+/// Pre-allocated scratch arena for paged prefill & multi-slot continuous batching (zero decode allocs).
+pub struct LlamaPagedScratch {
+    pub max_ctx: usize,
+    pub max_batch: usize,
+    pub max_slots: usize,
+    pub vocab_size: usize,
+    x: Vec<f32>,
+    xb: Vec<f32>,
+    xb2: Vec<f32>,
+    q: Vec<f32>,
+    k: Vec<f32>,
+    v: Vec<f32>,
+    hb: Vec<f32>,
+    hb2: Vec<f32>,
+    rope_cos: Vec<f32>,
+    rope_sin: Vec<f32>,
+    scores: Vec<f32>,
+    logits_batch: Vec<f32>,
+    mv_scratch: MatvecScratch,
+    lora_scratch: LoraScratch,
+    moe_scratch: MoeScratch,
+}
+
+impl LlamaPagedScratch {
+    pub fn new(cfg: &LlamaConfig, max_ctx: usize, max_slots: usize) -> Self {
+        let max_slots = max_slots.max(1);
+        let max_batch = MAX_CPU_BATCH.max(max_slots);
+        let q_dim = cfg.n_head * cfg.head_dim;
+        let kv_dim = cfg.n_head_kv * cfg.head_dim;
+        let max_cols = cfg
+            .n_embd
+            .max(cfg.n_ff)
+            .max(q_dim)
+            .max(cfg.max_n_ff_exp)
+            .max(cfg.max_n_ff_shexp);
+        Self {
+            max_ctx,
+            max_batch,
+            max_slots,
+            vocab_size: cfg.vocab_size,
+            x: vec![0.0; max_batch * cfg.n_embd],
+            xb: vec![0.0; max_batch * cfg.n_embd.max(q_dim)],
+            xb2: vec![0.0; max_batch * cfg.n_embd],
+            q: vec![0.0; max_batch * q_dim],
+            k: vec![0.0; max_batch * kv_dim],
+            v: vec![0.0; max_batch * kv_dim],
+            hb: vec![0.0; max_batch * cfg.n_ff],
+            hb2: vec![0.0; max_batch * cfg.n_ff],
+            rope_cos: vec![0.0; cfg.rope_dim / 2],
+            rope_sin: vec![0.0; cfg.rope_dim / 2],
+            scores: vec![0.0; cfg.n_head * max_ctx],
+            logits_batch: vec![0.0; max_slots * cfg.vocab_size],
+            mv_scratch: MatvecScratch::new(max_cols),
+            lora_scratch: LoraScratch::new(64),
+            moe_scratch: MoeScratch::new(
+                cfg.n_embd,
+                cfg.n_expert,
+                cfg.n_expert_used,
+                cfg.max_n_ff_exp,
+                cfg.max_n_ff_shexp,
+            ),
+        }
+    }
+
+    pub fn ensure_lora_rank(&mut self, max_rank: usize) {
+        self.lora_scratch.ensure_rank(max_rank);
+    }
+
+    #[inline]
+    pub fn logits_for(&self, batch_idx: usize) -> &[f32] {
+        &self.logits_batch[batch_idx * self.vocab_size..(batch_idx + 1) * self.vocab_size]
+    }
+}
+
+/// One active decoding request in a continuous batch step (`F-16`).
+pub struct PagedDecodeItem<'a> {
+    pub token_id: u32,
+    pub pos: usize,
+    pub seq: &'a mut SeqPageTable,
 }
 
 /// Cumulative CPU operator profiling counters across `runs` token steps.

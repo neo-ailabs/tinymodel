@@ -202,6 +202,10 @@ impl Lfm2State {
     pub fn logits(&self) -> &[f32] {
         &self.logits
     }
+
+    pub fn logits_mut(&mut self) -> &mut [f32] {
+        &mut self.logits
+    }
 }
 
 fn load_f32_vec(

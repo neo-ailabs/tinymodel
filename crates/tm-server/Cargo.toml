@@ -1,0 +1,33 @@
+[package]
+name = "tm-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "OpenAI-compatible HTTP server, Jinja2 chat templates, streaming tool parser, lifecycle state machine, and multi-slot continuous batching for tinymodel"
+
+[features]
+default = []
+cuda = ["dep:tm-cuda"]
+
+[dependencies]
+axum = "0.8"
+futures-core = "0.3"
+minijinja = { version = "3.1", features = ["builtins", "macros", "json", "loop_controls", "serde", "preserve_order"] }
+minijinja-contrib = { version = "3.1", features = ["pycompat"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "macros", "time", "signal"] }
+tm-core = { path = "../tm-core" }
+tm-cpu = { path = "../tm-cpu", default-features = false }
+tm-cuda = { path = "../tm-cuda", optional = true }
+tm-gguf = { path = "../tm-gguf" }
+tm-lora = { path = "../tm-lora" }
+tm-models = { path = "../tm-models" }
+tm-runtime = { path = "../tm-runtime" }
+tm-tokenizer = { path = "../tm-tokenizer" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }
