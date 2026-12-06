@@ -15,7 +15,8 @@ pub mod x86_64;
 
 pub use affinity::{
     CpuTopology, HugePageAlignedPin, HugePageBytes, detected_topology, mlock_slice,
-    recommended_threads, release_mmap_page_cache, set_file_nocache,
+    pin_current_thread_to_perf_slot, recommended_threads, release_mmap_page_cache,
+    set_file_nocache,
 };
 pub use isa::{Caps, Isa, best_isa, detect_caps, effective_isa};
 pub use ops::{

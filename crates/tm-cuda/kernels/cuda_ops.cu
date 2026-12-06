@@ -12864,4 +12864,271 @@ __global__ void __launch_bounds__(128) gemm_bwd_transposed_reg32x64_f32(
     }
 }
 
+// ============================================================================
+// ADR-050: Optional CPU Hybrid Miss Pool (`TM_CUDA_HYBRID_CPU_MISS`)
+// Capture-safe (`CudaGraphExec`) zero-copy DEVICEMAP mailbox kernels.
+// ============================================================================
+
+struct MoeHybridHeader {
+    // Cache line 0 (0..128): Host -> GPU control
+    uint32_t armed;        // 0 = off, 1 = CudaGraphExec step mode, 2 = non-graph per-layer mode
+    uint32_t gpu_miss_num; // GPU PCIe miss share numerator (e.g. 1)
+    uint32_t gpu_miss_den; // GPU PCIe miss share denominator (e.g. 3 -> n_miss / 3)
+    uint32_t max_slots;    // 32
+    uint32_t pad0[28];
+
+    // Cache lines 1..4 (128..640): GPU -> Host miss request
+    uint32_t req_seq;
+    uint32_t layer_idx;
+    uint32_t n_tok;
+    uint32_t n_cpu_miss;
+    uint32_t ku;
+    uint32_t d;
+    uint32_t pad1[2];
+    uint32_t miss_ts[32];
+    uint32_t miss_hslot[32];
+    float miss_weight[32];
+    uint32_t pad1_tail[24];
+
+    // Cache line 5 (640..768): Host -> GPU completion signal
+    uint32_t done_seq;
+    uint32_t pad2[31];
+
+    // Cache line 6 (768..896): GPU -> Host full-step completion signal
+    uint32_t step_done_seq;
+    uint32_t pad3[31];
+
+    // Cache line 7 (896..1024): Reserved / alignment padding to 1024 B
+    uint32_t pad4[32];
+};
+
+static_assert(sizeof(MoeHybridHeader) == 1024, "MoeHybridHeader must be exactly 1024 bytes");
+
+__device__ __forceinline__ uint32_t ld_gbl_cv_u32(const uint32_t* p) {
+    uint32_t v;
+    asm volatile("ld.global.cv.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
+    return v;
+}
+
+__device__ __forceinline__ float ld_gbl_cv_f32(const float* p) {
+    float v;
+    asm volatile("ld.global.cv.f32 %0, [%1];" : "=f"(v) : "l"(p) : "memory");
+    return v;
+}
+
+__device__ __forceinline__ float4 ld_gbl_cv_f32x4(const float4* p) {
+    float4 v;
+    asm volatile(
+        "ld.global.cv.v4.f32 {%0, %1, %2, %3}, [%4];"
+        : "=f"(v.x), "=f"(v.y), "=f"(v.z), "=f"(v.w)
+        : "l"(p)
+        : "memory"
+    );
+    return v;
+}
+
+__device__ __forceinline__ void st_gbl_wt_u32(uint32_t* p, uint32_t v) {
+    asm volatile("st.global.wt.u32 [%0], %1;" :: "l"(p), "r"(v) : "memory");
+}
+
+// Grid: (1, 1, 1), Block: (256, 1, 1)
+__global__ void moe_hybrid_dispatch_decode(
+    const uint32_t* __restrict__ top_ids,
+    const float* __restrict__ top_weights,
+    const int32_t* __restrict__ opt_slot_of_exp,
+    const float* __restrict__ ffn_in_f32,
+    uint32_t* __restrict__ out_gpu_top_ids,
+    uint8_t* __restrict__ mb_raw,
+    uint32_t* __restrict__ d_seq,
+    uint32_t* __restrict__ d_active_seq,
+    int layer_idx,
+    int rows_slots,
+    int n_tok,
+    int ku,
+    int d,
+    int host_lim
+) {
+    MoeHybridHeader* hdr = reinterpret_cast<MoeHybridHeader*>(mb_raw);
+    __shared__ uint32_t s_armed;
+    __shared__ int s_n_cpu;
+    if (threadIdx.x == 0) {
+        s_armed = ld_gbl_cv_u32(&hdr->armed);
+        s_n_cpu = 0;
+    }
+    __syncthreads();
+
+    const uint32_t armed = s_armed;
+    if (armed == 0u || rows_slots <= 0 || rows_slots > 32) {
+        for (int i = int(threadIdx.x); i < rows_slots; i += 256) {
+            out_gpu_top_ids[i] = top_ids[i];
+        }
+        if (threadIdx.x == 0) {
+            *d_active_seq = 0u;
+        }
+        return;
+    }
+
+    if (threadIdx.x < 32u) {
+        const int lane = int(threadIdx.x);
+        uint32_t exp_id = 0xFFFFFFFFu;
+        int c_slot = 0;
+        if (lane < rows_slots) {
+            exp_id = top_ids[lane];
+            if (exp_id != 0xFFFFFFFFu) {
+                c_slot = (opt_slot_of_exp != nullptr) ? opt_slot_of_exp[exp_id] : (-1 - int(exp_id));
+            }
+        }
+        const bool is_host_miss = (lane < rows_slots)
+            && (exp_id != 0xFFFFFFFFu)
+            && (c_slot < 0)
+            && (host_lim < 0 || (-1 - c_slot) < host_lim);
+        const uint32_t miss_mask = __ballot_sync(0xffffffffu, is_host_miss);
+        const int n_miss = __popc(miss_mask);
+        const int miss_rank = __popc(miss_mask & ((1u << lane) - 1u));
+        const uint32_t g_num = ld_gbl_cv_u32(&hdr->gpu_miss_num);
+        const uint32_t g_den = ld_gbl_cv_u32(&hdr->gpu_miss_den);
+        int n_gpu_miss = (g_den > 0u) ? int((uint32_t(n_miss) * g_num) / g_den) : 0;
+        if (n_gpu_miss > n_miss) n_gpu_miss = n_miss;
+        const int n_cpu_miss = n_miss - n_gpu_miss;
+
+        if (lane == 0) {
+            s_n_cpu = n_cpu_miss;
+        }
+        if (lane < rows_slots) {
+            if (is_host_miss && miss_rank >= n_gpu_miss) {
+                const int m = miss_rank - n_gpu_miss;
+                out_gpu_top_ids[lane] = 0xFFFFFFFFu;
+                hdr->miss_ts[m] = uint32_t(lane);
+                hdr->miss_hslot[m] = uint32_t(-1 - c_slot);
+                hdr->miss_weight[m] = top_weights[lane];
+            } else {
+                out_gpu_top_ids[lane] = exp_id;
+            }
+        }
+    }
+    __syncthreads();
+
+    const int n_cpu = s_n_cpu;
+    if (n_cpu == 0) {
+        if (threadIdx.x == 0) {
+            *d_active_seq = 0u;
+            if (armed == 2u) {
+                const uint32_t seq = *d_seq + 1u;
+                *d_seq = seq;
+                hdr->layer_idx = uint32_t(layer_idx);
+                hdr->n_tok = uint32_t(n_tok);
+                hdr->n_cpu_miss = 0u;
+                hdr->ku = uint32_t(ku);
+                hdr->d = uint32_t(d);
+                __threadfence_system();
+                st_gbl_wt_u32(&hdr->req_seq, seq);
+            }
+        }
+        return;
+    }
+
+    float* mb_x = reinterpret_cast<float*>(mb_raw + sizeof(MoeHybridHeader));
+    const int total_f = n_tok * d;
+    if ((d & 3) == 0) {
+        const int total_v4 = total_f >> 2;
+        const float4* src4 = reinterpret_cast<const float4*>(ffn_in_f32);
+        float4* dst4 = reinterpret_cast<float4*>(mb_x);
+        for (int i = int(threadIdx.x); i < total_v4; i += 256) {
+            dst4[i] = src4[i];
+        }
+    } else {
+        for (int i = int(threadIdx.x); i < total_f; i += 256) {
+            mb_x[i] = ffn_in_f32[i];
+        }
+    }
+    __syncthreads();
+
+    if (threadIdx.x == 0) {
+        const uint32_t seq = *d_seq + 1u;
+        *d_seq = seq;
+        *d_active_seq = seq;
+        hdr->layer_idx = uint32_t(layer_idx);
+        hdr->n_tok = uint32_t(n_tok);
+        hdr->n_cpu_miss = uint32_t(n_cpu);
+        hdr->ku = uint32_t(ku);
+        hdr->d = uint32_t(d);
+        __threadfence_system();
+        st_gbl_wt_u32(&hdr->req_seq, seq);
+    }
+}
+
+// Grid: (1, 1, 1), Block: (256, 1, 1)
+__global__ void moe_hybrid_collect_slots_f32(
+    const uint8_t* __restrict__ mb_raw,
+    size_t cpu_out_off_bytes,
+    uint32_t* __restrict__ d_active_seq,
+    float* __restrict__ slot_outs,
+    int d
+) {
+    __shared__ uint32_t s_seq;
+    __shared__ uint32_t s_ncpu;
+    __shared__ uint32_t s_ts[32];
+    if (threadIdx.x == 0) {
+        s_seq = *d_active_seq;
+    }
+    __syncthreads();
+
+    const uint32_t expected_seq = s_seq;
+    if (expected_seq == 0u) return;
+
+    const MoeHybridHeader* hdr = reinterpret_cast<const MoeHybridHeader*>(mb_raw);
+    if (threadIdx.x == 0) {
+        while (ld_gbl_cv_u32(&hdr->done_seq) != expected_seq) {
+#if __CUDA_ARCH__ >= 700
+            __nanosleep(64);
+#endif
+        }
+        s_ncpu = ld_gbl_cv_u32(&hdr->n_cpu_miss);
+        *d_active_seq = 0u;
+    }
+    __syncthreads();
+
+    const uint32_t n_cpu = s_ncpu;
+    if (threadIdx.x < n_cpu && threadIdx.x < 32u) {
+        s_ts[threadIdx.x] = ld_gbl_cv_u32(&hdr->miss_ts[threadIdx.x]);
+    }
+    __syncthreads();
+
+    const float* cpu_outs = reinterpret_cast<const float*>(mb_raw + cpu_out_off_bytes);
+    if ((d & 3) == 0) {
+        const int d4 = d >> 2;
+        for (uint32_t m = 0u; m < n_cpu; ++m) {
+            const float4* src4 = reinterpret_cast<const float4*>(cpu_outs + size_t(m) * d);
+            float4* dst4 = reinterpret_cast<float4*>(slot_outs + size_t(s_ts[m]) * d);
+            for (int i = int(threadIdx.x); i < d4; i += 256) {
+                dst4[i] = ld_gbl_cv_f32x4(src4 + i);
+            }
+        }
+    } else {
+        for (uint32_t m = 0u; m < n_cpu; ++m) {
+            const float* src = cpu_outs + size_t(m) * d;
+            float* dst = slot_outs + size_t(s_ts[m]) * d;
+            for (int i = int(threadIdx.x); i < d; i += 256) {
+                dst[i] = ld_gbl_cv_f32(src + i);
+            }
+        }
+    }
+}
+
+// Grid: (1, 1, 1), Block: (1, 1, 1)
+__global__ void moe_hybrid_mark_step_done(
+    uint8_t* __restrict__ mb_raw,
+    uint32_t* __restrict__ d_step_seq
+) {
+    if (threadIdx.x == 0) {
+        MoeHybridHeader* hdr = reinterpret_cast<MoeHybridHeader*>(mb_raw);
+        if (ld_gbl_cv_u32(&hdr->armed) == 1u) {
+            const uint32_t s = *d_step_seq + 1u;
+            *d_step_seq = s;
+            __threadfence_system();
+            st_gbl_wt_u32(&hdr->step_done_seq, s);
+        }
+    }
+}
+
 } // extern "C"

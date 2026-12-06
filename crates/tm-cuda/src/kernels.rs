@@ -146,6 +146,9 @@ pub struct CudaKernels {
     pub moe_indexed_dual_gu_act_nr2_q8_0_f32: Option<CUfunction>,
     pub moe_stage_decode_misses: Option<CUfunction>,
     pub moe_select_gpu_hybrid_slots: Option<CUfunction>,
+    pub moe_hybrid_dispatch_decode: Option<CUfunction>,
+    pub moe_hybrid_collect_slots_f32: Option<CUfunction>,
+    pub moe_hybrid_mark_step_done: Option<CUfunction>,
     pub moe_cache_tick_promote: CUfunction,
     pub moe_cache_tick_decide: Option<CUfunction>,
     pub moe_cache_exec_swap: Option<CUfunction>,
@@ -242,6 +245,9 @@ impl CudaKernels {
                 .ok(),
             moe_stage_decode_misses: ctx.get_function("moe_stage_decode_misses").ok(),
             moe_select_gpu_hybrid_slots: ctx.get_function("moe_select_gpu_hybrid_slots").ok(),
+            moe_hybrid_dispatch_decode: ctx.get_function("moe_hybrid_dispatch_decode").ok(),
+            moe_hybrid_collect_slots_f32: ctx.get_function("moe_hybrid_collect_slots_f32").ok(),
+            moe_hybrid_mark_step_done: ctx.get_function("moe_hybrid_mark_step_done").ok(),
             moe_cache_tick_promote: ctx.get_function("moe_cache_tick_promote")?,
             moe_cache_tick_decide: ctx.get_function("moe_cache_tick_decide").ok(),
             moe_cache_exec_swap: ctx.get_function("moe_cache_exec_swap").ok(),
@@ -3679,6 +3685,143 @@ impl CudaKernels {
                 self.gemm_bwd_transposed_f32,
                 ((w.cols as u32).div_ceil(32), (n_tok as u32).div_ceil(16), 1),
                 (32, 4, 1),
+                0,
+                &mut args,
+            )
+        }
+    }
+
+    #[inline]
+    pub fn has_hybrid_cpu_miss(&self) -> bool {
+        self.moe_hybrid_dispatch_decode.is_some()
+            && self.moe_hybrid_collect_slots_f32.is_some()
+            && self.moe_hybrid_mark_step_done.is_some()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn launch_moe_hybrid_dispatch_decode(
+        &self,
+        ctx: &CudaContext,
+        top_ids_ptr: CUdeviceptr,
+        top_weights_ptr: CUdeviceptr,
+        slot_of_exp_ptr: CUdeviceptr,
+        ffn_in_ptr: CUdeviceptr,
+        out_gpu_top_ids_ptr: CUdeviceptr,
+        mb_ptr: CUdeviceptr,
+        d_seq_ptr: CUdeviceptr,
+        d_active_seq_ptr: CUdeviceptr,
+        layer_idx: usize,
+        rows_slots: usize,
+        n_tok: usize,
+        ku: usize,
+        d: usize,
+        host_lim: i32,
+    ) -> Result<(), CudaError> {
+        let Some(f) = self.moe_hybrid_dispatch_decode else {
+            return Ok(());
+        };
+        let mut p_ids = top_ids_ptr;
+        let mut p_ws = top_weights_ptr;
+        let mut p_soe = slot_of_exp_ptr;
+        let mut p_in = ffn_in_ptr;
+        let mut p_gids = out_gpu_top_ids_ptr;
+        let mut p_mb = mb_ptr;
+        let mut p_seq = d_seq_ptr;
+        let mut p_act = d_active_seq_ptr;
+        let mut c_li = layer_idx as i32;
+        let mut c_rs = rows_slots as i32;
+        let mut c_nt = n_tok as i32;
+        let mut c_ku = ku as i32;
+        let mut c_d = d as i32;
+        let mut c_hl = host_lim;
+        let mut args: [*mut c_void; 14] = [
+            (&mut p_ids as *mut CUdeviceptr).cast(),
+            (&mut p_ws as *mut CUdeviceptr).cast(),
+            (&mut p_soe as *mut CUdeviceptr).cast(),
+            (&mut p_in as *mut CUdeviceptr).cast(),
+            (&mut p_gids as *mut CUdeviceptr).cast(),
+            (&mut p_mb as *mut CUdeviceptr).cast(),
+            (&mut p_seq as *mut CUdeviceptr).cast(),
+            (&mut p_act as *mut CUdeviceptr).cast(),
+            (&mut c_li as *mut i32).cast(),
+            (&mut c_rs as *mut i32).cast(),
+            (&mut c_nt as *mut i32).cast(),
+            (&mut c_ku as *mut i32).cast(),
+            (&mut c_d as *mut i32).cast(),
+            (&mut c_hl as *mut i32).cast(),
+        ];
+        // SAFETY: Matches `moe_hybrid_dispatch_decode` parameter layout in `cuda_ops.cu`.
+        unsafe {
+            ctx.launch(
+                "moe_hybrid_dispatch_decode",
+                f,
+                (1, 1, 1),
+                (256, 1, 1),
+                0,
+                &mut args,
+            )
+        }
+    }
+
+    pub fn launch_moe_hybrid_collect_slots(
+        &self,
+        ctx: &CudaContext,
+        mb_ptr: CUdeviceptr,
+        cpu_out_off_bytes: usize,
+        d_active_seq_ptr: CUdeviceptr,
+        slot_outs_ptr: CUdeviceptr,
+        d: usize,
+    ) -> Result<(), CudaError> {
+        let Some(f) = self.moe_hybrid_collect_slots_f32 else {
+            return Ok(());
+        };
+        let mut p_mb = mb_ptr;
+        let mut c_off = cpu_out_off_bytes;
+        let mut p_act = d_active_seq_ptr;
+        let mut p_out = slot_outs_ptr;
+        let mut c_d = d as i32;
+        let mut args: [*mut c_void; 5] = [
+            (&mut p_mb as *mut CUdeviceptr).cast(),
+            (&mut c_off as *mut usize).cast(),
+            (&mut p_act as *mut CUdeviceptr).cast(),
+            (&mut p_out as *mut CUdeviceptr).cast(),
+            (&mut c_d as *mut i32).cast(),
+        ];
+        // SAFETY: Matches `moe_hybrid_collect_slots_f32` parameter layout in `cuda_ops.cu`.
+        unsafe {
+            ctx.launch(
+                "moe_hybrid_collect_slots_f32",
+                f,
+                (1, 1, 1),
+                (256, 1, 1),
+                0,
+                &mut args,
+            )
+        }
+    }
+
+    pub fn launch_moe_hybrid_mark_step_done(
+        &self,
+        ctx: &CudaContext,
+        mb_ptr: CUdeviceptr,
+        d_step_seq_ptr: CUdeviceptr,
+    ) -> Result<(), CudaError> {
+        let Some(f) = self.moe_hybrid_mark_step_done else {
+            return Ok(());
+        };
+        let mut p_mb = mb_ptr;
+        let mut p_sseq = d_step_seq_ptr;
+        let mut args: [*mut c_void; 2] = [
+            (&mut p_mb as *mut CUdeviceptr).cast(),
+            (&mut p_sseq as *mut CUdeviceptr).cast(),
+        ];
+        // SAFETY: Matches `moe_hybrid_mark_step_done` parameter layout in `cuda_ops.cu`.
+        unsafe {
+            ctx.launch(
+                "moe_hybrid_mark_step_done",
+                f,
+                (1, 1, 1),
+                (1, 1, 1),
                 0,
                 &mut args,
             )

@@ -23,10 +23,11 @@ use crate::driver::{
 };
 use crate::kernels::{BLOCK_Q8_1_BYTES, CudaKernels, CudaMat, is_q8_1_mmvq_dtype};
 use crate::llama_runner::{
-    CudaMoeLayer, CudaMoeScratch, CudaProfileReport, CudaStageStat, MAX_CUDA_BATCH,
-    MoeDirectFileSrc, MoeLoadAccel, MoeTensorFileSrc, Tier3SharedIo, Tier3StatsSnapshot,
-    moe_expert_only_bytes, moe_weight_bytes, plan_moe_host_dram_slots, plan_moe_layer_placement,
-    try_load_expert_profile, upload_mat, upload_mat_concat, upload_mat_host_mapped,
+    CudaMoeLayer, CudaMoeScratch, CudaProfileReport, CudaStageStat, HybridCpuMissEngine,
+    HybridMissStatsSnapshot, MAX_CUDA_BATCH, MoeDirectFileSrc, MoeLoadAccel, MoeTensorFileSrc,
+    Tier3SharedIo, Tier3StatsSnapshot, moe_expert_only_bytes, moe_weight_bytes,
+    plan_moe_host_dram_slots, plan_moe_layer_placement, try_load_expert_profile, upload_mat,
+    upload_mat_concat, upload_mat_host_mapped,
 };
 
 struct Qwen4ExpCudaKernels {
@@ -1278,7 +1279,7 @@ impl Qwen4ExpCudaRunner {
         let hb_buf = ctx.alloc_zeroed(MAX_CUDA_BATCH * max_shexp * 4)?;
         let hb2_buf = ctx.alloc_zeroed(MAX_CUDA_BATCH * max_shexp * 4)?;
         let xq_scratch = ctx.alloc_zeroed(MAX_CUDA_BATCH * (max_cols / 32) * BLOCK_Q8_1_BYTES)?;
-        let moe_scratch = CudaMoeScratch::alloc_with_stage_opts(
+        let mut moe_scratch = CudaMoeScratch::alloc_with_stage_opts(
             &ctx,
             d,
             cfg.n_expert,
@@ -1287,6 +1288,18 @@ impl Qwen4ExpCudaRunner {
             max_offloaded_sub_exp_bytes,
             has_fused_gate_up,
         )?;
+        if offload_moe_count > 0 {
+            let mut moe_refs: Vec<&mut CudaMoeLayer> =
+                layers.iter_mut().map(|l| &mut l.moe).collect();
+            moe_scratch.hybrid_cpu_miss = HybridCpuMissEngine::try_new(
+                &ctx,
+                &kernels,
+                d,
+                cfg.max_n_ff_exp,
+                cfg.n_expert_used,
+                &mut moe_refs,
+            )?;
+        }
         let logits_dev = ctx.alloc_zeroed(logits_rows * cfg.vocab_size * 4)?;
         let argmax_dev = ctx.alloc_zeroed(logits_rows * 4)?;
         ctx.synchronize()?;
@@ -1408,8 +1421,15 @@ impl Qwen4ExpCudaRunner {
         self.tier3_shared.as_ref().map(|s| s.snapshot())
     }
 
+    pub fn hybrid_miss_stats(&self) -> Option<HybridMissStatsSnapshot> {
+        self.moe_scratch
+            .hybrid_cpu_miss
+            .as_ref()
+            .map(|h| h.snapshot())
+    }
+
     pub fn weights_mode_summary(&self) -> String {
-        if self.disk_offloaded_moe_layers > 0 {
+        let mut base = if self.disk_offloaded_moe_layers > 0 {
             let nl = self.cfg.n_layers.max(1);
             let v = self.tier_vram_slots_total / nl;
             let d = self.tier_dram_slots_total / nl;
@@ -1422,7 +1442,14 @@ impl Qwen4ExpCudaRunner {
             format!("device-vram+ddr_moe_{}", self.host_offloaded_moe_layers)
         } else {
             "device-vram".to_string()
+        };
+        if let Some(ref hyb) = self.moe_scratch.hybrid_cpu_miss {
+            base.push_str(&format!(
+                "+cpu_miss({}t,gpu={}/{})",
+                hyb.cfg.threads, hyb.cfg.gpu_miss_num, hyb.cfg.gpu_miss_den
+            ));
         }
+        base
     }
 
     /// Attaches either a packed `qwen4exp-mtp` GGUF (`Strata/terminal/tools/mtp_pack.py`, 31 `mtp.*`
@@ -2069,8 +2096,9 @@ impl Qwen4ExpCudaRunner {
         )?;
         drop(mtp_accel);
         if mtp_moe_host && self.moe_scratch.prefill_stage.is_none() {
+            let prev_hybrid = self.moe_scratch.hybrid_cpu_miss.take();
             let has_fused = matches!(lw.moe.experts, PackedExperts::FusedGateUp { .. });
-            self.moe_scratch = CudaMoeScratch::alloc_with_stage_opts(
+            let mut new_scratch = CudaMoeScratch::alloc_with_stage_opts(
                 &self.ctx,
                 d,
                 self.cfg.n_expert,
@@ -2079,6 +2107,8 @@ impl Qwen4ExpCudaRunner {
                 moe.max_single_sub_exp_bytes(),
                 has_fused,
             )?;
+            new_scratch.hybrid_cpu_miss = prev_hybrid;
+            self.moe_scratch = new_scratch;
         }
         #[cfg(all(
             target_os = "linux",
@@ -4603,6 +4633,13 @@ impl Qwen4ExpCudaRunner {
                 )?;
             }
         }
+        if let Some(ref hyb) = self.moe_scratch.hybrid_cpu_miss {
+            self.kernels.launch_moe_hybrid_mark_step_done(
+                &self.ctx,
+                hyb.mailbox.device_ptr(),
+                hyb.d_step_seq.device_ptr(),
+            )?;
+        }
         Ok(())
     }
 
@@ -4841,14 +4878,21 @@ impl Qwen4ExpCudaRunner {
         self.stage_ple_to_gpu(&[token_id], pos)?;
         if self.disk_offloaded_moe_layers > 0 {
             let pos_ptr = self.pos_buf.device_ptr();
-            self.encode_chunk(
+            if let Some(ref hyb) = self.moe_scratch.hybrid_cpu_miss {
+                hyb.arm_non_graph();
+            }
+            let res = self.encode_chunk(
                 1,
                 0,
                 pos_ptr,
                 preloaded_embed,
                 compute_logits,
                 compute_argmax,
-            )?;
+            );
+            if let Some(ref hyb) = self.moe_scratch.hybrid_cpu_miss {
+                hyb.disarm();
+            }
+            res?;
         } else {
             let slot = if !compute_logits {
                 0
@@ -4872,10 +4916,20 @@ impl Qwen4ExpCudaRunner {
                 })?;
                 self.decode_graphs[slot] = Some(g);
             }
+            let hybrid_step = if let Some(ref hyb) = self.moe_scratch.hybrid_cpu_miss {
+                Some(hyb.arm_graph_step()?)
+            } else {
+                None
+            };
             self.decode_graphs[slot]
                 .as_ref()
                 .expect("captured qwen4exp decode graph")
                 .launch()?;
+            if let (Some(expected_step), Some(hyb)) =
+                (hybrid_step, &self.moe_scratch.hybrid_cpu_miss)
+            {
+                hyb.drain_until_step_done(expected_step, &self.ctx)?;
+            }
         }
 
         if let Some(ref m) = self.mtp {
@@ -4938,7 +4992,14 @@ impl Qwen4ExpCudaRunner {
         self.stage_ple_to_gpu(win_toks, start_pos)?;
         if self.disk_offloaded_moe_layers > 0 {
             let pos_ptr = self.pos_buf.device_ptr();
-            self.encode_chunk_impl(w, 0, pos_ptr, preloaded_embed, false, false, true)?;
+            if let Some(ref hyb) = self.moe_scratch.hybrid_cpu_miss {
+                hyb.arm_non_graph();
+            }
+            let res = self.encode_chunk_impl(w, 0, pos_ptr, preloaded_embed, false, false, true);
+            if let Some(ref hyb) = self.moe_scratch.hybrid_cpu_miss {
+                hyb.disarm();
+            }
+            res?;
         } else {
             let g_slot = d_len - 1;
             if self.verify_graphs[g_slot].is_none() {
@@ -4949,10 +5010,20 @@ impl Qwen4ExpCudaRunner {
                 })?;
                 self.verify_graphs[g_slot] = Some(g);
             }
+            let hybrid_step = if let Some(ref hyb) = self.moe_scratch.hybrid_cpu_miss {
+                Some(hyb.arm_graph_step()?)
+            } else {
+                None
+            };
             self.verify_graphs[g_slot]
                 .as_ref()
                 .expect("captured qwen4exp verify graph")
                 .launch()?;
+            if let (Some(expected_step), Some(hyb)) =
+                (hybrid_step, &self.moe_scratch.hybrid_cpu_miss)
+            {
+                hyb.drain_until_step_done(expected_step, &self.ctx)?;
+            }
         }
         // SAFETY: `[u32]` is POD; `w <= MAX_SPEC_WINDOW + 1`.
         let pick_bytes =

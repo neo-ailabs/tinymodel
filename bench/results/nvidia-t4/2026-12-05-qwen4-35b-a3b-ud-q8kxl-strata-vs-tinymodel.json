@@ -1,0 +1,1442 @@
+{
+  "benchmark_id": "2026-12-05-qwen4-35b-a3b-ud-q8kxl-strata-vs-tinymodel",
+  "date": "2026-12-05",
+  "host": {
+    "provider": "Google Colab (bias-viruses-inch-innocent.trycloudflare.com)",
+    "gpu": "NVIDIA Tesla T4 (sm_75, 40 SMs, 15,360 MiB GDDR6, 320 GB/s, 70 W TDP)",
+    "driver": "580.82.07",
+    "cuda": "13.0",
+    "cpu": "Intel Xeon 8 vCPU (4C/8T @ 2.00 GHz, AVX2 + AVX-512F/BW/DQ/VL, no VNNI)",
+    "ram_total_gib": 50.99,
+    "ram_idle_avail_gib": 49.26,
+    "swap_total_bytes": 0,
+    "disk_local_ssd_gib": 236.0
+  },
+  "model": {
+    "name": "Qwen4-35B-A3B-UD-Q8_K_XL",
+    "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+    "shard1_bytes": 40530169952,
+    "shard2_bytes": 21760487616,
+    "total_bytes": 62290657568,
+    "total_gib": 58.013,
+    "tensor_dtypes_shard1": {
+      "F32": 335,
+      "Q8_0": 234,
+      "F16": 1,
+      "BF16": 341
+    },
+    "architecture": "40 main layers (30 GDN + 10 QSA), 256 routed experts (top-8, Q8_0, 31.875 GiB), BF16 dense/shared-experts/HC (~4.25 GiB), 160M-row PLE table (20.27 GiB shard2), blk.40 BF16 MTP"
+  },
+  "engines": {
+    "tinymodel": {
+      "version": "main@fedea5f (ADR-043..ADR-048, --features vulkan,cuda)",
+      "offline_prep_s": 0.0,
+      "extra_disk_bytes": 0,
+      "dense_precision_runtime": "Native lossless BF16 (as stored in UD-Q8_K_XL)"
+    },
+    "strata": {
+      "release": "v0.2.28 (strata-control 0.1.75.0 + strata-q4-lite 0.1.74 CUDA 13 sm_75)",
+      "binary": "/content/strata/q4_lite/strata (qwen4exp engine, geometry q4_lite)",
+      "offline_prep": {
+        "split_s": 176.26,
+        "pack_s": 19.78,
+        "total_s": 196.12,
+        "wall_s": 196.474,
+        "zero_swap_verified": true,
+        "trunk40_bytes": 38811802752,
+        "pack_dir_bytes": 3629893784,
+        "profile_bytes": 81944,
+        "extra_disk_bytes": 42441778480,
+        "extra_disk_gib": 39.527
+      },
+      "dense_precision_runtime": "BF16 dense/shexp/attn/HC re-quantized to Q8_0 at load (#4741, STRATA_HC_Q8=1) + 222 compat-bf16 tensors rounded (max |err| 0.0039)"
+    }
+  },
+  "protocol": {
+    "ctx": 4096,
+    "n_predict": 128,
+    "temperature": 0.0,
+    "runs_per_case": 3,
+    "cold_cache_eviction": "POSIX_FADV_DONTNEED on Shard 1, Shard 2, trunk40.gguf, and pack-UD-Q8_K_XL/* before every run",
+    "strata_prefix_cache_disabled": "--prompt-cache 0 --conversation-cache-mib 0 --conversation-cache-slots 0 (verified reused==0 on every round)",
+    "watchdog_min_avail_mib": 1200,
+    "zero_swap_assertion": "SwapTotal == 0 and max SwapUsed == 0 on every run",
+    "workloads": {
+      "bench512": 538,
+      "p_code": 46,
+      "p_math": 96,
+      "p_json": 110
+    }
+  },
+  "tinymodel_runs": {
+    "tm_udq8_kvq8": {
+      "label": "tm_udq8_kvq8",
+      "exit_code": 0,
+      "wall_s": 294.036,
+      "aborted_low_mem": false,
+      "zero_swap_verified": true,
+      "cold_load_s": 168.89,
+      "hw_summary": {
+        "peak_vram_mib": 14541.0,
+        "avg_power_w": 40.32,
+        "peak_power_w": 84.62,
+        "peak_rss_gib": 26.912,
+        "peak_private_dirty_gib": 23.378,
+        "min_mem_avail_gib": 25.367,
+        "max_cached_gib": 47.431,
+        "swap_total_b": 0,
+        "max_swap_used_b": 0
+      },
+      "cuda_logs": [],
+      "cases": {
+        "bench512": {
+          "prompt_tokens": 538,
+          "n_gen": 128,
+          "pp_tps_rounds": [
+            27.69,
+            184.14,
+            186.03
+          ],
+          "tg_tps_rounds": [
+            14.19,
+            25.99,
+            26.21
+          ],
+          "pp_tps_r1": 27.69,
+          "pp_tps_median": 184.14,
+          "pp_tps_r3": 186.03,
+          "tg_tps_r1": 14.19,
+          "tg_tps_median": 25.99,
+          "tg_tps_r3": 26.21,
+          "tg_tps_mean_r2r3": 26.1,
+          "deterministic_3rounds": true,
+          "hashes": [
+            "e806797c1ccf6788",
+            "e806797c1ccf6788",
+            "e806797c1ccf6788"
+          ],
+          "weights_mode": "device-vram+ddr_moe_40",
+          "active_decode_bytes": 5104474888,
+          "decode_eff_bw_gbs_r3": 133.8
+        },
+        "p_code": {
+          "prompt_tokens": 46,
+          "n_gen": 128,
+          "pp_tps_rounds": [
+            36.07,
+            63.95,
+            66.94
+          ],
+          "tg_tps_rounds": [
+            14.41,
+            25.86,
+            27.38
+          ],
+          "pp_tps_r1": 36.07,
+          "pp_tps_median": 63.95,
+          "pp_tps_r3": 66.94,
+          "tg_tps_r1": 14.41,
+          "tg_tps_median": 25.86,
+          "tg_tps_r3": 27.38,
+          "tg_tps_mean_r2r3": 26.62,
+          "deterministic_3rounds": true,
+          "hashes": [
+            "3d6fb9e4e1367918",
+            "3d6fb9e4e1367918",
+            "3d6fb9e4e1367918"
+          ],
+          "weights_mode": "device-vram+ddr_moe_40",
+          "active_decode_bytes": 5104474888,
+          "decode_eff_bw_gbs_r3": 139.77
+        },
+        "p_math": {
+          "prompt_tokens": 96,
+          "n_gen": 128,
+          "pp_tps_rounds": [
+            41.96,
+            85.46,
+            100.56
+          ],
+          "tg_tps_rounds": [
+            17.05,
+            27.74,
+            29.24
+          ],
+          "pp_tps_r1": 41.96,
+          "pp_tps_median": 85.46,
+          "pp_tps_r3": 100.56,
+          "tg_tps_r1": 17.05,
+          "tg_tps_median": 27.74,
+          "tg_tps_r3": 29.24,
+          "tg_tps_mean_r2r3": 28.49,
+          "deterministic_3rounds": true,
+          "hashes": [
+            "6379fb3a259b05ba",
+            "6379fb3a259b05ba",
+            "6379fb3a259b05ba"
+          ],
+          "weights_mode": "device-vram+ddr_moe_40",
+          "active_decode_bytes": 5104474888,
+          "decode_eff_bw_gbs_r3": 149.26
+        },
+        "p_json": {
+          "prompt_tokens": 110,
+          "n_gen": 128,
+          "pp_tps_rounds": [
+            32.48,
+            94.26,
+            83.74
+          ],
+          "tg_tps_rounds": [
+            15.49,
+            23.78,
+            25.55
+          ],
+          "pp_tps_r1": 32.48,
+          "pp_tps_median": 83.74,
+          "pp_tps_r3": 83.74,
+          "tg_tps_r1": 15.49,
+          "tg_tps_median": 23.78,
+          "tg_tps_r3": 25.55,
+          "tg_tps_mean_r2r3": 24.665,
+          "deterministic_3rounds": true,
+          "hashes": [
+            "66f9832ecb5fced6",
+            "66f9832ecb5fced6",
+            "66f9832ecb5fced6"
+          ],
+          "weights_mode": "device-vram+ddr_moe_40",
+          "active_decode_bytes": 5104474888,
+          "decode_eff_bw_gbs_r3": 130.41
+        }
+      }
+    },
+    "tm_udq8_kvf16": {
+      "label": "tm_udq8_kvf16",
+      "exit_code": 0,
+      "wall_s": 276.56,
+      "aborted_low_mem": false,
+      "zero_swap_verified": true,
+      "cold_load_s": 151.54,
+      "hw_summary": {
+        "peak_vram_mib": 14541.0,
+        "avg_power_w": 42.76,
+        "peak_power_w": 82.31,
+        "peak_rss_gib": 27.183,
+        "peak_private_dirty_gib": 23.116,
+        "min_mem_avail_gib": 25.65,
+        "max_cached_gib": 47.861,
+        "swap_total_b": 0,
+        "max_swap_used_b": 0
+      },
+      "cuda_logs": [],
+      "cases": {
+        "bench512": {
+          "prompt_tokens": 538,
+          "n_gen": 128,
+          "pp_tps_rounds": [
+            27.57,
+            182.45,
+            173.24
+          ],
+          "tg_tps_rounds": [
+            13.97,
+            25.57,
+            25.93
+          ],
+          "pp_tps_r1": 27.57,
+          "pp_tps_median": 173.24,
+          "pp_tps_r3": 173.24,
+          "tg_tps_r1": 13.97,
+          "tg_tps_median": 25.57,
+          "tg_tps_r3": 25.93,
+          "tg_tps_mean_r2r3": 25.75,
+          "deterministic_3rounds": true,
+          "hashes": [
+            "d97e47a00e03b644",
+            "d97e47a00e03b644",
+            "d97e47a00e03b644"
+          ],
+          "weights_mode": "device-vram+ddr_moe_40",
+          "active_decode_bytes": 5104474888,
+          "decode_eff_bw_gbs_r3": 132.38
+        },
+        "p_code": {
+          "prompt_tokens": 46,
+          "n_gen": 128,
+          "pp_tps_rounds": [
+            36.76,
+            52.59,
+            64.67
+          ],
+          "tg_tps_rounds": [
+            14.95,
+            27.49,
+            29.14
+          ],
+          "pp_tps_r1": 36.76,
+          "pp_tps_median": 52.59,
+          "pp_tps_r3": 64.67,
+          "tg_tps_r1": 14.95,
+          "tg_tps_median": 27.49,
+          "tg_tps_r3": 29.14,
+          "tg_tps_mean_r2r3": 28.315,
+          "deterministic_3rounds": true,
+          "hashes": [
+            "7b26d31077a0bc70",
+            "7b26d31077a0bc70",
+            "7b26d31077a0bc70"
+          ],
+          "weights_mode": "device-vram+ddr_moe_40",
+          "active_decode_bytes": 5104474888,
+          "decode_eff_bw_gbs_r3": 148.72
+        },
+        "p_math": {
+          "prompt_tokens": 96,
+          "n_gen": 128,
+          "pp_tps_rounds": [
+            42.59,
+            86.5,
+            100.2
+          ],
+          "tg_tps_rounds": [
+            16.56,
+            27.73,
+            29.15
+          ],
+          "pp_tps_r1": 42.59,
+          "pp_tps_median": 86.5,
+          "pp_tps_r3": 100.2,
+          "tg_tps_r1": 16.56,
+          "tg_tps_median": 27.73,
+          "tg_tps_r3": 29.15,
+          "tg_tps_mean_r2r3": 28.44,
+          "deterministic_3rounds": true,
+          "hashes": [
+            "28bac3e88f2dd6c4",
+            "28bac3e88f2dd6c4",
+            "28bac3e88f2dd6c4"
+          ],
+          "weights_mode": "device-vram+ddr_moe_40",
+          "active_decode_bytes": 5104474888,
+          "decode_eff_bw_gbs_r3": 148.77
+        },
+        "p_json": {
+          "prompt_tokens": 110,
+          "n_gen": 128,
+          "pp_tps_rounds": [
+            34.08,
+            94.51,
+            96.78
+          ],
+          "tg_tps_rounds": [
+            15.49,
+            23.8,
+            25.35
+          ],
+          "pp_tps_r1": 34.08,
+          "pp_tps_median": 94.51,
+          "pp_tps_r3": 96.78,
+          "tg_tps_r1": 15.49,
+          "tg_tps_median": 23.8,
+          "tg_tps_r3": 25.35,
+          "tg_tps_mean_r2r3": 24.575,
+          "deterministic_3rounds": true,
+          "hashes": [
+            "66f9832ecb5fced6",
+            "66f9832ecb5fced6",
+            "66f9832ecb5fced6"
+          ],
+          "weights_mode": "device-vram+ddr_moe_40",
+          "active_decode_bytes": 5104474888,
+          "decode_eff_bw_gbs_r3": 129.39
+        }
+      }
+    },
+    "tm_udq8_spec_auto": {
+      "label": "tm_udq8_spec_auto",
+      "exit_code": 0,
+      "wall_s": 283.27,
+      "aborted_low_mem": false,
+      "zero_swap_verified": true,
+      "cold_load_s": 155.62,
+      "hw_summary": {
+        "peak_vram_mib": 14197.0,
+        "avg_power_w": 43.53,
+        "peak_power_w": 79.2,
+        "peak_rss_gib": 27.507,
+        "peak_private_dirty_gib": 23.487,
+        "min_mem_avail_gib": 25.421,
+        "max_cached_gib": 47.89,
+        "swap_total_b": 0,
+        "max_swap_used_b": 0
+      },
+      "cuda_logs": [],
+      "cases": {
+        "bench512": {
+          "prompt_tokens": 538,
+          "n_gen": 128,
+          "pp_tps_rounds": [
+            27.31,
+            178.6,
+            173.59
+          ],
+          "tg_tps_rounds": [
+            13.82,
+            24.73,
+            25.09
+          ],
+          "pp_tps_r1": 27.31,
+          "pp_tps_median": 173.59,
+          "pp_tps_r3": 173.59,
+          "tg_tps_r1": 13.82,
+          "tg_tps_median": 24.73,
+          "tg_tps_r3": 25.09,
+          "tg_tps_mean_r2r3": 24.91,
+          "deterministic_3rounds": true,
+          "hashes": [
+            "e806797c1ccf6788",
+            "e806797c1ccf6788",
+            "e806797c1ccf6788"
+          ],
+          "weights_mode": "device-vram+ddr_moe_40+suffix_k4(0/2)",
+          "active_decode_bytes": 5104474888,
+          "decode_eff_bw_gbs_r3": 128.06
+        },
+        "p_code": {
+          "prompt_tokens": 46,
+          "n_gen": 128,
+          "pp_tps_rounds": [
+            36.08,
+            55.76,
+            60.01
+          ],
+          "tg_tps_rounds": [
+            14.34,
+            26.52,
+            28.54
+          ],
+          "pp_tps_r1": 36.08,
+          "pp_tps_median": 55.76,
+          "pp_tps_r3": 60.01,
+          "tg_tps_r1": 14.34,
+          "tg_tps_median": 26.52,
+          "tg_tps_r3": 28.54,
+          "tg_tps_mean_r2r3": 27.53,
+          "deterministic_3rounds": true,
+          "hashes": [
+            "3d6fb9e4e1367918",
+            "3d6fb9e4e1367918",
+            "3d6fb9e4e1367918"
+          ],
+          "weights_mode": "device-vram+ddr_moe_40+suffix_k4(14/19)",
+          "active_decode_bytes": 5104474888,
+          "decode_eff_bw_gbs_r3": 145.67
+        },
+        "p_math": {
+          "prompt_tokens": 96,
+          "n_gen": 128,
+          "pp_tps_rounds": [
+            41.91,
+            78.03,
+            96.68
+          ],
+          "tg_tps_rounds": [
+            16.78,
+            27.82,
+            29.34
+          ],
+          "pp_tps_r1": 41.91,
+          "pp_tps_median": 78.03,
+          "pp_tps_r3": 96.68,
+          "tg_tps_r1": 16.78,
+          "tg_tps_median": 27.82,
+          "tg_tps_r3": 29.34,
+          "tg_tps_mean_r2r3": 28.58,
+          "deterministic_3rounds": true,
+          "hashes": [
+            "6379fb3a259b05ba",
+            "6379fb3a259b05ba",
+            "6379fb3a259b05ba"
+          ],
+          "weights_mode": "device-vram+ddr_moe_40+suffix_k4(2/4)",
+          "active_decode_bytes": 5104474888,
+          "decode_eff_bw_gbs_r3": 149.75
+        },
+        "p_json": {
+          "prompt_tokens": 110,
+          "n_gen": 128,
+          "pp_tps_rounds": [
+            32.51,
+            85.72,
+            92.87
+          ],
+          "tg_tps_rounds": [
+            15.0,
+            23.11,
+            24.8
+          ],
+          "pp_tps_r1": 32.51,
+          "pp_tps_median": 85.72,
+          "pp_tps_r3": 92.87,
+          "tg_tps_r1": 15.0,
+          "tg_tps_median": 23.11,
+          "tg_tps_r3": 24.8,
+          "tg_tps_mean_r2r3": 23.955,
+          "deterministic_3rounds": true,
+          "hashes": [
+            "66f9832ecb5fced6",
+            "66f9832ecb5fced6",
+            "66f9832ecb5fced6"
+          ],
+          "weights_mode": "device-vram+ddr_moe_40+suffix_k4(0/2)",
+          "active_decode_bytes": 5104474888,
+          "decode_eff_bw_gbs_r3": 126.58
+        }
+      }
+    },
+    "tm_udq8_12gb_3tier": {
+      "label": "tm_udq8_12gb_3tier",
+      "exit_code": 0,
+      "wall_s": 99.419,
+      "aborted_low_mem": false,
+      "zero_swap_verified": true,
+      "cold_load_s": 57.49,
+      "hw_summary": {
+        "peak_vram_mib": 14499.0,
+        "avg_power_w": 40.33,
+        "peak_power_w": 75.06,
+        "peak_rss_gib": 11.527,
+        "peak_private_dirty_gib": 8.213,
+        "min_mem_avail_gib": 40.936,
+        "max_cached_gib": 46.665,
+        "swap_total_b": 0,
+        "max_swap_used_b": 0
+      },
+      "cuda_logs": [
+        "[tm-cuda] qwen4exp 3-tier placement (0-swap): vram=75/256 (9.44 GiB), dram=64/256 (8.00 GiB DEVICEMAP), disk=115/256 (14.44 GiB O_DIRECT), disk_tok_emb=true, promote=true",
+        "[tm-cuda] tier3_stats case=p_code r1: d_steps=5120 d_miss_layers=1497 d_tg_misses=2123 d_promotes=2548 d_pp_exps=1 d_disk_mib=8124.9 (cum_disk_mib=12628.9)",
+        "[tm-cuda] tier3_stats case=p_code r2: d_steps=5120 d_miss_layers=562 d_tg_misses=732 d_promotes=892 d_pp_exps=257 d_disk_mib=3662.4 (cum_disk_mib=16291.3)",
+        "[tm-cuda] tier3_stats case=p_code r3: d_steps=5120 d_miss_layers=456 d_tg_misses=619 d_promotes=723 d_pp_exps=265 d_disk_mib=3149.2 (cum_disk_mib=19440.6)"
+      ],
+      "cases": {
+        "p_code": {
+          "prompt_tokens": 46,
+          "n_gen": 128,
+          "pp_tps_rounds": [
+            19.95,
+            43.85,
+            53.15
+          ],
+          "tg_tps_rounds": [
+            9.1,
+            21.68,
+            23.88
+          ],
+          "pp_tps_r1": 19.95,
+          "pp_tps_median": 43.85,
+          "pp_tps_r3": 53.15,
+          "tg_tps_r1": 9.1,
+          "tg_tps_median": 21.68,
+          "tg_tps_r3": 23.88,
+          "tg_tps_mean_r2r3": 22.78,
+          "deterministic_3rounds": true,
+          "hashes": [
+            "3d6fb9e4e1367918",
+            "3d6fb9e4e1367918",
+            "3d6fb9e4e1367918"
+          ],
+          "weights_mode": "device-vram(75)+ddr_moe_40(64)+disk_odirect(115)",
+          "active_decode_bytes": 5104474888,
+          "decode_eff_bw_gbs_r3": 121.87
+        }
+      }
+    },
+    "tm_udq8_pcode_text": {
+      "exit_code": 0,
+      "wall_s": 175.861,
+      "zero_swap_verified": true,
+      "hw_summary": {
+        "peak_vram_mib": 14541.0,
+        "avg_power_w": 34.14,
+        "peak_power_w": 80.02,
+        "peak_rss_gib": 26.519,
+        "peak_private_dirty_gib": 23.118,
+        "min_mem_avail_gib": 25.803,
+        "max_cached_gib": 47.905,
+        "swap_total_b": 0,
+        "max_swap_used_b": 0
+      },
+      "output_text": "<think>The user wants a thread-safe, lock-free ring buffer in Python with type annotations, fixed capacity, push/pop operations, full/empty checks, and a usage example.\n\nKey considerations:\n- Python has the GIL, so \"lock-free\" here means using atomic operations on simple Python objects (single bytecode-level operations that are atomic under the GIL). In Python 3.13+ with free-threading (no GIL), this is trickier. I should be honest about this.\n- The classic approach: use a fixed-size list preallocated, with head/tail indices, and use `itertools"
+    }
+  },
+  "strata_runs": {
+    "strata_udq8_kvint8_default": {
+      "label": "strata_udq8_kvint8_default",
+      "exit_code": 0,
+      "wall_s": 225.465,
+      "aborted_low_mem": false,
+      "zero_swap_verified": true,
+      "cold_load_s": 159.64,
+      "ready_line": "READY 4096 stop hold holdb",
+      "hw_summary": {
+        "peak_vram_mib": 14329.0,
+        "avg_power_w": 38.88,
+        "peak_power_w": 80.98,
+        "peak_rss_gib": 34.237,
+        "peak_private_dirty_gib": 34.005,
+        "min_mem_avail_gib": 14.762,
+        "max_cached_gib": 45.794,
+        "swap_total_b": 0,
+        "max_swap_used_b": 0
+      },
+      "key_engine_logs": [
+        "strata generate: 2812 MiB of weights loaded from /content/strata/work/pack-UD-Q8_K_XL in 10.3 s (162 canonical tensors skipped: served natively)",
+        "strata: STRATA_HC_Q8=1: 0.34 GiB of Q8_0 hyper-connection projections for the verify read",
+        "strata generate: 496 native projection matrices, 1770.66 MiB of weights, in 11.2 s",
+        "strata generate: WARNING: --ple-io direct measures slow here (2105 rows/s, about 9 MB/s of random 4 KiB reads): a prompt can spend minutes reading layer 1 and trip the stall watchdog (#1425, #1629). --ple-io mmap was 40-100x faster on some DRAM-less NVMe drives but 7x slower on a SATA SSD (#2040), so it is not chosen for you; --ple-io ram needs the RAM for the table (kept direct: pass --ple-io mmap or --ple-io ram to change it; in a config file's \"args\" they are two entries: \"--ple-io\", \"mmap\")",
+        "strata prefill: warmed the BF16 and FP16 GEMM libraries on GPU 0 in 88851 ms (STRATA_PREFILL_WARM=0 skips)",
+        "strata generate: loaded 31.88 GiB at 0.28 GiB/s",
+        "strata generate: expert cache auto: 8.50 GiB free, 512 MiB reserved (+0 MiB for the draft head, +256 MiB for what is allocated after the cache) -> 2489 slots",
+        "strata generate: expert cache 2489 slots, 7.75 GiB of VRAM; policy is",
+        "strata serve: #4870 mid-coverage expert cache (2489 of 10240 slots, 24.3%): adaptive defaults every 4 -> 2, swaps 96 -> 192, decay 0.70 -> 0.92",
+        "strata serve: 659 MiB of VRAM free with everything loaded",
+        "strata serve: after the expert cache was written 769 MiB were free; 110 MiB were taken since (priced: 0 MiB of draft head and buffers + 256 MiB for the rest), 110 MiB of it for the rest",
+        "strata serve: PCIe share: the CPU pool takes 158 us per missed expert (21.1 GB/s of expert bytes), the link 9.9 GB/s -> pcie_frac 0.25 (was 0.50; --pcie-frac N fixes it, STRATA_PCIE_FRAC_DEFAULT=old keeps the start-up rule)",
+        "strata serve: decode expert cache hit rate: 77.7% (30494 hits / 39231 lookups); 1729 more read by the GPU over PCIe or from another GPU (4.2% of all 40960 routed)",
+        "strata serve: decode expert cache hit rate: 86.4% (35357 hits / 40907 lookups); 373 more read by the GPU over PCIe or from another GPU (0.9% of all 41280 routed)",
+        "strata serve: decode expert cache hit rate: 85.0% (35493 hits / 41769 lookups); 471 more read by the GPU over PCIe or from another GPU (1.1% of all 42240 routed)",
+        "strata serve: decode expert cache hit rate: 83.2% (33786 hits / 40607 lookups); 673 more read by the GPU over PCIe or from another GPU (1.6% of all 41280 routed)",
+        "strata serve: decode expert cache hit rate: 83.8% (35106 hits / 41908 lookups); 652 more read by the GPU over PCIe or from another GPU (1.5% of all 42560 routed)",
+        "strata serve: decode expert cache hit rate: 83.8% (35102 hits / 41877 lookups); 683 more read by the GPU over PCIe or from another GPU (1.6% of all 42560 routed)",
+        "strata serve: decode expert cache hit rate: 81.5% (37287 hits / 45736 lookups); 984 more read by the GPU over PCIe or from another GPU (2.1% of all 46720 routed)",
+        "strata serve: decode expert cache hit rate: 89.5% (39236 hits / 43844 lookups); 316 more read by the GPU over PCIe or from another GPU (0.7% of all 44160 routed)"
+      ],
+      "cases": {
+        "bench512": {
+          "prompt_tokens": 538,
+          "n_gen": 128,
+          "pp_tps_rounds": [
+            99.709,
+            444.298,
+            381.101
+          ],
+          "tg_tps_rounds": [
+            23.666,
+            33.016,
+            30.632
+          ],
+          "pp_tps_r1": 99.709,
+          "pp_tps_median": 381.101,
+          "pp_tps_r3": 381.101,
+          "tg_tps_r1": 23.666,
+          "tg_tps_median": 30.632,
+          "tg_tps_r3": 30.632,
+          "tg_tps_mean_r2r3": 31.824,
+          "deterministic_3rounds": false,
+          "hashes": [
+            "c23f5cd1beb34a56",
+            "9cdc14e22dad6829",
+            "975b8284e151ef6c"
+          ],
+          "reused_tokens_rounds": [
+            0,
+            0,
+            0
+          ],
+          "cache_hit_pct_rounds": [
+            77.73,
+            86.43,
+            84.97
+          ],
+          "drafts_accepted_offered": [
+            "0/0",
+            "1/2",
+            "0/4"
+          ],
+          "p_code_r1_first20_ids": null
+        },
+        "p_code": {
+          "prompt_tokens": 46,
+          "n_gen": 128,
+          "pp_tps_rounds": [
+            46.696,
+            67.847,
+            67.957
+          ],
+          "tg_tps_rounds": [
+            32.119,
+            33.418,
+            36.168
+          ],
+          "pp_tps_r1": 46.696,
+          "pp_tps_median": 67.847,
+          "pp_tps_r3": 67.957,
+          "tg_tps_r1": 32.119,
+          "tg_tps_median": 33.418,
+          "tg_tps_r3": 36.168,
+          "tg_tps_mean_r2r3": 34.793,
+          "deterministic_3rounds": false,
+          "hashes": [
+            "a432ea03fd4c1650",
+            "68b3b8e884a8ac8c",
+            "0b5103fec4b655ce"
+          ],
+          "reused_tokens_rounds": [
+            0,
+            0,
+            0
+          ],
+          "cache_hit_pct_rounds": [
+            83.2,
+            83.77,
+            83.82
+          ],
+          "drafts_accepted_offered": [
+            "13/14",
+            "16/21",
+            "15/20"
+          ],
+          "p_code_r1_first20_ids": [
+            248068,
+            760,
+            1156,
+            6587,
+            264,
+            4368,
+            53269,
+            11,
+            5128,
+            12217,
+            9761,
+            4011,
+            303,
+            12654,
+            440,
+            913,
+            31144,
+            11,
+            8097,
+            8390
+          ]
+        },
+        "p_math": {
+          "prompt_tokens": 96,
+          "n_gen": 128,
+          "pp_tps_rounds": [
+            82.531,
+            145.565,
+            147.92
+          ],
+          "tg_tps_rounds": [
+            32.213,
+            39.803,
+            40.628
+          ],
+          "pp_tps_r1": 82.531,
+          "pp_tps_median": 145.565,
+          "pp_tps_r3": 147.92,
+          "tg_tps_r1": 32.213,
+          "tg_tps_median": 39.803,
+          "tg_tps_r3": 40.628,
+          "tg_tps_mean_r2r3": 40.215,
+          "deterministic_3rounds": false,
+          "hashes": [
+            "be0aa284602e33b3",
+            "aba4af457cacdc96",
+            "c56497305eb36f46"
+          ],
+          "reused_tokens_rounds": [
+            0,
+            0,
+            0
+          ],
+          "cache_hit_pct_rounds": [
+            81.53,
+            89.49,
+            89.89
+          ],
+          "drafts_accepted_offered": [
+            "16/34",
+            "14/24",
+            "18/32"
+          ],
+          "p_code_r1_first20_ids": null
+        },
+        "p_json": {
+          "prompt_tokens": 110,
+          "n_gen": 128,
+          "pp_tps_rounds": [
+            77.59,
+            150.458,
+            155.697
+          ],
+          "tg_tps_rounds": [
+            33.434,
+            38.646,
+            41.147
+          ],
+          "pp_tps_r1": 77.59,
+          "pp_tps_median": 150.458,
+          "pp_tps_r3": 155.697,
+          "tg_tps_r1": 33.434,
+          "tg_tps_median": 38.646,
+          "tg_tps_r3": 41.147,
+          "tg_tps_mean_r2r3": 39.897,
+          "deterministic_3rounds": false,
+          "hashes": [
+            "64497f61563ff073",
+            "bfe8b203edc3e4f1",
+            "9d91d79df94aef9f"
+          ],
+          "reused_tokens_rounds": [
+            0,
+            0,
+            0
+          ],
+          "cache_hit_pct_rounds": [
+            71.82,
+            80.21,
+            81.19
+          ],
+          "drafts_accepted_offered": [
+            "32/43",
+            "31/34",
+            "32/37"
+          ],
+          "p_code_r1_first20_ids": null
+        }
+      }
+    },
+    "strata_udq8_kvint8_pure": {
+      "label": "strata_udq8_kvint8_pure",
+      "exit_code": 0,
+      "wall_s": 233.22,
+      "aborted_low_mem": false,
+      "zero_swap_verified": true,
+      "cold_load_s": 166.0,
+      "ready_line": "READY 4096 stop hold holdb",
+      "hw_summary": {
+        "peak_vram_mib": 14237.0,
+        "avg_power_w": 39.76,
+        "peak_power_w": 82.68,
+        "peak_rss_gib": 34.231,
+        "peak_private_dirty_gib": 33.963,
+        "min_mem_avail_gib": 14.468,
+        "max_cached_gib": 25.28,
+        "swap_total_b": 0,
+        "max_swap_used_b": 0
+      },
+      "key_engine_logs": [
+        "strata generate: 2812 MiB of weights loaded from /content/strata/work/pack-UD-Q8_K_XL in 10.6 s (162 canonical tensors skipped: served natively)",
+        "strata: STRATA_HC_Q8=1: 0.34 GiB of Q8_0 hyper-connection projections for the verify read",
+        "strata generate: 496 native projection matrices, 1770.66 MiB of weights, in 11.5 s",
+        "strata generate: WARNING: --ple-io direct measures slow here (2154 rows/s, about 9 MB/s of random 4 KiB reads): a prompt can spend minutes reading layer 1 and trip the stall watchdog (#1425, #1629). --ple-io mmap was 40-100x faster on some DRAM-less NVMe drives but 7x slower on a SATA SSD (#2040), so it is not chosen for you; --ple-io ram needs the RAM for the table (kept direct: pass --ple-io mmap or --ple-io ram to change it; in a config file's \"args\" they are two entries: \"--ple-io\", \"mmap\")",
+        "strata prefill: warmed the BF16 and FP16 GEMM libraries on GPU 0 in 26639 ms (STRATA_PREFILL_WARM=0 skips)",
+        "strata generate: loaded 31.88 GiB at 0.28 GiB/s",
+        "strata generate: expert cache auto: 8.50 GiB free, 512 MiB reserved (+0 MiB for the draft head, +256 MiB for what is allocated after the cache) -> 2489 slots",
+        "strata generate: expert cache 2489 slots, 7.75 GiB of VRAM; policy is",
+        "strata serve: #4870 mid-coverage expert cache (2489 of 10240 slots, 24.3%): adaptive defaults every 4 -> 2, swaps 96 -> 192, decay 0.70 -> 0.92",
+        "strata serve: 701 MiB of VRAM free with everything loaded",
+        "strata serve: after the expert cache was written 769 MiB were free; 68 MiB were taken since (priced: 0 MiB of draft head and buffers + 256 MiB for the rest), 68 MiB of it for the rest",
+        "strata serve: PCIe share: the CPU pool takes 153 us per missed expert (21.8 GB/s of expert bytes), the link 9.8 GB/s -> pcie_frac 0.25 (was 0.50; --pcie-frac N fixes it, STRATA_PCIE_FRAC_DEFAULT=old keeps the start-up rule)",
+        "strata serve: decode expert cache hit rate: 77.8% (30603 hits / 39341 lookups); 1619 more read by the GPU over PCIe or from another GPU (4.0% of all 40960 routed)",
+        "strata serve: decode expert cache hit rate: 82.6% (33400 hits / 40416 lookups); 544 more read by the GPU over PCIe or from another GPU (1.3% of all 40960 routed)",
+        "strata serve: decode expert cache hit rate: 83.4% (33783 hits / 40508 lookups); 452 more read by the GPU over PCIe or from another GPU (1.1% of all 40960 routed)",
+        "strata serve: decode expert cache hit rate: 79.0% (31690 hits / 40131 lookups); 829 more read by the GPU over PCIe or from another GPU (2.0% of all 40960 routed)",
+        "strata serve: decode expert cache hit rate: 83.3% (33702 hits / 40436 lookups); 524 more read by the GPU over PCIe or from another GPU (1.3% of all 40960 routed)",
+        "strata serve: decode expert cache hit rate: 84.0% (33994 hits / 40493 lookups); 467 more read by the GPU over PCIe or from another GPU (1.1% of all 40960 routed)",
+        "strata serve: decode expert cache hit rate: 80.4% (32337 hits / 40199 lookups); 761 more read by the GPU over PCIe or from another GPU (1.9% of all 40960 routed)",
+        "strata serve: decode expert cache hit rate: 89.4% (36430 hits / 40759 lookups); 201 more read by the GPU over PCIe or from another GPU (0.5% of all 40960 routed)"
+      ],
+      "cases": {
+        "bench512": {
+          "prompt_tokens": 538,
+          "n_gen": 128,
+          "pp_tps_rounds": [
+            107.426,
+            455.546,
+            425.7
+          ],
+          "tg_tps_rounds": [
+            24.574,
+            31.928,
+            31.236
+          ],
+          "pp_tps_r1": 107.426,
+          "pp_tps_median": 425.7,
+          "pp_tps_r3": 425.7,
+          "tg_tps_r1": 24.574,
+          "tg_tps_median": 31.236,
+          "tg_tps_r3": 31.236,
+          "tg_tps_mean_r2r3": 31.582,
+          "deterministic_3rounds": false,
+          "hashes": [
+            "c66fb22ba3694eda",
+            "b831b11d23f5d74b",
+            "b0e6863945aed6be"
+          ],
+          "reused_tokens_rounds": [
+            0,
+            0,
+            0
+          ],
+          "cache_hit_pct_rounds": [
+            77.79,
+            82.64,
+            83.4
+          ],
+          "drafts_accepted_offered": [
+            "0/0",
+            "0/0",
+            "0/0"
+          ],
+          "p_code_r1_first20_ids": null
+        },
+        "p_code": {
+          "prompt_tokens": 46,
+          "n_gen": 128,
+          "pp_tps_rounds": [
+            31.891,
+            41.531,
+            46.786
+          ],
+          "tg_tps_rounds": [
+            29.844,
+            32.105,
+            33.059
+          ],
+          "pp_tps_r1": 31.891,
+          "pp_tps_median": 41.531,
+          "pp_tps_r3": 46.786,
+          "tg_tps_r1": 29.844,
+          "tg_tps_median": 32.105,
+          "tg_tps_r3": 33.059,
+          "tg_tps_mean_r2r3": 32.582,
+          "deterministic_3rounds": false,
+          "hashes": [
+            "adc15c457742de83",
+            "52b30bc9a607ba95",
+            "3a0771c4774c5bad"
+          ],
+          "reused_tokens_rounds": [
+            0,
+            0,
+            0
+          ],
+          "cache_hit_pct_rounds": [
+            78.97,
+            83.35,
+            83.95
+          ],
+          "drafts_accepted_offered": [
+            "0/0",
+            "0/0",
+            "0/0"
+          ],
+          "p_code_r1_first20_ids": [
+            248068,
+            760,
+            1156,
+            6587,
+            264,
+            4368,
+            53269,
+            11,
+            5128,
+            12217,
+            9761,
+            4011,
+            303,
+            12654,
+            440,
+            913,
+            31144,
+            11,
+            8097,
+            8390
+          ]
+        },
+        "p_math": {
+          "prompt_tokens": 96,
+          "n_gen": 128,
+          "pp_tps_rounds": [
+            82.382,
+            146.185,
+            149.649
+          ],
+          "tg_tps_rounds": [
+            31.398,
+            38.318,
+            39.184
+          ],
+          "pp_tps_r1": 82.382,
+          "pp_tps_median": 146.185,
+          "pp_tps_r3": 149.649,
+          "tg_tps_r1": 31.398,
+          "tg_tps_median": 38.318,
+          "tg_tps_r3": 39.184,
+          "tg_tps_mean_r2r3": 38.751,
+          "deterministic_3rounds": false,
+          "hashes": [
+            "aba4af457cacdc96",
+            "c56497305eb36f46",
+            "c56497305eb36f46"
+          ],
+          "reused_tokens_rounds": [
+            0,
+            0,
+            0
+          ],
+          "cache_hit_pct_rounds": [
+            80.44,
+            89.38,
+            90.48
+          ],
+          "drafts_accepted_offered": [
+            "0/0",
+            "0/0",
+            "0/0"
+          ],
+          "p_code_r1_first20_ids": null
+        },
+        "p_json": {
+          "prompt_tokens": 110,
+          "n_gen": 128,
+          "pp_tps_rounds": [
+            77.975,
+            151.557,
+            156.095
+          ],
+          "tg_tps_rounds": [
+            30.794,
+            34.119,
+            31.804
+          ],
+          "pp_tps_r1": 77.975,
+          "pp_tps_median": 151.557,
+          "pp_tps_r3": 156.095,
+          "tg_tps_r1": 30.794,
+          "tg_tps_median": 31.804,
+          "tg_tps_r3": 31.804,
+          "tg_tps_mean_r2r3": 32.962,
+          "deterministic_3rounds": false,
+          "hashes": [
+            "69dfa4df294cab5c",
+            "5a35d19e84bdcb8a",
+            "ddce8467e502d7b8"
+          ],
+          "reused_tokens_rounds": [
+            0,
+            0,
+            0
+          ],
+          "cache_hit_pct_rounds": [
+            72.62,
+            80.01,
+            81.44
+          ],
+          "drafts_accepted_offered": [
+            "0/0",
+            "0/0",
+            "0/0"
+          ],
+          "p_code_r1_first20_ids": null
+        }
+      }
+    },
+    "strata_udq8_kvfp16_pure": {
+      "label": "strata_udq8_kvfp16_pure",
+      "exit_code": 0,
+      "wall_s": 220.254,
+      "aborted_low_mem": false,
+      "zero_swap_verified": true,
+      "cold_load_s": 154.48,
+      "ready_line": "READY 4096 stop hold holdb",
+      "hw_summary": {
+        "peak_vram_mib": 14239.0,
+        "avg_power_w": 40.61,
+        "peak_power_w": 77.54,
+        "peak_rss_gib": 34.232,
+        "peak_private_dirty_gib": 33.964,
+        "min_mem_avail_gib": 14.809,
+        "max_cached_gib": 24.668,
+        "swap_total_b": 0,
+        "max_swap_used_b": 0
+      },
+      "key_engine_logs": [
+        "strata generate: 2812 MiB of weights loaded from /content/strata/work/pack-UD-Q8_K_XL in 10.4 s (162 canonical tensors skipped: served natively)",
+        "strata: STRATA_HC_Q8=1: 0.34 GiB of Q8_0 hyper-connection projections for the verify read",
+        "strata generate: 496 native projection matrices, 1770.66 MiB of weights, in 11.2 s",
+        "strata generate: WARNING: --ple-io direct measures slow here (2194 rows/s, about 9 MB/s of random 4 KiB reads): a prompt can spend minutes reading layer 1 and trip the stall watchdog (#1425, #1629). --ple-io mmap was 40-100x faster on some DRAM-less NVMe drives but 7x slower on a SATA SSD (#2040), so it is not chosen for you; --ple-io ram needs the RAM for the table (kept direct: pass --ple-io mmap or --ple-io ram to change it; in a config file's \"args\" they are two entries: \"--ple-io\", \"mmap\")",
+        "strata prefill: warmed the BF16 and FP16 GEMM libraries on GPU 0 in 17566 ms (STRATA_PREFILL_WARM=0 skips)",
+        "strata generate: loaded 31.88 GiB at 0.29 GiB/s",
+        "strata generate: expert cache auto: 8.46 GiB free, 512 MiB reserved (+0 MiB for the draft head, +256 MiB for what is allocated after the cache) -> 2477 slots",
+        "strata generate: expert cache 2477 slots, 7.71 GiB of VRAM; policy is",
+        "strata serve: #4870 mid-coverage expert cache (2477 of 10240 slots, 24.2%): adaptive defaults every 4 -> 2, swaps 96 -> 192, decay 0.70 -> 0.92",
+        "strata serve: 699 MiB of VRAM free with everything loaded",
+        "strata serve: after the expert cache was written 767 MiB were free; 68 MiB were taken since (priced: 0 MiB of draft head and buffers + 256 MiB for the rest), 68 MiB of it for the rest",
+        "strata serve: PCIe share: the CPU pool takes 146 us per missed expert (22.9 GB/s of expert bytes), the link 10.2 GB/s -> pcie_frac 0.25 (was 0.50; --pcie-frac N fixes it, STRATA_PCIE_FRAC_DEFAULT=old keeps the start-up rule)",
+        "strata serve: decode expert cache hit rate: 77.6% (30532 hits / 39359 lookups); 1601 more read by the GPU over PCIe or from another GPU (3.9% of all 40960 routed)",
+        "strata serve: decode expert cache hit rate: 83.3% (33694 hits / 40456 lookups); 504 more read by the GPU over PCIe or from another GPU (1.2% of all 40960 routed)",
+        "strata serve: decode expert cache hit rate: 86.7% (35269 hits / 40668 lookups); 292 more read by the GPU over PCIe or from another GPU (0.7% of all 40960 routed)",
+        "strata serve: decode expert cache hit rate: 81.1% (32654 hits / 40275 lookups); 685 more read by the GPU over PCIe or from another GPU (1.7% of all 40960 routed)",
+        "strata serve: decode expert cache hit rate: 83.8% (33966 hits / 40513 lookups); 447 more read by the GPU over PCIe or from another GPU (1.1% of all 40960 routed)",
+        "strata serve: decode expert cache hit rate: 83.9% (33955 hits / 40482 lookups); 478 more read by the GPU over PCIe or from another GPU (1.2% of all 40960 routed)",
+        "strata serve: decode expert cache hit rate: 80.7% (32452 hits / 40197 lookups); 763 more read by the GPU over PCIe or from another GPU (1.9% of all 40960 routed)",
+        "strata serve: decode expert cache hit rate: 89.4% (36442 hits / 40741 lookups); 219 more read by the GPU over PCIe or from another GPU (0.5% of all 40960 routed)"
+      ],
+      "cases": {
+        "bench512": {
+          "prompt_tokens": 538,
+          "n_gen": 128,
+          "pp_tps_rounds": [
+            110.095,
+            444.922,
+            445.401
+          ],
+          "tg_tps_rounds": [
+            24.797,
+            30.83,
+            34.739
+          ],
+          "pp_tps_r1": 110.095,
+          "pp_tps_median": 444.922,
+          "pp_tps_r3": 445.401,
+          "tg_tps_r1": 24.797,
+          "tg_tps_median": 30.83,
+          "tg_tps_r3": 34.739,
+          "tg_tps_mean_r2r3": 32.784,
+          "deterministic_3rounds": false,
+          "hashes": [
+            "8853ebc0f5b41fc9",
+            "8353882b2381f59e",
+            "1ca585409a881582"
+          ],
+          "reused_tokens_rounds": [
+            0,
+            0,
+            0
+          ],
+          "cache_hit_pct_rounds": [
+            77.57,
+            83.29,
+            86.72
+          ],
+          "drafts_accepted_offered": [
+            "0/0",
+            "0/0",
+            "0/0"
+          ],
+          "p_code_r1_first20_ids": null
+        },
+        "p_code": {
+          "prompt_tokens": 46,
+          "n_gen": 128,
+          "pp_tps_rounds": [
+            34.586,
+            43.368,
+            45.222
+          ],
+          "tg_tps_rounds": [
+            30.607,
+            32.431,
+            32.694
+          ],
+          "pp_tps_r1": 34.586,
+          "pp_tps_median": 43.368,
+          "pp_tps_r3": 45.222,
+          "tg_tps_r1": 30.607,
+          "tg_tps_median": 32.431,
+          "tg_tps_r3": 32.694,
+          "tg_tps_mean_r2r3": 32.562,
+          "deterministic_3rounds": false,
+          "hashes": [
+            "67b16310eb519863",
+            "60be637ce0827edd",
+            "2d0812d31d1d9aa2"
+          ],
+          "reused_tokens_rounds": [
+            0,
+            0,
+            0
+          ],
+          "cache_hit_pct_rounds": [
+            81.08,
+            83.84,
+            83.88
+          ],
+          "drafts_accepted_offered": [
+            "0/0",
+            "0/0",
+            "0/0"
+          ],
+          "p_code_r1_first20_ids": [
+            248068,
+            760,
+            1156,
+            6587,
+            264,
+            4368,
+            53269,
+            11,
+            5128,
+            12217,
+            9761,
+            4011,
+            303,
+            12654,
+            440,
+            913,
+            31144,
+            11,
+            8097,
+            8390
+          ]
+        },
+        "p_math": {
+          "prompt_tokens": 96,
+          "n_gen": 128,
+          "pp_tps_rounds": [
+            80.951,
+            147.624,
+            146.834
+          ],
+          "tg_tps_rounds": [
+            31.835,
+            38.334,
+            38.701
+          ],
+          "pp_tps_r1": 80.951,
+          "pp_tps_median": 146.834,
+          "pp_tps_r3": 146.834,
+          "tg_tps_r1": 31.835,
+          "tg_tps_median": 38.334,
+          "tg_tps_r3": 38.701,
+          "tg_tps_mean_r2r3": 38.517,
+          "deterministic_3rounds": true,
+          "hashes": [
+            "aba4af457cacdc96",
+            "aba4af457cacdc96",
+            "aba4af457cacdc96"
+          ],
+          "reused_tokens_rounds": [
+            0,
+            0,
+            0
+          ],
+          "cache_hit_pct_rounds": [
+            80.73,
+            89.45,
+            90.07
+          ],
+          "drafts_accepted_offered": [
+            "0/0",
+            "0/0",
+            "0/0"
+          ],
+          "p_code_r1_first20_ids": null
+        },
+        "p_json": {
+          "prompt_tokens": 110,
+          "n_gen": 128,
+          "pp_tps_rounds": [
+            76.177,
+            156.673,
+            157.12
+          ],
+          "tg_tps_rounds": [
+            31.374,
+            36.36,
+            36.469
+          ],
+          "pp_tps_r1": 76.177,
+          "pp_tps_median": 156.673,
+          "pp_tps_r3": 157.12,
+          "tg_tps_r1": 31.374,
+          "tg_tps_median": 36.36,
+          "tg_tps_r3": 36.469,
+          "tg_tps_mean_r2r3": 36.415,
+          "deterministic_3rounds": true,
+          "hashes": [
+            "5a35d19e84bdcb8a",
+            "5a35d19e84bdcb8a",
+            "5a35d19e84bdcb8a"
+          ],
+          "reused_tokens_rounds": [
+            0,
+            0,
+            0
+          ],
+          "cache_hit_pct_rounds": [
+            72.72,
+            80.62,
+            80.43
+          ],
+          "drafts_accepted_offered": [
+            "0/0",
+            "0/0",
+            "0/0"
+          ],
+          "p_code_r1_first20_ids": null
+        }
+      }
+    },
+    "strata_udq8_kvint8_ple_mmap": {
+      "label": "strata_udq8_kvint8_ple_mmap",
+      "exit_code": 0,
+      "wall_s": 196.158,
+      "aborted_low_mem": false,
+      "zero_swap_verified": true,
+      "cold_load_s": 157.4,
+      "ready_line": "READY 4096 stop hold holdb",
+      "hw_summary": {
+        "peak_vram_mib": 14237.0,
+        "avg_power_w": 37.06,
+        "peak_power_w": 84.68,
+        "peak_rss_gib": 34.152,
+        "peak_private_dirty_gib": 33.817,
+        "min_mem_avail_gib": 14.888,
+        "max_cached_gib": 23.833,
+        "swap_total_b": 0,
+        "max_swap_used_b": 0
+      },
+      "key_engine_logs": [
+        "strata generate: 2812 MiB of weights loaded from /content/strata/work/pack-UD-Q8_K_XL in 10.5 s (162 canonical tensors skipped: served natively)",
+        "strata: STRATA_HC_Q8=1: 0.34 GiB of Q8_0 hyper-connection projections for the verify read",
+        "strata generate: 496 native projection matrices, 1770.66 MiB of weights, in 11.4 s",
+        "strata prefill: warmed the BF16 and FP16 GEMM libraries on GPU 0 in 18714 ms (STRATA_PREFILL_WARM=0 skips)",
+        "strata generate: loaded 31.88 GiB at 0.28 GiB/s",
+        "strata generate: expert cache auto: 8.50 GiB free, 512 MiB reserved (+0 MiB for the draft head, +256 MiB for what is allocated after the cache) -> 2489 slots",
+        "strata generate: expert cache 2489 slots, 7.75 GiB of VRAM; policy is",
+        "strata serve: #4870 mid-coverage expert cache (2489 of 10240 slots, 24.3%): adaptive defaults every 4 -> 2, swaps 96 -> 192, decay 0.70 -> 0.92",
+        "strata serve: 701 MiB of VRAM free with everything loaded",
+        "strata serve: after the expert cache was written 769 MiB were free; 68 MiB were taken since (priced: 0 MiB of draft head and buffers + 256 MiB for the rest), 68 MiB of it for the rest",
+        "strata serve: PCIe share: the CPU pool takes 145 us per missed expert (23.0 GB/s of expert bytes), the link 10.1 GB/s -> pcie_frac 0.25 (was 0.50; --pcie-frac N fixes it, STRATA_PCIE_FRAC_DEFAULT=old keeps the start-up rule)",
+        "strata serve: PCIe share: the CPU pool takes 139 us per missed expert (24.0 GB/s of expert bytes), the link 10.1 GB/s -> pcie_frac 0.20 (was 0.25; --pcie-frac N fixes it, STRATA_PCIE_FRAC_DEFAULT=old keeps the start-up rule)",
+        "strata serve: PCIe share: the CPU pool takes 142 us per missed expert (23.6 GB/s of expert bytes), the link 10.1 GB/s -> pcie_frac 0.25 (was 0.20; --pcie-frac N fixes it, STRATA_PCIE_FRAC_DEFAULT=old keeps the start-up rule)",
+        "strata serve: decode expert cache hit rate: 79.0% (31287 hits / 39582 lookups); 1378 more read by the GPU over PCIe or from another GPU (3.4% of all 40960 routed)",
+        "strata serve: decode expert cache hit rate: 86.5% (35179 hits / 40651 lookups); 309 more read by the GPU over PCIe or from another GPU (0.8% of all 40960 routed)",
+        "strata serve: decode expert cache hit rate: 85.1% (34536 hits / 40569 lookups); 391 more read by the GPU over PCIe or from another GPU (1.0% of all 40960 routed)",
+        "strata serve: decode expert cache hit rate: 83.3% (33666 hits / 40419 lookups); 541 more read by the GPU over PCIe or from another GPU (1.3% of all 40960 routed)",
+        "strata serve: decode expert cache hit rate: 84.1% (34033 hits / 40478 lookups); 482 more read by the GPU over PCIe or from another GPU (1.2% of all 40960 routed)",
+        "strata serve: decode expert cache hit rate: 82.7% (33352 hits / 40335 lookups); 625 more read by the GPU over PCIe or from another GPU (1.5% of all 40960 routed)"
+      ],
+      "cases": {
+        "bench512": {
+          "prompt_tokens": 538,
+          "n_gen": 128,
+          "pp_tps_rounds": [
+            106.549,
+            452.862,
+            444.004
+          ],
+          "tg_tps_rounds": [
+            24.78,
+            32.403,
+            31.782
+          ],
+          "pp_tps_r1": 106.549,
+          "pp_tps_median": 444.004,
+          "pp_tps_r3": 444.004,
+          "tg_tps_r1": 24.78,
+          "tg_tps_median": 31.782,
+          "tg_tps_r3": 31.782,
+          "tg_tps_mean_r2r3": 32.093,
+          "deterministic_3rounds": false,
+          "hashes": [
+            "ee04863ed7ca8755",
+            "f3ca4cfcbade62ba",
+            "5121a2db7742a7f7"
+          ],
+          "reused_tokens_rounds": [
+            0,
+            0,
+            0
+          ],
+          "cache_hit_pct_rounds": [
+            79.04,
+            86.54,
+            85.13
+          ],
+          "drafts_accepted_offered": [
+            "0/0",
+            "0/0",
+            "0/0"
+          ],
+          "p_code_r1_first20_ids": null
+        },
+        "p_code": {
+          "prompt_tokens": 46,
+          "n_gen": 128,
+          "pp_tps_rounds": [
+            32.315,
+            47.242,
+            45.803
+          ],
+          "tg_tps_rounds": [
+            30.72,
+            32.483,
+            31.842
+          ],
+          "pp_tps_r1": 32.315,
+          "pp_tps_median": 45.803,
+          "pp_tps_r3": 45.803,
+          "tg_tps_r1": 30.72,
+          "tg_tps_median": 31.842,
+          "tg_tps_r3": 31.842,
+          "tg_tps_mean_r2r3": 32.162,
+          "deterministic_3rounds": false,
+          "hashes": [
+            "2c3d630d019f7b02",
+            "a029feeb8a79de06",
+            "024a37848bb0b9a2"
+          ],
+          "reused_tokens_rounds": [
+            0,
+            0,
+            0
+          ],
+          "cache_hit_pct_rounds": [
+            83.29,
+            84.08,
+            82.69
+          ],
+          "drafts_accepted_offered": [
+            "0/0",
+            "0/0",
+            "0/0"
+          ],
+          "p_code_r1_first20_ids": [
+            248068,
+            760,
+            1156,
+            6587,
+            264,
+            4368,
+            53269,
+            11,
+            5128,
+            12217,
+            9761,
+            4011,
+            303,
+            12654,
+            440,
+            913,
+            31144,
+            11,
+            8097,
+            8390
+          ]
+        }
+      }
+    }
+  },
+  "p_code_decoded_comparison": {
+    "tinymodel_kvq8_greedy": "<think>The user wants a thread-safe, lock-free ring buffer in Python with type annotations, fixed capacity, push/pop operations, full/empty checks, and a usage example.\n\nKey considerations:\n- Python has the GIL, so \"lock-free\" here means using atomic operations on simple Python objects (single bytecode-level operations that are atomic under the GIL). In Python 3.13+ with free-threading (no GIL), this is trickier. I should be honest about this.\n- The classic approach: use a fixed-size list preallocated, with head/tail indices, and use `itertools",
+    "strata_kvint8_default_r1": "<think>The user wants a thread-safe, lock-free ring buffer in Python with type annotations, fixed capacity, push/pop operations, full/empty checks, and a usage example.\n\nKey considerations: Python has the GIL, so \"lock-free\" here means using atomic operations on simple assignments and `collections.deque`-like structures, or using an array with index arithmetic. True lock-free requires that individual operations be atomic at the Python level — single bytecode operations on shared state. But compound operations (read index, write data, increment index) are not atomic in general.\n\nThe honest approach: implement a bounded MPMC ring buffer",
+    "strata_kvint8_pure_r1": "<think>The user wants a thread-safe, lock-free ring buffer in Python with type annotations, fixed capacity, push/pop operations, full/empty checks, and a usage example.\n\nKey considerations:\n- Python has the GIL, so \"lock-free\" here means avoiding explicit locks — relying on atomic operations of individual bytecode-level operations. But true lock-free requires care: operations like `self._items[self._tail] = item` followed by `self._tail = (self._tail + 1) % capacity` are not atomic as a whole.\n- The classic approach: single-producer single-consumer (SPSC",
+    "strata_kvfp16_pure_r1": "<think>The user wants a thread-safe, lock-free ring buffer in Python with type annotations, fixed capacity, push/pop operations, full/empty checks, and a usage example.\n\nKey considerations:\n- Python has the GIL, so \"lock-free\" here means using atomic operations on simple types (like index increments) rather than locks. But even index increments `self._head += 1` are not atomic in general... Actually in CPython, `x += 1` on an int attribute is LOAD_ATTR, BINARY_OP, STORE_ATTR — three bytecodes, so it's not atomic. However, with `sys"
+  }
+}

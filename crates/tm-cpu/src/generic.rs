@@ -261,8 +261,8 @@ pub fn vec_dot_q6_k_q8_k(x: &[BlockQ6K], y: &[BlockQ8K]) -> f32 {
         }
 
         let mut isum: i32 = 0;
-        for j in 0..(QK_K / 16) {
-            let scale = bx.scales[j] as i32;
+        for (j, &sc) in bx.scales.iter().enumerate().take(QK_K / 16) {
+            let scale = sc as i32;
             let mut sub: i32 = 0;
             let base = j * 16;
             for l in 0..16 {

@@ -12,7 +12,7 @@ build = "build.rs"
 libloading = "0.8"
 thiserror = "2"
 tm-core = { path = "../tm-core" }
-tm-cpu = { path = "../tm-cpu", default-features = false }
+tm-cpu = { path = "../tm-cpu" }
 tm-gguf = { path = "../tm-gguf" }
 tm-lora = { path = "../tm-lora" }
 tm-models = { path = "../tm-models" }

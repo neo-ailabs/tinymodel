@@ -202,6 +202,29 @@ pub fn apply_pool_thread_affinity(n_threads: usize) {
     }
 }
 
+/// Pins the calling thread exclusively to physical performance core `perf_cpus[slot_idx]` on
+/// Linux/Android when `n_threads <= perf_cpus.len()` and the process was not externally pinned.
+/// Prevents x86 SMT sibling collisions (`AGENTS.md` §9) and cross-core migration during
+/// latency-sensitive GPU-coupled CPU hybrid miss-pool loops (`ADR-050`).
+pub fn pin_current_thread_to_perf_slot(slot_idx: usize, n_threads: usize) {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let topo = detected_topology();
+        if topo.externally_pinned
+            || n_threads <= 1
+            || n_threads > topo.perf_cpus.len()
+            || slot_idx >= topo.perf_cpus.len()
+        {
+            return;
+        }
+        let _ = linux_sched_setaffinity(&[topo.perf_cpus[slot_idx]]);
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = (slot_idx, n_threads);
+    }
+}
+
 /// Disables unified buffer caching (`F_NOCACHE`) on `file` under macOS so multi-GiB GGUF
 /// weight / SSD MoE streaming (`DirectTensorReader`) does not evict anonymous/wired pages
 /// into `vm_compressor` or swap. No-op (`false`) on non-macOS platforms.

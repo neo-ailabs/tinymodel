@@ -19,6 +19,7 @@ type Trampoline = unsafe fn(*const (), usize, usize);
 struct Shared {
     epoch: AtomicU64,
     shutdown: AtomicBool,
+    spin_hold: AtomicBool,
     total: AtomicUsize,
     chunk: AtomicUsize,
     next_idx: AtomicUsize,
@@ -42,11 +43,28 @@ impl ThreadPool {
     /// On heterogeneous Linux/Android SoCs (e.g. Pixel 8, RK3588), automatically pins
     /// caller and worker threads to performance cores unless already pinned via `taskset`.
     pub fn new(n_threads: usize) -> Self {
+        Self::build(n_threads, false)
+    }
+
+    /// Creates a pool with `n_threads` threads where the caller (slot `0`) and each worker
+    /// (slot `1..n_threads`) are pinned 1-to-1 to distinct physical performance cores via
+    /// [`crate::affinity::pin_current_thread_to_perf_slot`], eliminating x86 SMT sibling
+    /// collisions and cross-core thread migration (`AGENTS.md` §9, `ADR-050`).
+    pub fn new_pinned_per_core(n_threads: usize) -> Self {
+        Self::build(n_threads, true)
+    }
+
+    fn build(n_threads: usize, pin_per_core: bool) -> Self {
         let n_threads = n_threads.max(1);
-        crate::affinity::apply_pool_thread_affinity(n_threads);
+        if pin_per_core {
+            crate::affinity::pin_current_thread_to_perf_slot(0, n_threads);
+        } else {
+            crate::affinity::apply_pool_thread_affinity(n_threads);
+        }
         let shared = Arc::new(Shared {
             epoch: AtomicU64::new(0),
             shutdown: AtomicBool::new(false),
+            spin_hold: AtomicBool::new(false),
             total: AtomicUsize::new(0),
             chunk: AtomicUsize::new(1),
             next_idx: AtomicUsize::new(0),
@@ -59,10 +77,14 @@ impl ThreadPool {
         });
 
         let mut workers = Vec::with_capacity(n_threads - 1);
-        for _ in 1..n_threads {
+        for slot_idx in 1..n_threads {
             let s = Arc::clone(&shared);
             workers.push(thread::spawn(move || {
-                crate::affinity::apply_pool_thread_affinity(n_threads);
+                if pin_per_core {
+                    crate::affinity::pin_current_thread_to_perf_slot(slot_idx, n_threads);
+                } else {
+                    crate::affinity::apply_pool_thread_affinity(n_threads);
+                }
                 worker_loop(s);
             }));
         }
@@ -71,6 +93,22 @@ impl ThreadPool {
             n_threads,
             shared,
             workers,
+        }
+    }
+
+    /// Arms or disarms token-scoped spin-hold on background workers (`ADR-050`).
+    /// While `hold == true`, workers never enter `Condvar::wait` between consecutive epochs
+    /// (preventing kernel futex wakeups across multi-millisecond GPU VRAM-hit stretches).
+    /// Callers MUST reset `set_spin_hold(false)` when the token step completes so idle CPU drops to 0%.
+    pub fn set_spin_hold(&self, hold: bool) {
+        self.shared.spin_hold.store(hold, Ordering::SeqCst);
+        if hold && self.shared.parked_workers.load(Ordering::SeqCst) > 0 {
+            let _guard = self
+                .shared
+                .wake_mu
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            self.shared.wake_cv.notify_all();
         }
     }
 
@@ -250,10 +288,12 @@ fn worker_loop(s: Arc<Shared>) {
     let mut seen_epoch = 0u64;
 
     loop {
-        // Spin across consecutive layer ops (~0.5ms) so active decode stays 100% lock-free.
+        // Spin across consecutive layer ops (~0.5ms) or stay spinning while `spin_hold` is armed,
+        // so active decode stays 100% lock-free with zero futex wakeups.
         let mut cur_epoch = s.epoch.load(Ordering::Acquire);
         if cur_epoch == seen_epoch {
-            for _ in 0..80_000 {
+            let mut spins = 0u32;
+            while cur_epoch == seen_epoch {
                 if s.shutdown.load(Ordering::Acquire) {
                     return;
                 }
@@ -261,17 +301,30 @@ fn worker_loop(s: Arc<Shared>) {
                 if cur_epoch != seen_epoch {
                     break;
                 }
+                if !s.spin_hold.load(Ordering::Acquire) {
+                    spins += 1;
+                    if spins >= 80_000 {
+                        break;
+                    }
+                } else {
+                    spins = 0;
+                }
                 core::hint::spin_loop();
             }
         }
 
         if cur_epoch == seen_epoch {
-            // Announce parking with SeqCst before re-checking `epoch` to prevent lost wakeups.
+            // Announce parking with SeqCst before re-checking `epoch` and `spin_hold`
+            // to prevent lost wakeups.
             s.parked_workers.fetch_add(1, Ordering::SeqCst);
             cur_epoch = s.epoch.load(Ordering::SeqCst);
-            if cur_epoch == seen_epoch && !s.shutdown.load(Ordering::Acquire) {
+            if cur_epoch == seen_epoch
+                && !s.spin_hold.load(Ordering::SeqCst)
+                && !s.shutdown.load(Ordering::Acquire)
+            {
                 let mut guard = s.wake_mu.lock().unwrap_or_else(|e| e.into_inner());
                 while s.epoch.load(Ordering::Acquire) == seen_epoch
+                    && !s.spin_hold.load(Ordering::Acquire)
                     && !s.shutdown.load(Ordering::Acquire)
                 {
                     guard = s.wake_cv.wait(guard).unwrap_or_else(|e| e.into_inner());
@@ -282,6 +335,11 @@ fn worker_loop(s: Arc<Shared>) {
                 return;
             }
             cur_epoch = s.epoch.load(Ordering::Acquire);
+            if cur_epoch == seen_epoch {
+                // Woken by `set_spin_hold(true)` before next epoch was published:
+                // return to hot spin loop without running stale work.
+                continue;
+            }
         }
 
         if s.shutdown.load(Ordering::Acquire) {
@@ -328,6 +386,27 @@ impl Drop for ThreadPool {
         }
         for h in self.workers.drain(..) {
             let _ = h.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pinned_per_core_and_spin_hold_roundtrip() {
+        let pool = ThreadPool::new_pinned_per_core(2);
+        let mut buf = vec![0usize; 64];
+        // Exercise waking from parked state via `set_spin_hold(true)` before publishing work.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        pool.set_spin_hold(true);
+        pool.parallel_for_each_mut(&mut buf, |i, slot| {
+            *slot = i * 3 + 1;
+        });
+        pool.set_spin_hold(false);
+        for (i, &v) in buf.iter().enumerate() {
+            assert_eq!(v, i * 3 + 1);
         }
     }
 }

@@ -182,6 +182,11 @@
 // _ZZ21gemm_fwd_reg64x64_f32E6smem_x has been demoted
 // _ZZ32gemm_bwd_transposed_reg32x64_f32E6smem_w has been demoted
 // _ZZ32gemm_bwd_transposed_reg32x64_f32E7smem_dy has been demoted
+// _ZZ26moe_hybrid_dispatch_decodeE7s_armed has been demoted
+// _ZZ26moe_hybrid_dispatch_decodeE7s_n_cpu has been demoted
+// _ZZ28moe_hybrid_collect_slots_f32E5s_seq has been demoted
+// _ZZ28moe_hybrid_collect_slots_f32E6s_ncpu has been demoted
+// _ZZ28moe_hybrid_collect_slots_f32E4s_ts has been demoted
 // _ZZ23moe_stage_decode_missesPKjPKiPKhmS4_mS4_mPhmiiE8s_n_miss has been demoted
 // _ZZ23moe_stage_decode_missesPKjPKiPKhmS4_mS4_mPhmiiE7miss_ts has been demoted
 // _ZZ23moe_stage_decode_missesPKjPKiPKhmS4_mS4_mPhmiiE7miss_sh has been demoted
@@ -216564,8 +216569,8 @@ $L__BB121_93:
 
 $L__BB121_96:
 	mov.u32 	%r196, %tid.y;
-	cvta.to.global.u64 	%rd18, %rd27;
-	cvta.to.global.u64 	%rd19, %rd28;
+	cvta.to.global.u64 	%rd18, %rd28;
+	cvta.to.global.u64 	%rd19, %rd27;
 	mov.f32 	%f730, 0fFF800000;
 	mov.f32 	%f751, 0f00000000;
 	mov.f32 	%f752, %f751;
@@ -216583,7 +216588,7 @@ $L__BB121_97:
 	mul.lo.s64 	%rd143, %rd142, %rd15;
 	add.s64 	%rd144, %rd143, %rd16;
 	mul.lo.s64 	%rd145, %rd144, 34;
-	add.s64 	%rd146, %rd18, %rd145;
+	add.s64 	%rd146, %rd19, %rd145;
 	ld.global.nc.u16 	%rs99, [%rd146];
 	mov.u32 	%r113, 2;
 	// begin inline asm
@@ -216700,7 +216705,7 @@ $L__BB121_97:
 	sub.ftz.f32 	%f459, %f455, %f759;
 	mul.ftz.f32 	%f460, %f459, 0f3FB8AA3B;
 	ex2.approx.ftz.f32 	%f461, %f460;
-	add.s64 	%rd148, %rd19, %rd145;
+	add.s64 	%rd148, %rd18, %rd145;
 	ld.global.nc.u16 	%rs107, [%rd148];
 	// begin inline asm
 	{  cvt.f32.f16 %f413, %rs107;}
@@ -216799,8 +216804,8 @@ $L__BB121_97:
 
 $L__BB121_23:
 	mov.u32 	%r194, %tid.y;
-	cvta.to.global.u64 	%rd4, %rd27;
-	cvta.to.global.u64 	%rd5, %rd28;
+	cvta.to.global.u64 	%rd4, %rd28;
+	cvta.to.global.u64 	%rd5, %rd27;
 	mul.lo.s32 	%r59, %r40, %r39;
 	shr.s32 	%r60, %r59, 5;
 	cvt.s64.s32 	%rd6, %r60;
@@ -216821,7 +216826,7 @@ $L__BB121_24:
 	mul.lo.s64 	%rd63, %rd62, %rd6;
 	add.s64 	%rd7, %rd63, %rd2;
 	mul.lo.s64 	%rd64, %rd7, 34;
-	add.s64 	%rd8, %rd4, %rd64;
+	add.s64 	%rd8, %rd5, %rd64;
 	add.s64 	%rd65, %rd8, %rd38;
 	add.s64 	%rd9, %rd65, 2;
 	mov.f32 	%f670, %f229;
@@ -216973,7 +216978,7 @@ $L__BB121_40:
 	sub.ftz.f32 	%f269, %f266, %f759;
 	mul.ftz.f32 	%f270, %f269, 0f3FB8AA3B;
 	ex2.approx.ftz.f32 	%f45, %f270;
-	add.s64 	%rd10, %rd5, %rd64;
+	add.s64 	%rd10, %rd4, %rd64;
 	add.s64 	%rd67, %rd10, %rd38;
 	add.s64 	%rd11, %rd67, 2;
 	@%p4 bra 	$L__BB121_42;
@@ -304224,6 +304229,771 @@ $L__BB150_1081:
 	st.global.f32 	[%rd2005], %f2283;
 
 $L__BB150_1083:
+	ret;
+
+}
+	// .globl	moe_hybrid_dispatch_decode
+.visible .entry moe_hybrid_dispatch_decode(
+	.param .u64 moe_hybrid_dispatch_decode_param_0,
+	.param .u64 moe_hybrid_dispatch_decode_param_1,
+	.param .u64 moe_hybrid_dispatch_decode_param_2,
+	.param .u64 moe_hybrid_dispatch_decode_param_3,
+	.param .u64 moe_hybrid_dispatch_decode_param_4,
+	.param .u64 moe_hybrid_dispatch_decode_param_5,
+	.param .u64 moe_hybrid_dispatch_decode_param_6,
+	.param .u64 moe_hybrid_dispatch_decode_param_7,
+	.param .u32 moe_hybrid_dispatch_decode_param_8,
+	.param .u32 moe_hybrid_dispatch_decode_param_9,
+	.param .u32 moe_hybrid_dispatch_decode_param_10,
+	.param .u32 moe_hybrid_dispatch_decode_param_11,
+	.param .u32 moe_hybrid_dispatch_decode_param_12,
+	.param .u32 moe_hybrid_dispatch_decode_param_13
+)
+{
+	.reg .pred 	%p<46>;
+	.reg .b16 	%rs<4>;
+	.reg .f32 	%f<7>;
+	.reg .b32 	%r<150>;
+	.reg .b64 	%rd<100>;
+	// demoted variable
+	.shared .align 4 .u32 _ZZ26moe_hybrid_dispatch_decodeE7s_armed;
+	// demoted variable
+	.shared .align 4 .u32 _ZZ26moe_hybrid_dispatch_decodeE7s_n_cpu;
+
+	ld.param.u64 	%rd50, [moe_hybrid_dispatch_decode_param_0];
+	ld.param.u64 	%rd46, [moe_hybrid_dispatch_decode_param_1];
+	ld.param.u64 	%rd47, [moe_hybrid_dispatch_decode_param_2];
+	ld.param.u64 	%rd51, [moe_hybrid_dispatch_decode_param_3];
+	ld.param.u64 	%rd48, [moe_hybrid_dispatch_decode_param_4];
+	ld.param.u64 	%rd49, [moe_hybrid_dispatch_decode_param_5];
+	ld.param.u64 	%rd52, [moe_hybrid_dispatch_decode_param_6];
+	ld.param.u64 	%rd53, [moe_hybrid_dispatch_decode_param_7];
+	ld.param.u32 	%r45, [moe_hybrid_dispatch_decode_param_8];
+	ld.param.u32 	%r46, [moe_hybrid_dispatch_decode_param_9];
+	ld.param.u32 	%r47, [moe_hybrid_dispatch_decode_param_10];
+	ld.param.u32 	%r48, [moe_hybrid_dispatch_decode_param_11];
+	ld.param.u32 	%r49, [moe_hybrid_dispatch_decode_param_12];
+	ld.param.u32 	%r50, [moe_hybrid_dispatch_decode_param_13];
+	cvta.to.global.u64 	%rd1, %rd53;
+	cvta.to.global.u64 	%rd2, %rd52;
+	cvta.to.global.u64 	%rd3, %rd51;
+	cvta.to.global.u64 	%rd4, %rd49;
+	cvta.to.global.u64 	%rd5, %rd48;
+	cvta.to.global.u64 	%rd6, %rd50;
+	mov.u32 	%r140, %tid.x;
+	setp.ne.s32 	%p3, %r140, 0;
+	@%p3 bra 	$L__BB151_2;
+
+	// begin inline asm
+	ld.global.cv.u32 %r51, [%rd49];
+	// end inline asm
+	mov.u32 	%r52, 0;
+	st.shared.u32 	[_ZZ26moe_hybrid_dispatch_decodeE7s_armed], %r51;
+	st.shared.u32 	[_ZZ26moe_hybrid_dispatch_decodeE7s_n_cpu], %r52;
+
+$L__BB151_2:
+	bar.sync 	0;
+	ld.shared.u32 	%r2, [_ZZ26moe_hybrid_dispatch_decodeE7s_armed];
+	setp.eq.s32 	%p4, %r2, 0;
+	add.s32 	%r53, %r46, -1;
+	setp.gt.u32 	%p5, %r53, 31;
+	or.pred  	%p6, %p5, %p4;
+	@%p6 bra 	$L__BB151_40;
+	bra.uni 	$L__BB151_3;
+
+$L__BB151_40:
+	setp.ge.s32 	%p39, %r140, %r46;
+	@%p39 bra 	$L__BB151_47;
+
+	not.b32 	%r126, %r140;
+	add.s32 	%r36, %r126, %r46;
+	shr.u32 	%r127, %r36, 8;
+	add.s32 	%r128, %r127, 1;
+	and.b32  	%r147, %r128, 3;
+	setp.eq.s32 	%p40, %r147, 0;
+	@%p40 bra 	$L__BB151_44;
+
+	mul.wide.s32 	%rd85, %r140, 4;
+	add.s64 	%rd97, %rd5, %rd85;
+	add.s64 	%rd96, %rd6, %rd85;
+
+$L__BB151_43:
+	.pragma "nounroll";
+	ld.global.nc.u32 	%r129, [%rd96];
+	st.global.u32 	[%rd97], %r129;
+	add.s32 	%r140, %r140, 256;
+	add.s64 	%rd97, %rd97, 1024;
+	add.s64 	%rd96, %rd96, 1024;
+	add.s32 	%r147, %r147, -1;
+	setp.ne.s32 	%p41, %r147, 0;
+	@%p41 bra 	$L__BB151_43;
+
+$L__BB151_44:
+	setp.lt.u32 	%p42, %r36, 768;
+	@%p42 bra 	$L__BB151_47;
+
+	mul.wide.s32 	%rd86, %r140, 4;
+	add.s64 	%rd87, %rd86, 2048;
+	add.s64 	%rd99, %rd6, %rd87;
+	add.s64 	%rd98, %rd5, %rd87;
+
+$L__BB151_46:
+	ld.global.nc.u32 	%r130, [%rd99+-2048];
+	st.global.u32 	[%rd98+-2048], %r130;
+	ld.global.nc.u32 	%r131, [%rd99+-1024];
+	st.global.u32 	[%rd98+-1024], %r131;
+	ld.global.nc.u32 	%r132, [%rd99];
+	st.global.u32 	[%rd98], %r132;
+	ld.global.nc.u32 	%r133, [%rd99+1024];
+	st.global.u32 	[%rd98+1024], %r133;
+	add.s64 	%rd99, %rd99, 4096;
+	add.s64 	%rd98, %rd98, 4096;
+	add.s32 	%r140, %r140, 1024;
+	setp.lt.s32 	%p43, %r140, %r46;
+	@%p43 bra 	$L__BB151_46;
+
+$L__BB151_47:
+	@%p3 bra 	$L__BB151_49;
+
+	mov.u32 	%r134, 0;
+	st.global.u32 	[%rd1], %r134;
+	bra.uni 	$L__BB151_49;
+
+$L__BB151_3:
+	setp.gt.u32 	%p7, %r140, 31;
+	@%p7 bra 	$L__BB151_19;
+
+	setp.ge.s32 	%p8, %r140, %r46;
+	mov.u32 	%r136, 0;
+	mov.u32 	%r135, -1;
+	@%p8 bra 	$L__BB151_9;
+
+	mul.wide.s32 	%rd55, %r140, 4;
+	add.s64 	%rd56, %rd6, %rd55;
+	ld.global.nc.u32 	%r3, [%rd56];
+	setp.eq.s32 	%p9, %r3, -1;
+	@%p9 bra 	$L__BB151_9;
+
+	setp.eq.s64 	%p10, %rd47, 0;
+	@%p10 bra 	$L__BB151_8;
+
+	cvta.to.global.u64 	%rd57, %rd47;
+	mul.wide.u32 	%rd58, %r3, 4;
+	add.s64 	%rd59, %rd57, %rd58;
+	ld.global.nc.u32 	%r136, [%rd59];
+	mov.u32 	%r135, %r3;
+	bra.uni 	$L__BB151_9;
+
+$L__BB151_8:
+	not.b32 	%r136, %r3;
+	mov.u32 	%r135, %r3;
+
+$L__BB151_9:
+	setp.eq.s32 	%p12, %r135, -1;
+	or.pred  	%p14, %p8, %p12;
+	setp.gt.s32 	%p15, %r136, -1;
+	mov.pred 	%p45, 0;
+	or.pred  	%p16, %p14, %p15;
+	@%p16 bra 	$L__BB151_11;
+
+	not.b32 	%r58, %r136;
+	setp.lt.s32 	%p17, %r58, %r50;
+	selp.u16 	%rs1, 1, 0, %p17;
+	shr.u32 	%r59, %r50, 31;
+	cvt.u16.u32 	%rs2, %r59;
+	or.b16  	%rs3, %rs1, %rs2;
+	setp.ne.s16 	%p45, %rs3, 0;
+
+$L__BB151_11:
+	mov.u32 	%r63, -1;
+	vote.sync.ballot.b32 	%r64, %p45, %r63;
+	popc.b32 	%r8, %r64;
+	shl.b32 	%r65, %r63, %r140;
+	not.b32 	%r66, %r65;
+	and.b32  	%r67, %r64, %r66;
+	popc.b32 	%r9, %r67;
+	add.s64 	%rd60, %rd49, 4;
+	// begin inline asm
+	ld.global.cv.u32 %r60, [%rd60];
+	// end inline asm
+	add.s64 	%rd61, %rd49, 8;
+	// begin inline asm
+	ld.global.cv.u32 %r61, [%rd61];
+	// end inline asm
+	setp.eq.s32 	%p19, %r61, 0;
+	mov.u32 	%r137, 0;
+	@%p19 bra 	$L__BB151_13;
+
+	mul.lo.s32 	%r68, %r8, %r60;
+	div.u32 	%r137, %r68, %r61;
+
+$L__BB151_13:
+	min.s32 	%r14, %r137, %r8;
+	@%p3 bra 	$L__BB151_15;
+
+	sub.s32 	%r69, %r8, %r14;
+	st.shared.u32 	[_ZZ26moe_hybrid_dispatch_decodeE7s_n_cpu], %r69;
+
+$L__BB151_15:
+	@%p8 bra 	$L__BB151_19;
+
+	setp.ge.s32 	%p22, %r9, %r14;
+	and.pred  	%p23, %p45, %p22;
+	cvt.s64.s32 	%rd7, %r140;
+	mul.wide.s32 	%rd63, %r140, 4;
+	add.s64 	%rd8, %rd5, %rd63;
+	@%p23 bra 	$L__BB151_18;
+	bra.uni 	$L__BB151_17;
+
+$L__BB151_18:
+	sub.s32 	%r70, %r9, %r14;
+	mov.u32 	%r71, -1;
+	st.global.u32 	[%rd8], %r71;
+	mul.wide.s32 	%rd64, %r70, 4;
+	add.s64 	%rd65, %rd4, %rd64;
+	st.global.u32 	[%rd65+160], %r140;
+	not.b32 	%r72, %r136;
+	st.global.u32 	[%rd65+288], %r72;
+	cvta.to.global.u64 	%rd66, %rd46;
+	shl.b64 	%rd67, %rd7, 2;
+	add.s64 	%rd68, %rd66, %rd67;
+	ld.global.nc.f32 	%f1, [%rd68];
+	st.global.f32 	[%rd65+416], %f1;
+	bra.uni 	$L__BB151_19;
+
+$L__BB151_17:
+	st.global.u32 	[%rd8], %r135;
+
+$L__BB151_19:
+	bar.sync 	0;
+	ld.shared.u32 	%r15, [_ZZ26moe_hybrid_dispatch_decodeE7s_n_cpu];
+	setp.eq.s32 	%p24, %r15, 0;
+	@%p24 bra 	$L__BB151_37;
+
+	mul.lo.s32 	%r16, %r49, %r47;
+	and.b32  	%r73, %r49, 3;
+	setp.eq.s32 	%p25, %r73, 0;
+	@%p25 bra 	$L__BB151_28;
+
+	setp.ge.s32 	%p26, %r140, %r16;
+	@%p26 bra 	$L__BB151_35;
+
+	not.b32 	%r74, %r140;
+	add.s32 	%r17, %r16, %r74;
+	shr.u32 	%r75, %r17, 8;
+	add.s32 	%r76, %r75, 1;
+	and.b32  	%r139, %r76, 3;
+	setp.eq.s32 	%p27, %r139, 0;
+	@%p27 bra 	$L__BB151_25;
+
+	mul.wide.s32 	%rd69, %r140, 4;
+	add.s64 	%rd70, %rd4, %rd69;
+	add.s64 	%rd89, %rd70, 1024;
+	add.s64 	%rd88, %rd3, %rd69;
+
+$L__BB151_24:
+	.pragma "nounroll";
+	ld.global.nc.f32 	%f2, [%rd88];
+	st.global.f32 	[%rd89], %f2;
+	add.s32 	%r140, %r140, 256;
+	add.s64 	%rd89, %rd89, 1024;
+	add.s64 	%rd88, %rd88, 1024;
+	add.s32 	%r139, %r139, -1;
+	setp.ne.s32 	%p28, %r139, 0;
+	@%p28 bra 	$L__BB151_24;
+
+$L__BB151_25:
+	setp.lt.u32 	%p29, %r17, 768;
+	@%p29 bra 	$L__BB151_35;
+
+	mul.wide.s32 	%rd71, %r140, 4;
+	add.s64 	%rd72, %rd3, %rd71;
+	add.s64 	%rd91, %rd72, 2048;
+	add.s64 	%rd73, %rd4, %rd71;
+	add.s64 	%rd90, %rd73, 2048;
+
+$L__BB151_27:
+	ld.global.nc.f32 	%f3, [%rd91+-2048];
+	st.global.f32 	[%rd90+-1024], %f3;
+	ld.global.nc.f32 	%f4, [%rd91+-1024];
+	st.global.f32 	[%rd90], %f4;
+	ld.global.nc.f32 	%f5, [%rd91];
+	st.global.f32 	[%rd90+1024], %f5;
+	ld.global.nc.f32 	%f6, [%rd91+1024];
+	st.global.f32 	[%rd90+2048], %f6;
+	add.s64 	%rd91, %rd91, 4096;
+	add.s64 	%rd90, %rd90, 4096;
+	add.s32 	%r140, %r140, 1024;
+	setp.lt.s32 	%p30, %r140, %r16;
+	@%p30 bra 	$L__BB151_27;
+	bra.uni 	$L__BB151_35;
+
+$L__BB151_37:
+	@%p3 bra 	$L__BB151_49;
+
+	mov.u32 	%r122, 0;
+	st.global.u32 	[%rd1], %r122;
+	setp.ne.s32 	%p38, %r2, 2;
+	@%p38 bra 	$L__BB151_49;
+
+	ld.global.u32 	%r124, [%rd2];
+	add.s32 	%r123, %r124, 1;
+	st.global.u32 	[%rd2], %r123;
+	st.global.u32 	[%rd4+132], %r45;
+	st.global.u32 	[%rd4+136], %r47;
+	st.global.u32 	[%rd4+140], %r122;
+	st.global.u32 	[%rd4+144], %r48;
+	st.global.u32 	[%rd4+148], %r49;
+	membar.sys;
+	add.s64 	%rd84, %rd49, 128;
+	// begin inline asm
+	st.global.wt.u32 [%rd84], %r123;
+	// end inline asm
+	bra.uni 	$L__BB151_49;
+
+$L__BB151_28:
+	shr.s32 	%r26, %r16, 2;
+	setp.ge.s32 	%p31, %r140, %r26;
+	@%p31 bra 	$L__BB151_35;
+
+	not.b32 	%r77, %r140;
+	add.s32 	%r27, %r26, %r77;
+	shr.u32 	%r78, %r27, 8;
+	add.s32 	%r79, %r78, 1;
+	and.b32  	%r143, %r79, 3;
+	setp.eq.s32 	%p32, %r143, 0;
+	@%p32 bra 	$L__BB151_32;
+
+	mul.wide.s32 	%rd74, %r140, 4;
+	shl.b64 	%rd75, %rd74, 2;
+	add.s64 	%rd93, %rd3, %rd75;
+	mul.wide.s32 	%rd76, %r140, 16;
+	add.s64 	%rd77, %rd4, %rd76;
+	add.s64 	%rd92, %rd77, 1024;
+
+$L__BB151_31:
+	.pragma "nounroll";
+	ld.global.nc.v4.u32 	{%r80, %r81, %r82, %r83}, [%rd93];
+	st.global.v4.u32 	[%rd92], {%r80, %r81, %r82, %r83};
+	add.s32 	%r140, %r140, 256;
+	add.s64 	%rd93, %rd93, 4096;
+	add.s64 	%rd92, %rd92, 4096;
+	add.s32 	%r143, %r143, -1;
+	setp.ne.s32 	%p33, %r143, 0;
+	@%p33 bra 	$L__BB151_31;
+
+$L__BB151_32:
+	setp.lt.u32 	%p34, %r27, 768;
+	@%p34 bra 	$L__BB151_35;
+
+	mul.wide.s32 	%rd78, %r140, 16;
+	add.s64 	%rd79, %rd4, %rd78;
+	add.s64 	%rd95, %rd79, 9216;
+	mul.wide.s32 	%rd80, %r140, 4;
+	shl.b64 	%rd81, %rd80, 2;
+	add.s64 	%rd82, %rd3, %rd81;
+	add.s64 	%rd94, %rd82, 8192;
+
+$L__BB151_34:
+	ld.global.nc.v4.u32 	{%r88, %r89, %r90, %r91}, [%rd94+-8192];
+	st.global.v4.u32 	[%rd95+-8192], {%r88, %r89, %r90, %r91};
+	ld.global.nc.v4.u32 	{%r96, %r97, %r98, %r99}, [%rd94+-4096];
+	st.global.v4.u32 	[%rd95+-4096], {%r96, %r97, %r98, %r99};
+	ld.global.nc.v4.u32 	{%r104, %r105, %r106, %r107}, [%rd94];
+	st.global.v4.u32 	[%rd95], {%r104, %r105, %r106, %r107};
+	ld.global.nc.v4.u32 	{%r112, %r113, %r114, %r115}, [%rd94+4096];
+	st.global.v4.u32 	[%rd95+4096], {%r112, %r113, %r114, %r115};
+	add.s64 	%rd95, %rd95, 16384;
+	add.s64 	%rd94, %rd94, 16384;
+	add.s32 	%r140, %r140, 1024;
+	setp.lt.s32 	%p35, %r140, %r26;
+	@%p35 bra 	$L__BB151_34;
+
+$L__BB151_35:
+	bar.sync 	0;
+	@%p3 bra 	$L__BB151_49;
+
+	ld.global.u32 	%r121, [%rd2];
+	add.s32 	%r120, %r121, 1;
+	st.global.u32 	[%rd2], %r120;
+	st.global.u32 	[%rd1], %r120;
+	st.global.u32 	[%rd4+132], %r45;
+	st.global.u32 	[%rd4+136], %r47;
+	st.global.u32 	[%rd4+140], %r15;
+	st.global.u32 	[%rd4+144], %r48;
+	st.global.u32 	[%rd4+148], %r49;
+	membar.sys;
+	add.s64 	%rd83, %rd49, 128;
+	// begin inline asm
+	st.global.wt.u32 [%rd83], %r120;
+	// end inline asm
+
+$L__BB151_49:
+	ret;
+
+}
+	// .globl	moe_hybrid_collect_slots_f32
+.visible .entry moe_hybrid_collect_slots_f32(
+	.param .u64 moe_hybrid_collect_slots_f32_param_0,
+	.param .u64 moe_hybrid_collect_slots_f32_param_1,
+	.param .u64 moe_hybrid_collect_slots_f32_param_2,
+	.param .u64 moe_hybrid_collect_slots_f32_param_3,
+	.param .u32 moe_hybrid_collect_slots_f32_param_4
+)
+{
+	.reg .pred 	%p<26>;
+	.reg .f32 	%f<36>;
+	.reg .b32 	%r<61>;
+	.reg .b64 	%rd<90>;
+	// demoted variable
+	.shared .align 4 .u32 _ZZ28moe_hybrid_collect_slots_f32E5s_seq;
+	// demoted variable
+	.shared .align 4 .u32 _ZZ28moe_hybrid_collect_slots_f32E6s_ncpu;
+	// demoted variable
+	.shared .align 4 .b8 _ZZ28moe_hybrid_collect_slots_f32E4s_ts[128];
+
+	ld.param.u64 	%rd26, [moe_hybrid_collect_slots_f32_param_0];
+	ld.param.u64 	%rd27, [moe_hybrid_collect_slots_f32_param_1];
+	ld.param.u64 	%rd28, [moe_hybrid_collect_slots_f32_param_2];
+	ld.param.u64 	%rd29, [moe_hybrid_collect_slots_f32_param_3];
+	ld.param.u32 	%r25, [moe_hybrid_collect_slots_f32_param_4];
+	cvta.to.global.u64 	%rd1, %rd29;
+	cvta.to.global.u64 	%rd2, %rd28;
+	mov.u32 	%r1, %tid.x;
+	setp.ne.s32 	%p1, %r1, 0;
+	@%p1 bra 	$L__BB152_2;
+
+	ld.global.u32 	%r26, [%rd2];
+	st.shared.u32 	[_ZZ28moe_hybrid_collect_slots_f32E5s_seq], %r26;
+
+$L__BB152_2:
+	bar.sync 	0;
+	ld.shared.u32 	%r2, [_ZZ28moe_hybrid_collect_slots_f32E5s_seq];
+	setp.eq.s32 	%p2, %r2, 0;
+	@%p2 bra 	$L__BB152_31;
+
+	@%p1 bra 	$L__BB152_7;
+
+	add.s64 	%rd30, %rd26, 640;
+	// begin inline asm
+	ld.global.cv.u32 %r27, [%rd30];
+	// end inline asm
+	setp.eq.s32 	%p4, %r27, %r2;
+	@%p4 bra 	$L__BB152_6;
+
+$L__BB152_5:
+	mov.u32 	%r28, 64;
+	// begin inline asm
+	nanosleep.u32 %r28;
+	// end inline asm
+	// begin inline asm
+	ld.global.cv.u32 %r29, [%rd30];
+	// end inline asm
+	setp.ne.s32 	%p5, %r29, %r2;
+	@%p5 bra 	$L__BB152_5;
+
+$L__BB152_6:
+	add.s64 	%rd32, %rd26, 140;
+	// begin inline asm
+	ld.global.cv.u32 %r30, [%rd32];
+	// end inline asm
+	mov.u32 	%r31, 0;
+	st.shared.u32 	[_ZZ28moe_hybrid_collect_slots_f32E6s_ncpu], %r30;
+	st.global.u32 	[%rd2], %r31;
+
+$L__BB152_7:
+	bar.sync 	0;
+	ld.shared.u32 	%r3, [_ZZ28moe_hybrid_collect_slots_f32E6s_ncpu];
+	setp.ge.u32 	%p6, %r1, %r3;
+	setp.gt.u32 	%p7, %r1, 31;
+	or.pred  	%p8, %p7, %p6;
+	@%p8 bra 	$L__BB152_9;
+
+	mul.wide.u32 	%rd34, %r1, 4;
+	add.s64 	%rd35, %rd26, %rd34;
+	add.s64 	%rd33, %rd35, 160;
+	// begin inline asm
+	ld.global.cv.u32 %r32, [%rd33];
+	// end inline asm
+	shl.b32 	%r33, %r1, 2;
+	mov.u32 	%r34, _ZZ28moe_hybrid_collect_slots_f32E4s_ts;
+	add.s32 	%r35, %r34, %r33;
+	st.shared.u32 	[%r35], %r32;
+
+$L__BB152_9:
+	bar.sync 	0;
+	add.s64 	%rd4, %rd26, %rd27;
+	and.b32  	%r36, %r25, 3;
+	setp.eq.s32 	%p9, %r36, 0;
+	@%p9 bra 	$L__BB152_20;
+
+	setp.eq.s32 	%p10, %r3, 0;
+	@%p10 bra 	$L__BB152_31;
+
+	cvt.s64.s32 	%rd5, %r25;
+	not.b32 	%r38, %r1;
+	add.s32 	%r4, %r38, %r25;
+	shr.u32 	%r39, %r4, 8;
+	add.s32 	%r40, %r39, 1;
+	and.b32  	%r5, %r40, 3;
+	cvt.s64.s32 	%rd6, %r1;
+	add.s32 	%r6, %r1, 256;
+	cvt.s64.s32 	%rd7, %r6;
+	add.s32 	%r7, %r1, 512;
+	cvt.s64.s32 	%rd8, %r7;
+	add.s32 	%r8, %r1, 768;
+	mov.u32 	%r55, 0;
+
+$L__BB152_12:
+	cvt.u64.u32 	%rd36, %r55;
+	mul.lo.s64 	%rd9, %rd36, %rd5;
+	shl.b32 	%r41, %r55, 2;
+	mov.u32 	%r42, _ZZ28moe_hybrid_collect_slots_f32E4s_ts;
+	add.s32 	%r43, %r42, %r41;
+	ld.shared.u32 	%rd37, [%r43];
+	mul.lo.s64 	%rd10, %rd37, %rd5;
+	setp.ge.s32 	%p11, %r1, %r25;
+	@%p11 bra 	$L__BB152_19;
+
+	setp.eq.s32 	%p12, %r5, 0;
+	mov.u32 	%r56, %r1;
+	@%p12 bra 	$L__BB152_17;
+
+	setp.eq.s32 	%p13, %r5, 1;
+	add.s64 	%rd39, %rd9, %rd6;
+	shl.b64 	%rd40, %rd39, 2;
+	add.s64 	%rd38, %rd4, %rd40;
+	// begin inline asm
+	ld.global.cv.f32 %f1, [%rd38];
+	// end inline asm
+	add.s64 	%rd41, %rd10, %rd6;
+	shl.b64 	%rd42, %rd41, 2;
+	add.s64 	%rd11, %rd1, %rd42;
+	st.global.f32 	[%rd11], %f1;
+	mov.u32 	%r56, %r6;
+	@%p13 bra 	$L__BB152_17;
+
+	setp.eq.s32 	%p14, %r5, 2;
+	add.s64 	%rd44, %rd9, %rd7;
+	shl.b64 	%rd45, %rd44, 2;
+	add.s64 	%rd43, %rd4, %rd45;
+	// begin inline asm
+	ld.global.cv.f32 %f2, [%rd43];
+	// end inline asm
+	st.global.f32 	[%rd11+1024], %f2;
+	mov.u32 	%r56, %r7;
+	@%p14 bra 	$L__BB152_17;
+
+	add.s64 	%rd47, %rd9, %rd8;
+	shl.b64 	%rd48, %rd47, 2;
+	add.s64 	%rd46, %rd4, %rd48;
+	// begin inline asm
+	ld.global.cv.f32 %f3, [%rd46];
+	// end inline asm
+	st.global.f32 	[%rd11+2048], %f3;
+	mov.u32 	%r56, %r8;
+
+$L__BB152_17:
+	setp.lt.u32 	%p15, %r4, 768;
+	@%p15 bra 	$L__BB152_19;
+
+$L__BB152_18:
+	cvt.s64.s32 	%rd53, %r56;
+	add.s64 	%rd54, %rd9, %rd53;
+	shl.b64 	%rd55, %rd54, 2;
+	add.s64 	%rd49, %rd4, %rd55;
+	// begin inline asm
+	ld.global.cv.f32 %f4, [%rd49];
+	// end inline asm
+	add.s64 	%rd56, %rd10, %rd53;
+	shl.b64 	%rd57, %rd56, 2;
+	add.s64 	%rd58, %rd1, %rd57;
+	st.global.f32 	[%rd58], %f4;
+	add.s32 	%r44, %r56, 256;
+	cvt.s64.s32 	%rd59, %r44;
+	add.s64 	%rd60, %rd9, %rd59;
+	shl.b64 	%rd61, %rd60, 2;
+	add.s64 	%rd50, %rd4, %rd61;
+	// begin inline asm
+	ld.global.cv.f32 %f5, [%rd50];
+	// end inline asm
+	st.global.f32 	[%rd58+1024], %f5;
+	add.s32 	%r45, %r56, 512;
+	cvt.s64.s32 	%rd62, %r45;
+	add.s64 	%rd63, %rd9, %rd62;
+	shl.b64 	%rd64, %rd63, 2;
+	add.s64 	%rd51, %rd4, %rd64;
+	// begin inline asm
+	ld.global.cv.f32 %f6, [%rd51];
+	// end inline asm
+	st.global.f32 	[%rd58+2048], %f6;
+	add.s32 	%r46, %r56, 768;
+	cvt.s64.s32 	%rd65, %r46;
+	add.s64 	%rd66, %rd9, %rd65;
+	shl.b64 	%rd67, %rd66, 2;
+	add.s64 	%rd52, %rd4, %rd67;
+	// begin inline asm
+	ld.global.cv.f32 %f7, [%rd52];
+	// end inline asm
+	st.global.f32 	[%rd58+3072], %f7;
+	add.s32 	%r56, %r56, 1024;
+	setp.lt.s32 	%p16, %r56, %r25;
+	@%p16 bra 	$L__BB152_18;
+
+$L__BB152_19:
+	add.s32 	%r55, %r55, 1;
+	setp.lt.u32 	%p17, %r55, %r3;
+	@%p17 bra 	$L__BB152_12;
+	bra.uni 	$L__BB152_31;
+
+$L__BB152_20:
+	shr.s32 	%r14, %r25, 2;
+	setp.eq.s32 	%p18, %r3, 0;
+	@%p18 bra 	$L__BB152_31;
+
+	cvt.s64.s32 	%rd12, %r25;
+	not.b32 	%r48, %r1;
+	add.s32 	%r15, %r14, %r48;
+	shr.u32 	%r49, %r15, 8;
+	add.s32 	%r50, %r49, 1;
+	and.b32  	%r16, %r50, 3;
+	cvt.s64.s32 	%rd13, %r1;
+	add.s32 	%r17, %r1, 256;
+	add.s32 	%r18, %r1, 512;
+	add.s32 	%r19, %r1, 768;
+	mul.wide.s32 	%rd14, %r25, 4;
+	add.s64 	%rd15, %rd1, 8192;
+	mov.u32 	%r58, 0;
+	shl.b64 	%rd75, %rd13, 4;
+
+$L__BB152_22:
+	cvt.u64.u32 	%rd16, %r58;
+	shl.b32 	%r51, %r58, 2;
+	mov.u32 	%r52, _ZZ28moe_hybrid_collect_slots_f32E4s_ts;
+	add.s32 	%r53, %r52, %r51;
+	ld.shared.u32 	%rd68, [%r53];
+	mul.lo.s64 	%rd17, %rd68, %rd12;
+	setp.ge.s32 	%p19, %r1, %r14;
+	@%p19 bra 	$L__BB152_30;
+
+	setp.eq.s32 	%p20, %r16, 0;
+	mov.u32 	%r59, %r1;
+	@%p20 bra 	$L__BB152_27;
+
+	shl.b64 	%rd70, %rd17, 2;
+	add.s64 	%rd71, %rd1, %rd70;
+	mul.lo.s64 	%rd72, %rd16, %rd12;
+	shl.b64 	%rd73, %rd72, 2;
+	add.s64 	%rd74, %rd4, %rd73;
+	add.s64 	%rd69, %rd74, %rd75;
+	add.s64 	%rd19, %rd71, %rd75;
+	// begin inline asm
+	ld.global.cv.v4.f32 {%f8, %f9, %f10, %f11}, [%rd69];
+	// end inline asm
+	st.global.v4.f32 	[%rd19], {%f8, %f9, %f10, %f11};
+	setp.eq.s32 	%p21, %r16, 1;
+	mov.u32 	%r59, %r17;
+	@%p21 bra 	$L__BB152_27;
+
+	setp.eq.s32 	%p22, %r16, 2;
+	add.s64 	%rd76, %rd69, 4096;
+	// begin inline asm
+	ld.global.cv.v4.f32 {%f12, %f13, %f14, %f15}, [%rd76];
+	// end inline asm
+	st.global.v4.f32 	[%rd19+4096], {%f12, %f13, %f14, %f15};
+	mov.u32 	%r59, %r18;
+	@%p22 bra 	$L__BB152_27;
+
+	add.s64 	%rd77, %rd69, 8192;
+	// begin inline asm
+	ld.global.cv.v4.f32 {%f16, %f17, %f18, %f19}, [%rd77];
+	// end inline asm
+	st.global.v4.f32 	[%rd19+8192], {%f16, %f17, %f18, %f19};
+	mov.u32 	%r59, %r19;
+
+$L__BB152_27:
+	setp.lt.u32 	%p23, %r15, 768;
+	@%p23 bra 	$L__BB152_30;
+
+	mul.lo.s64 	%rd78, %rd14, %rd16;
+	mul.wide.s32 	%rd79, %r59, 16;
+	add.s64 	%rd80, %rd78, %rd79;
+	add.s64 	%rd89, %rd4, %rd80;
+	mul.wide.s32 	%rd81, %r59, 4;
+	add.s64 	%rd82, %rd81, %rd17;
+	shl.b64 	%rd83, %rd82, 2;
+	add.s64 	%rd88, %rd15, %rd83;
+
+$L__BB152_29:
+	// begin inline asm
+	ld.global.cv.v4.f32 {%f20, %f21, %f22, %f23}, [%rd89];
+	// end inline asm
+	st.global.v4.f32 	[%rd88+-8192], {%f20, %f21, %f22, %f23};
+	add.s64 	%rd85, %rd89, 4096;
+	// begin inline asm
+	ld.global.cv.v4.f32 {%f24, %f25, %f26, %f27}, [%rd85];
+	// end inline asm
+	st.global.v4.f32 	[%rd88+-4096], {%f24, %f25, %f26, %f27};
+	add.s64 	%rd86, %rd89, 8192;
+	// begin inline asm
+	ld.global.cv.v4.f32 {%f28, %f29, %f30, %f31}, [%rd86];
+	// end inline asm
+	st.global.v4.f32 	[%rd88], {%f28, %f29, %f30, %f31};
+	add.s64 	%rd87, %rd89, 12288;
+	// begin inline asm
+	ld.global.cv.v4.f32 {%f32, %f33, %f34, %f35}, [%rd87];
+	// end inline asm
+	st.global.v4.f32 	[%rd88+4096], {%f32, %f33, %f34, %f35};
+	add.s64 	%rd89, %rd89, 16384;
+	add.s64 	%rd88, %rd88, 16384;
+	add.s32 	%r59, %r59, 1024;
+	setp.lt.s32 	%p24, %r59, %r14;
+	@%p24 bra 	$L__BB152_29;
+
+$L__BB152_30:
+	cvt.u32.u64 	%r54, %rd16;
+	add.s32 	%r58, %r54, 1;
+	setp.lt.u32 	%p25, %r58, %r3;
+	@%p25 bra 	$L__BB152_22;
+
+$L__BB152_31:
+	ret;
+
+}
+	// .globl	moe_hybrid_mark_step_done
+.visible .entry moe_hybrid_mark_step_done(
+	.param .u64 moe_hybrid_mark_step_done_param_0,
+	.param .u64 moe_hybrid_mark_step_done_param_1
+)
+{
+	.reg .pred 	%p<3>;
+	.reg .b32 	%r<5>;
+	.reg .b64 	%rd<6>;
+
+
+	ld.param.u64 	%rd1, [moe_hybrid_mark_step_done_param_0];
+	ld.param.u64 	%rd2, [moe_hybrid_mark_step_done_param_1];
+	mov.u32 	%r1, %tid.x;
+	setp.ne.s32 	%p1, %r1, 0;
+	@%p1 bra 	$L__BB153_3;
+
+	// begin inline asm
+	ld.global.cv.u32 %r2, [%rd1];
+	// end inline asm
+	setp.ne.s32 	%p2, %r2, 1;
+	@%p2 bra 	$L__BB153_3;
+
+	cvta.to.global.u64 	%rd5, %rd2;
+	ld.global.u32 	%r4, [%rd5];
+	add.s32 	%r3, %r4, 1;
+	st.global.u32 	[%rd5], %r3;
+	membar.sys;
+	add.s64 	%rd4, %rd1, 768;
+	// begin inline asm
+	st.global.wt.u32 [%rd4], %r3;
+	// end inline asm
+
+$L__BB153_3:
 	ret;
 
 }

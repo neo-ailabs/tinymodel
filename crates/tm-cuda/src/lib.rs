@@ -23,7 +23,10 @@ pub use inkling2_runner::{
     MAX_INKLING2_CUDA_SPEC_WINDOW,
 };
 pub use kernels::{BLOCK_Q8_1_BYTES, CudaKernels, CudaMat, MMVQ_MAX_TOK, dtype_cuda_tag};
-pub use llama_runner::{CudaProfileReport, CudaStageStat, LlamaCudaRunner, Tier3StatsSnapshot};
+pub use llama_runner::{
+    CudaProfileReport, CudaStageStat, HybridMissStatsSnapshot, LlamaCudaRunner, Tier3StatsSnapshot,
+    set_hybrid_cpu_miss_override,
+};
 pub use qwen4exp_runner::Qwen4ExpCudaRunner;
 pub use qwen35_runner::Qwen35CudaRunner;
 pub use train_accel::{CudaGpuAccel, DEFAULT_CUDA_MIN_MACS};
@@ -236,7 +239,9 @@ impl CudaRunner {
 
     pub fn weights_mode_override(&self) -> Option<String> {
         match self {
-            CudaRunner::Qwen4Exp(r) if r.disk_offloaded_moe_layers > 0 => {
+            CudaRunner::Qwen4Exp(r)
+                if r.disk_offloaded_moe_layers > 0 || r.hybrid_miss_stats().is_some() =>
+            {
                 Some(r.weights_mode_summary())
             }
             _ => None,
@@ -246,6 +251,13 @@ impl CudaRunner {
     pub fn tier3_stats(&self) -> Option<Tier3StatsSnapshot> {
         match self {
             CudaRunner::Qwen4Exp(r) => r.tier3_stats(),
+            _ => None,
+        }
+    }
+
+    pub fn hybrid_miss_stats(&self) -> Option<HybridMissStatsSnapshot> {
+        match self {
+            CudaRunner::Qwen4Exp(r) => r.hybrid_miss_stats(),
             _ => None,
         }
     }

@@ -32,10 +32,10 @@ fn print_usage() {
   tinymodel inspect <model.gguf|model.strata>
   tinymodel convert -i <in.gguf> -o <out.gguf> [--quant q4_0x4|q4_0|q8_0|iq4_nl|iq3_xxs|q2_0|iq2_xxs|tq2_0] [--lm-head-quant <fmt>] [--prune-vocab <N>] [--vocab-corpus <file>]
   tinymodel lora-merge -m <base.gguf> --lora <adapter.gguf>[:scale] -o <out.gguf> [--quant <fmt>] [--lm-head-quant <fmt>]
-  tinymodel run -m <model.gguf|model.strata> [--engram <engram.strata>] [--mmproj <mmproj.gguf> --image <img.ppm|bmp>] [-md <dspark.gguf>] [--draft-max <k>] [-p <prompt> | -f <file>] [-n <tokens>] [-t <threads>] [-c <ctx>] [--kv-type f16|q8_0] [--spec off|auto|suffix|mtp] [--mtp <mtp.gguf>] [--lora <adapter.gguf>[:scale]] [--cuda | --vulkan | --metal | --gpu <cuda|vulkan|metal|cpu>]
+  tinymodel run -m <model.gguf|model.strata> [--engram <engram.strata>] [--mmproj <mmproj.gguf> --image <img.ppm|bmp>] [-md <dspark.gguf>] [--draft-max <k>] [-p <prompt> | -f <file>] [-n <tokens>] [-t <threads>] [-c <ctx>] [--kv-type f16|q8_0] [--spec off|auto|suffix|mtp] [--mtp <mtp.gguf>] [--lora <adapter.gguf>[:scale]] [--cuda | --vulkan | --metal | --gpu <cuda|vulkan|metal|cpu>] [--hybrid-cpu-miss[=auto|cpu|half|quarter|A/B[:Nt]]]
   tinymodel chat -m <model.gguf> [-s <system>] [-n <tokens>] [-t <threads>] [-c <ctx>] [--kv-type f16|q8_0] [--temp <T>] [--lora <adapter.gguf>[:scale]] [--chat-template <file.jinja>]
   tinymodel serve -m <model.gguf> [--host 127.0.0.1] [--port 8080] [--slots 4] [-c <ctx>] [--page-size 16] [--kv-pages <N>] [--kv-type f16|q8_0] [-t <threads>] [--lora <adapter.gguf>[:scale]] [--chat-template <file.jinja>] [--model-id <name>]
-  tinymodel bench -m <model.gguf|model.strata> [--engram <engram.strata>] [-md <dspark.gguf>] [--draft-max <k>] [-p <prompt> | -f <file>] [-n <tokens>] [-t <threads>] [-c <ctx>] [--kv-type f16|q8_0] [--spec off|auto|suffix|mtp] [--mtp <mtp.gguf>] [--lora <adapter.gguf>[:scale]] [--cuda | --vulkan | --metal | --gpu <cuda|vulkan|metal|cpu>] [--json]
+  tinymodel bench -m <model.gguf|model.strata> [--engram <engram.strata>] [-md <dspark.gguf>] [--draft-max <k>] [-p <prompt> | -f <file>] [-n <tokens>] [-t <threads>] [-c <ctx>] [--kv-type f16|q8_0] [--spec off|auto|suffix|mtp] [--mtp <mtp.gguf>] [--lora <adapter.gguf>[:scale]] [--cuda | --vulkan | --metal | --gpu <cuda|vulkan|metal|cpu>] [--hybrid-cpu-miss[=auto|cpu|half|quarter|A/B[:Nt]]] [--json]
   tinymodel profile -m <model.gguf|model.strata> [--engram <engram.strata>] [-n <tokens>] [-t <threads>] [-c <ctx>] [--lora <adapter.gguf>[:scale]] [--cuda | --vulkan | --metal | --gpu <cuda|vulkan|metal|cpu>]
   tinymodel logits -m <model.gguf|model.strata> [--engram <engram.strata>] -o <out.bin> [-p <prompt> | --tokens 1,2,3] [-t <threads>] [-c <ctx>] [--kv-type f16|q8_0] [--lora <adapter.gguf>[:scale]] [--cuda | --vulkan | --metal | --gpu <cuda|vulkan|metal|cpu>]
   tinymodel train-mtp -m <base.gguf> --data <path> -o <mtp.gguf> [--steps <N>] [--seq-len <T>] [--lr <LR>] [--quant f16|q8_0|q4_0|f32] [-t <threads>] [--max-temp-c <C>] [--json]
@@ -340,6 +340,8 @@ struct RunOpts {
     runs: usize,
     #[cfg_attr(not(feature = "cuda"), allow(dead_code))]
     bench_manifest: Option<PathBuf>,
+    #[cfg_attr(not(feature = "cuda"), allow(dead_code))]
+    hybrid_cpu_miss: Option<String>,
     sampler: SamplerConfig,
     mmproj_path: Option<PathBuf>,
     image_paths: Vec<PathBuf>,
@@ -370,6 +372,7 @@ fn parse_run_opts(args: &[String]) -> Result<RunOpts> {
     let mut json = false;
     let mut runs = 1usize;
     let mut bench_manifest: Option<PathBuf> = None;
+    let mut hybrid_cpu_miss: Option<String> = None;
     let mut sampler = SamplerConfig::default();
     let mut mmproj_path: Option<PathBuf> = None;
     let mut image_paths: Vec<PathBuf> = Vec::new();
@@ -610,6 +613,17 @@ fn parse_run_opts(args: &[String]) -> Result<RunOpts> {
                     args.get(i).context("missing value for --bench-manifest")?,
                 ));
             }
+            "--hybrid-cpu-miss" => {
+                hybrid_cpu_miss = Some("1".to_string());
+            }
+            other if other.starts_with("--hybrid-cpu-miss=") => {
+                let v = other.trim_start_matches("--hybrid-cpu-miss=").trim();
+                hybrid_cpu_miss = Some(if v.is_empty() {
+                    "1".to_string()
+                } else {
+                    v.to_string()
+                });
+            }
             other => bail!("unknown argument: {other}"),
         }
         i += 1;
@@ -654,6 +668,7 @@ fn parse_run_opts(args: &[String]) -> Result<RunOpts> {
         json,
         runs,
         bench_manifest,
+        hybrid_cpu_miss,
         sampler,
         mmproj_path,
         image_paths,
@@ -3163,6 +3178,9 @@ fn cmd_run_cuda(opts: RunOpts) -> Result<()> {
         let want_spec = (is_pure_greedy && opts.spec_mode != SpecMode::Off)
             || opts.mtp_path.is_some()
             || draft_gguf.is_some();
+        if let Some(ref mode) = opts.hybrid_cpu_miss {
+            tm_cuda::set_hybrid_cpu_miss_override(Some(mode.clone()));
+        }
         let mut runner = tm_cuda::CudaRunner::from_gguf_with_options(
             &gguf,
             opts.max_ctx,
@@ -3796,6 +3814,9 @@ fn cmd_bench_cuda(opts: RunOpts) -> Result<()> {
                 || opts.mtp_path.is_some()
                 || draft_gguf.is_some()
                 || manifest_uses_spec;
+            if let Some(ref mode) = opts.hybrid_cpu_miss {
+                tm_cuda::set_hybrid_cpu_miss_override(Some(mode.clone()));
+            }
             let mut runner = tm_cuda::CudaRunner::from_gguf_with_options(
                 &gguf,
                 opts.max_ctx,
@@ -3982,6 +4003,7 @@ fn cmd_bench_cuda(opts: RunOpts) -> Result<()> {
             };
 
             let t3_before = runner.tier3_stats();
+            let hyb_before = runner.hybrid_miss_stats();
             let t_pp = Instant::now();
             let first_tok = if let tm_cuda::CudaRunner::Inkling2(ik) = &mut runner {
                 if let Some(ref mut ds) = dspark_cuda {
@@ -4428,6 +4450,25 @@ fn cmd_bench_cuda(opts: RunOpts) -> Result<()> {
                     d_pp_exps,
                     d_disk_bytes as f64 / (1024.0 * 1024.0),
                     t3s.disk_bytes_read as f64 / (1024.0 * 1024.0),
+                );
+            }
+            if let Some(hs) = runner.hybrid_miss_stats() {
+                let d_layers = hyb_before
+                    .map(|b| hs.layers_triggered.saturating_sub(b.layers_triggered))
+                    .unwrap_or(hs.layers_triggered);
+                let d_exps = hyb_before
+                    .map(|b| hs.cpu_miss_experts.saturating_sub(b.cpu_miss_experts))
+                    .unwrap_or(hs.cpu_miss_experts);
+                eprintln!(
+                    "[tm-cuda] hybrid_stats case={} r{}: threads={} gpu_ratio={}/{} d_layers={} d_cpu_exps={} (cum_cpu_exps={})",
+                    case_name,
+                    round_idx + 1,
+                    hs.threads,
+                    hs.gpu_miss_num,
+                    hs.gpu_miss_den,
+                    d_layers,
+                    d_exps,
+                    hs.cpu_miss_experts,
                 );
             }
             let wmode = if dspark_cuda.is_some() {

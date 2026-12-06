@@ -15,9 +15,9 @@ use crate::driver::{
 };
 use crate::kernels::{BLOCK_Q8_1_BYTES, CudaKernels, CudaMat};
 use crate::llama_runner::{
-    CudaMoeLayer, CudaMoeScratch, CudaProfileReport, CudaStageStat, MAX_CUDA_BATCH,
-    moe_expert_only_bytes, moe_weight_bytes, plan_moe_layer_placement, try_load_expert_profile,
-    upload_mat,
+    CudaMoeLayer, CudaMoeScratch, CudaProfileReport, CudaStageStat, HybridCpuMissEngine,
+    MAX_CUDA_BATCH, moe_expert_only_bytes, moe_weight_bytes, plan_moe_layer_placement,
+    try_load_expert_profile, upload_mat,
 };
 
 #[allow(clippy::large_enum_variant)]
@@ -493,7 +493,7 @@ impl Qwen35CudaRunner {
         let hb = ctx.alloc_zeroed(MAX_CUDA_BATCH * ff_max.max(1) * 4)?;
         let hb2 = ctx.alloc_zeroed(MAX_CUDA_BATCH * ff_max.max(1) * 4)?;
         let xq_scratch = ctx.alloc_zeroed(MAX_CUDA_BATCH * (max_cols / 32) * BLOCK_Q8_1_BYTES)?;
-        let moe_scratch = if cfg.n_expert > 0 {
+        let mut moe_scratch = if cfg.n_expert > 0 {
             Some(CudaMoeScratch::alloc_with_stage(
                 &ctx,
                 cfg.n_embd,
@@ -505,6 +505,25 @@ impl Qwen35CudaRunner {
         } else {
             None
         };
+        if let Some(ref mut ms) = moe_scratch
+            && offload_moe_count > 0
+        {
+            let mut moe_refs: Vec<&mut CudaMoeLayer> = layers
+                .iter_mut()
+                .filter_map(|l| match &mut l.ffn {
+                    CudaQwen35Ffn::Moe(m) => Some(m.as_mut()),
+                    _ => None,
+                })
+                .collect();
+            ms.hybrid_cpu_miss = HybridCpuMissEngine::try_new(
+                &ctx,
+                &kernels,
+                cfg.n_embd,
+                cfg.max_n_ff_exp,
+                cfg.n_expert_used,
+                &mut moe_refs,
+            )?;
+        }
         let logits_dev = ctx.alloc_zeroed(spec_rows * cfg.vocab_size * 4)?;
         let argmax_dev = ctx.alloc_zeroed(spec_rows * 4)?;
         ctx.synchronize()?;
@@ -1726,6 +1745,15 @@ impl Qwen35CudaRunner {
                 )?;
             }
         }
+        if let Some(ref ms) = self.moe_scratch
+            && let Some(ref hyb) = ms.hybrid_cpu_miss
+        {
+            self.kernels.launch_moe_hybrid_mark_step_done(
+                &self.ctx,
+                hyb.mailbox.device_ptr(),
+                hyb.d_step_seq.device_ptr(),
+            )?;
+        }
         Ok(())
     }
 
@@ -1899,10 +1927,22 @@ impl Qwen35CudaRunner {
             })?;
             self.decode_graphs[slot] = Some(g);
         }
+        let hybrid_step = if let Some(ref ms) = self.moe_scratch
+            && let Some(ref hyb) = ms.hybrid_cpu_miss
+        {
+            Some(hyb.arm_graph_step()?)
+        } else {
+            None
+        };
         self.decode_graphs[slot]
             .as_ref()
             .expect("captured qwen35 decode graph")
             .launch()?;
+        if let (Some(expected_step), Some(ms)) = (hybrid_step, &self.moe_scratch)
+            && let Some(ref hyb) = ms.hybrid_cpu_miss
+        {
+            hyb.drain_until_step_done(expected_step, &self.ctx)?;
+        }
         if let Some(ref mut df) = self.dflash {
             df.pending_inj = Some((pos, 1));
         }
@@ -2003,14 +2043,36 @@ impl Qwen35CudaRunner {
                     self.argmax_dev.device_ptr(),
                     self.cfg.vocab_size,
                     w,
-                )
+                )?;
+                if let Some(ref ms) = self.moe_scratch
+                    && let Some(ref hyb) = ms.hybrid_cpu_miss
+                {
+                    self.kernels.launch_moe_hybrid_mark_step_done(
+                        &self.ctx,
+                        hyb.mailbox.device_ptr(),
+                        hyb.d_step_seq.device_ptr(),
+                    )?;
+                }
+                Ok(())
             })?;
             self.verify_graphs[g_slot] = Some(g);
         }
+        let hybrid_step = if let Some(ref ms) = self.moe_scratch
+            && let Some(ref hyb) = ms.hybrid_cpu_miss
+        {
+            Some(hyb.arm_graph_step()?)
+        } else {
+            None
+        };
         self.verify_graphs[g_slot]
             .as_ref()
             .expect("captured qwen35 verify graph")
             .launch()?;
+        if let (Some(expected_step), Some(ms)) = (hybrid_step, &self.moe_scratch)
+            && let Some(ref hyb) = ms.hybrid_cpu_miss
+        {
+            hyb.drain_until_step_done(expected_step, &self.ctx)?;
+        }
 
         let mut picks = [0u32; MAX_SPEC_WINDOW + 1];
         // SAFETY: `[u32]` is POD; `w <= MAX_SPEC_WINDOW + 1`.

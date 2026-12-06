@@ -743,3 +743,30 @@
   - **Rockchip RK3588（`4×A76 + 4×A55`，`8/16/32 GB` Linux SBC）**：`edge` 档单二进制直接提供内网 OpenAI 兼容网关（`2–4` 槽 CoW 共享系统/工具提示词 + 连续批处理共享 DDR 权重读带宽），`6.5–9.5 W` 功耗下支持局域网多 Agent 并发调用并保留完整 `aarch64-unknown-linux-gnu/musl` 纯 Rust 交叉编译能力。
   - **Raspberry Pi 5（`4×A76`，`4/8 GB`）**：`edge` 档可开启 `--slots 2 --kv-type q8_0 --page-size 16` 提供轻量本地 OpenAI 服务与 Python `tm-py` 脚本调用，CoW 前缀块共享显著压低多轮工具调用 TTFT。
   - **Raspberry Pi 4B / Zero 2W（`micro` 档 `ARMv8.0 NEON`）**：`micro` feature 完全隔离 `tm-server`/`tm-ffi`/`tm-py` 及所有 `tokio`/`axum`/`minijinja`/`serde` 依赖，纯静态 stripped 产物保持 `≤ 2 MiB`、`0` 条 `sdot`/`smmla` 指令及生成路径零堆分配不变。
+
+## ADR-050：可选 `CudaGraphExec` 兼容 CPU 混合未命中专家池（`TM_CUDA_HYBRID_CPU_MISS` / `--hybrid-cpu-miss`）（2026-12-06）
+
+- **状态**：Accepted（2026-12-06）
+- **背景**：在 PCIe Gen3 x16（`~11.5 GB/s`）的独立 GPU 主机（如 Colab Tesla T4 15 GB + 51 GiB RAM）上运行 `62.29 GB` `Qwen4-35B-A3B UD-Q8_K_XL` 等超大稀疏 MoE 时，`VRAM + DRAM DEVICEMAP` 两级架构在缓存冷启动或高缺失场景下受限于单路 PCIe 带宽（`r1 14.2–17.1 tok/s`）。与此同时，宿主机多核 CPU（AVX-512 / AVX2 / NEON）在 GPU 执行 VRAM 专家和共享专家期间处于空闲状态；如果直接照搬 `Strata` 默认开启 CPU/GPU 混合计算，会破坏 `tinymodel` 默认的 `0-ULP` 跨轮次逐位确定性。因此需要一个**默认关闭、显式开启、兼容 `CudaGraphExec` 图捕获且零生成路径堆分配**的可选 CPU 混合未命中专家池。
+- **决策**：
+  1. **1024B 缓存行隔离 `DEVICEMAP` 邮箱协议与 3 个可捕获 PTX 内核（`cuda_ops.cu`、`kernels.rs`、`driver.rs`）**：
+     - 分配 `4096B` 对齐主机映射邮箱（`MoeHybridHeader` 固定 `1024 B`，编译期 `static_assert` 校验），通过 PTX `ld.global.cv` / `st.global.wt` 与 `__threadfence_system()` 实现 GPU↔CPU 无拷贝握手机制；
+     - 新增 3 个 `CudaGraphExec` 可捕获内核（`compute_75`/`compute_80` 双 PTX 均 `0` 寄存器溢出、`0` 栈帧）：`moe_hybrid_dispatch_decode`（将 `DEVICEMAP` 未命中槽按 `gpu_miss_num / gpu_miss_den` 拆分为 GPU PCIe 分片与 CPU 分片并发布 `req_seq`）、`moe_hybrid_collect_slots_f32`（自旋等待 `done_seq` 后以 F32 累加回写 `slot_outs`）及 `moe_hybrid_mark_step_done`（在解码步末发布 `step_done_seq`）；
+     - 完整支持单 token 解码及 `n_tok = 1..4` 投机验证窗口（`verify_window_greedy`，最多 `HYBRID_MAX_SLOTS = 32` 槽），未启用时（默认 `OFF`）不产生任何内核调度或邮箱开销，保持 `0-ULP` 纯 GPU 确定性。
+  2. **零堆分配 `HybridCpuMissEngine` 与 v2 四项微架构修复（`tm-cpu/src/{affinity,pool}.rs`、`tm-cuda/src/llama_runner.rs`、`tm-cli`）**：
+     - `HybridCpuMissEngine` 预分配所有 `MatvecScratch` 与专家激活缓冲（生成路径零堆分配），复用 `tm_cpu::eval_moe_slots_parallel` 对全部 13 种量化权重按张量自身 dtype 实时分派 SIMD 内核；对外暴露安全入口 `set_hybrid_cpu_miss_override`（`tm-cli` 无任何 `unsafe`），通过 `--hybrid-cpu-miss[=<mode>]` 或 `TM_CUDA_HYBRID_CPU_MISS` 开启（支持 `auto`/`1`［`1/3` GPU + `2/3` CPU］、`cpu`/`all`［`0/1` 全 CPU］、`half`、`quarter`、`A/B`，可选 `+3tier` 与 `:Nt` 线程数后缀）；
+     - **v2 四项微架构修复**（基于首轮 T4 实测根因定位）：① 新增 `pin_current_thread_to_perf_slot` 与 `ThreadPool::new_pinned_per_core`，将主线程与每个工作线程 `1:1` 绑定至独立物理大核（消除 x86 SMT 超线程同核冲突，`AGENTS.md` §9）；② 新增 `ThreadPool::set_spin_hold(bool)`，在单步 `drain_until_step_done` 期间保持工作线程无锁热旋并在 `DisarmGuard::drop` 立即解除（消除多毫秒连续 VRAM 命中窗口触发 `Condvar` futex 休眠唤醒，空闲 CPU 仍为 `0%`）；③ `cuStreamQuery` 安全兜底轮询步长放宽至 `0x3F_FFFF`（消除每 `~150 μs` 抢占 CUDA 驱动锁）；④ 检测到 `ADR-048` 3-Tier 磁盘卸载层时默认自动跳过（避免与 `Tier3SharedIo` 6 线程 `O_DIRECT` 争抢核心），仅在显式携带 `+3tier` 后缀时启用。
+- **后果与全参考设备分析**：
+  - **Colab `NVIDIA Tesla T4 15GB + 50.99 GiB RAM（0 Swap）` 实测验收（2026-12-06，详见 `docs/research/29-qwen4-35b-a3b-ud-q8kxl-t4-strata-comparison.md` §9 与 `bench/results/nvidia-t4/2026-12-06-qwen4-35b-a3b-ud-q8kxl-adr050-hybrid-cpu-miss.json`）**：
+    - **精度与门禁全绿**：实机 Tesla T4 通过 `parity_cuda_l1_adr050_hybrid_cpu_miss_pool`（All-VRAM / 2-Tier `1:2t` / 2-Tier `cpu:2t` / 3-Tier `1+3tier:2t` + `verify_window_greedy` 全程 `max_diff < 5e-4`、`cosine > 0.99999`、贪心 token 100% 一致）及 `parity_cuda_l1_adr048_3tier_vram_dram_disk_odirect`（`0-ULP`）；全部 12 组 `62.29 GB UD-Q8_K_XL` 冷缓存基准全程 `SwapTotal = 0 B / SwapUsed = 0 B`。
+    - **冷缓存 4/4 全胜与同序列稳态显著提速**：
+      - **`Q8_0-KV` 冷启动 `r1`（4 负载全胜）**：基线几何均值 `15.24 tok/s` → `v2 auto (4t, 1/3)` **`18.09 tok/s`（`+18.7%`**：`bench512 15.82 [+11.5%]`、`p_code 17.12 [+18.8%]`、`p_math 19.93 [+16.9%]`、`p_json 19.83 [+28.0%]`）；`v2 cpu (4t, 0/1)` **`17.39 tok/s`（`+14.1%`）**；`F16-KV` 冷均值 `15.21 → 17.74 tok/s`（**`+16.6%`**）；`--spec auto` 冷均值 `14.94 → 17.15 tok/s`（**`+14.8%`**）。
+      - **同生成序列稳态 `r3`（完全一致 FNV-1a64 哈希）**：`p_math` `29.24 → 32.97 tok/s`（**`+12.8%`**，`cpu`）/`32.73`（`auto`），创下 `tinymodel` 原生无损 `BF16` T4 新纪录；`p_json` `25.55 → 31.03 tok/s`（**`+21.4%`**，`auto`，仅距降级 `Q8_0` 的 `Strata` 纯解码 `31.80 tok/s` 差 `2.4%`，同时省 `8.04 GiB` 峰值 RSS：`26.19` vs `34.23 GiB`）；`v2 cpu` 四负载稳态几何均值 `27.39 tok/s`（超越基线 `27.06 tok/s`，其中 `bench512` `26.78 [+2.2%]`、`p_code` 因 `<5e-4` 浮点舍入在开放生成中分叉到不同专家局部性轨迹为 `22.67`）。
+      - **v1 → v2 消融与 3-Tier 防回退**：v2 每核 1:1 绑核 + `spin_hold` + `0x3F_FFFF` 将 12 轮总墙钟缩短 `13–16 s`（`293.9 → 277.8 s`）、峰值 RSS 再降 `~0.85 GiB`（`27.14 → 26.19 GiB`）；`4t` 全面优于 `3t`（`17.39/27.39` vs `16.68/26.51 tok/s`）；`12gb_3tier`（`RAM = 8 GiB`）由 v1 的线程争抢回退 `13.54 tok/s` 经自动跳过恢复至 **`23.73 tok/s`**（`0.994×` 基线且 `0-ULP` 哈希完全一致）。
+  - **六类固定参考设备影响分析**：
+    - **独立 CUDA GPU 主机（`Tesla T4 15GB` 实测；兼顾 `L4/4090 24GB`、`A100/H100/Blackwell`）**：PCIe 瓶颈型主机（T4/消费级 PCIe 3.0/4.0 跑超大溢出 MoE）开启 `--hybrid-cpu-miss=auto` 或 `cpu` 可显著加速冷缓存与高缺失解码（功耗仅增 `+0.5–1.5 W`），大显存全 VRAM 主机自动不触发零开销。
+    - **Apple M4（`16 GB` macOS）**：`tm-metal` 与 CUDA 完全隔离，M4 统一内存零 PCIe 瓶颈无须分流，保持 `12–22 W` 与既有 Metal 性能不变；`tm-cpu` 新增 `pin_current_thread_to_perf_slot` 在非 Linux 平台为零开销空操作。
+    - **Google Pixel 8（Tensor G3，`8 GB` Android）**：端侧 `edge` 构建完全隔离 `tm-cuda`，二进制体积与 `<5 W` / `1.47 GiB` 指标不变；`tm-cpu` 新增 `ThreadPool::new_pinned_per_core` 与 `pin_current_thread_to_perf_slot` 严格遵守 `detected_topology().perf_cpus`（`1×X3 + 4×A715`，自动避开 `4×A510` 小核且尊重 `taskset`），后续可直接复用于端侧 Vulkan+CPU 异构卸载实验。
+    - **Rockchip RK3588（`4×A76 + 4×A55`，`8/16/32 GB` Linux SBC）**：端侧 `edge` 构建完全隔离 `tm-cuda`，`6.5–9.5 W` 功耗与 `aarch64` 纯静态交叉编译零回退；`new_pinned_per_core` 在 RK3588 上可精确将 `1..=4` 个工作线程 1:1 绑定到 `4×Cortex-A76` 大核（`perf_cpus = [4,5,6,7]`）避免跨核迁移。
+    - **Raspberry Pi 5（`4×A76`，`4/8 GB`）**：`edge` 构建隔离 `tm-cuda` 无回归；`new_pinned_per_core` 与 `set_spin_hold` 为纯安全原子操作，不引入额外内存或平台依赖。
+    - **Raspberry Pi 4B / Zero 2W（`micro` 档 `ARMv8.0 NEON`）**：`micro` 档完全隔离 `tm-cuda`，`tm-cpu` 仅增加极少量 `affinity`/`pool` 代码，纯静态 stripped 二进制维持 `≤ 2 MiB`、`0` 条 `sdot`/`smmla` 指令及生成路径零堆分配不变。

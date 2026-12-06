@@ -24,6 +24,7 @@ pub type CUgraphExec = *mut c_void;
 pub type CUdeviceptr = u64;
 
 const CUDA_SUCCESS: CUresult = 0;
+const CUDA_ERROR_NOT_READY: CUresult = 600;
 
 // CUdevice_attribute constants from <cuda.h>
 const CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK: c_int = 1;
@@ -39,6 +40,7 @@ const CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN: c_int = 97;
 const CU_DEVICE_ATTRIBUTE_MAX_PERSISTING_L2_CACHE_SIZE: c_int = 108;
 
 const CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES: c_int = 8;
+const CU_MEMHOSTALLOC_PORTABLE: c_uint = 0x01;
 const CU_MEMHOSTALLOC_DEVICEMAP: c_uint = 0x02;
 const CU_MEMHOSTREGISTER_DEVICEMAP: c_uint = 0x02;
 const CU_LIMIT_PERSISTING_L2_CACHE_SIZE: c_int = 0x06;
@@ -96,6 +98,7 @@ type FnCuFuncSetAttribute = unsafe extern "C" fn(CUfunction, c_int, c_int) -> CU
 type FnCuStreamCreate = unsafe extern "C" fn(*mut CUstream, c_uint) -> CUresult;
 type FnCuStreamDestroyV2 = unsafe extern "C" fn(CUstream) -> CUresult;
 type FnCuStreamSynchronize = unsafe extern "C" fn(CUstream) -> CUresult;
+type FnCuStreamQuery = unsafe extern "C" fn(CUstream) -> CUresult;
 type FnCuStreamWaitEvent = unsafe extern "C" fn(CUstream, CUevent, c_uint) -> CUresult;
 type FnCuStreamSetAttribute =
     unsafe extern "C" fn(CUstream, c_int, *const CuAccessPolicyWindowAttr) -> CUresult;
@@ -164,6 +167,7 @@ pub(crate) struct CudaDriver {
     pub cu_stream_create: FnCuStreamCreate,
     pub cu_stream_destroy: FnCuStreamDestroyV2,
     pub cu_stream_synchronize: FnCuStreamSynchronize,
+    pub cu_stream_query: Option<FnCuStreamQuery>,
     pub cu_stream_wait_event: Option<FnCuStreamWaitEvent>,
     pub cu_stream_set_attribute: Option<FnCuStreamSetAttribute>,
     pub cu_event_create: FnCuEventCreate,
@@ -260,6 +264,7 @@ impl CudaDriver {
                 cu_stream_create: load_sym(&lib, b"cuStreamCreate\0")?,
                 cu_stream_destroy: load_sym(&lib, b"cuStreamDestroy_v2\0")?,
                 cu_stream_synchronize: load_sym(&lib, b"cuStreamSynchronize\0")?,
+                cu_stream_query: load_sym(&lib, b"cuStreamQuery\0").ok(),
                 cu_stream_wait_event: load_sym(&lib, b"cuStreamWaitEvent\0").ok(),
                 cu_stream_set_attribute: load_sym(&lib, b"cuStreamSetAttribute\0").ok(),
                 cu_event_create: load_sym(&lib, b"cuEventCreate\0")?,
@@ -1057,6 +1062,50 @@ impl CudaContext {
         self.alloc_from_bytes(bytes)
     }
 
+    /// Allocates zero-initialized portable `DEVICEMAP` pinned host memory (`ADR-050` mailbox).
+    pub fn alloc_host_mapped_zeroed(&self, bytes: usize) -> Result<CudaBuffer, CudaError> {
+        let alloc_bytes = bytes.max(4096).next_multiple_of(4096);
+        self.bind_current()?;
+        let (Some(alloc_fn), Some(free_fn), Some(dev_ptr_fn)) = (
+            self.inner.drv.cu_mem_host_alloc,
+            self.inner.drv.cu_mem_free_host,
+            self.inner.drv.cu_mem_host_get_device_pointer,
+        ) else {
+            return Err(CudaError::DriverLoad(
+                "cuMemHostAlloc/cuMemHostGetDevicePointer unavailable".to_string(),
+            ));
+        };
+        let mut host_ptr: *mut c_void = ptr::null_mut();
+        let mut ptr_dev: CUdeviceptr = 0;
+        // SAFETY: Allocates `alloc_bytes` of portable device-mapped pinned host memory, zero-fills it,
+        // and resolves its GPU virtual address; freed via `cuMemFreeHost` in `CudaBuffer::drop`.
+        unsafe {
+            self.inner.drv.check(
+                "cuMemHostAlloc(PORTABLE|DEVICEMAP)",
+                alloc_fn(
+                    &mut host_ptr,
+                    alloc_bytes,
+                    CU_MEMHOSTALLOC_PORTABLE | CU_MEMHOSTALLOC_DEVICEMAP,
+                ),
+            )?;
+            ptr::write_bytes(host_ptr.cast::<u8>(), 0, alloc_bytes);
+            if let Err(e) = self.inner.drv.check(
+                "cuMemHostGetDevicePointer_v2(mailbox)",
+                dev_ptr_fn(&mut ptr_dev, host_ptr, 0),
+            ) {
+                let _ = free_fn(host_ptr);
+                return Err(e);
+            }
+        }
+        Ok(CudaBuffer {
+            ctx: self.clone(),
+            ptr: ptr_dev,
+            host_mapped: host_ptr,
+            bytes: alloc_bytes,
+            arena_keepalive: None,
+        })
+    }
+
     pub fn synchronize(&self) -> Result<(), CudaError> {
         self.bind_current()?;
         // SAFETY: Valid `stream` owned by `self.inner`.
@@ -1065,6 +1114,25 @@ impl CudaContext {
                 "cuStreamSynchronize",
                 (self.inner.drv.cu_stream_synchronize)(self.inner.stream),
             )
+        }
+    }
+
+    /// Non-blocking stream readiness check (`Ok(true)` if complete, `Ok(false)` if still running,
+    /// `Err(...)` if the stream recorded an asynchronous CUDA error).
+    pub fn query_stream_ready(&self) -> Result<bool, CudaError> {
+        let Some(query_fn) = self.inner.drv.cu_stream_query else {
+            return Ok(false);
+        };
+        self.bind_current()?;
+        // SAFETY: Valid `stream` owned by `self.inner`.
+        let code = unsafe { query_fn(self.inner.stream) };
+        if code == CUDA_SUCCESS {
+            Ok(true)
+        } else if code == CUDA_ERROR_NOT_READY {
+            Ok(false)
+        } else {
+            self.inner.drv.check("cuStreamQuery", code)?;
+            Ok(false)
         }
     }
 

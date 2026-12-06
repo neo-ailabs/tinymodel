@@ -4,11 +4,13 @@
 
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicU32, AtomicU64, Ordering},
 };
 
 use tm_core::{DType, KvType, dequantize_q4_0x4_single_row, dequantize_row_bytes, f32_to_f16};
-use tm_cpu::RopeType;
+use tm_cpu::{
+    KernelTable, MatvecScratch, MoeExpertSlot, RopeType, ThreadPool, eval_moe_slots_parallel,
+};
 use tm_gguf::{DirectTensorReader, GgufFile, PageAlignedSlot};
 use tm_models::{
     ExpertGatingFunc, LlamaConfig, LlamaModel, MAX_SPEC_WINDOW, PackedExperts, RawMatView,
@@ -511,6 +513,642 @@ pub(crate) struct CudaMoeLayer {
     pub vram_cache: Option<CudaMoeVramCache>,
     pub shared_expert: Option<CudaSharedExpert>,
     pub tier3: Option<Tier3LayerStore>,
+    pub hybrid_layer_id: Option<usize>,
+}
+
+// ============================================================================
+// ADR-050: Optional CPU Hybrid Miss Pool (`TM_CUDA_HYBRID_CPU_MISS`)
+// ============================================================================
+
+pub(crate) const HYBRID_MAX_SLOTS: usize = 32;
+
+/// Snapshot of optional CPU hybrid miss pool runtime counters (`ADR-050`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HybridMissStatsSnapshot {
+    pub threads: usize,
+    pub gpu_miss_num: u32,
+    pub gpu_miss_den: u32,
+    pub registered_layers: usize,
+    pub layers_triggered: u64,
+    pub cpu_miss_experts: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HybridCpuMissConfig {
+    pub threads: usize,
+    pub gpu_miss_num: u32,
+    pub gpu_miss_den: u32,
+    pub allow_3tier: bool,
+}
+
+static HYBRID_CPU_MISS_OVERRIDE: Mutex<Option<String>> = Mutex::new(None);
+
+/// Sets an explicit process-wide `TM_CUDA_HYBRID_CPU_MISS` override from safe Rust (`tm-cli`
+/// `--hybrid-cpu-miss` flag) without calling `unsafe std::env::set_var` (`AGENTS.md` Rule #2).
+pub fn set_hybrid_cpu_miss_override(mode: Option<String>) {
+    if let Ok(mut g) = HYBRID_CPU_MISS_OVERRIDE.lock() {
+        *g = mode;
+    }
+}
+
+impl HybridCpuMissConfig {
+    /// Parses `TM_CUDA_HYBRID_CPU_MISS` (or explicit CLI override via `set_hybrid_cpu_miss_override`).
+    /// Default (unset / `0` / `off`): `None` (preserves 100% `0-ULP` pure-GPU determinism).
+    /// Supported forms: `1` / `auto` (`gpu = n_miss / 3`), `cpu` / `all` / `gpu0` (`0/1`),
+    /// `half` (`1/2`), `quarter` (`1/4`), or `A/B`, with optional `+3tier` suffix (auto-skipped
+    /// on 3-tier SSD mode unless `+3tier` is specified) and optional `:Nt` thread suffix (e.g. `cpu:3t`, `1+3tier:2t`).
+    pub(crate) fn from_env() -> Option<Self> {
+        let ovr = HYBRID_CPU_MISS_OVERRIDE.lock().ok().and_then(|g| g.clone());
+        let raw = ovr.or_else(|| std::env::var("TM_CUDA_HYBRID_CPU_MISS").ok())?;
+        let s = raw.trim().to_ascii_lowercase();
+        if s.is_empty() || matches!(s.as_str(), "0" | "off" | "false" | "no") {
+            return None;
+        }
+        let mut threads_ovr: Option<usize> = None;
+        let mode_raw = if let Some((left, right)) = s.split_once(':') {
+            let r = right.trim().trim_end_matches('t');
+            if let Ok(t) = r.parse::<usize>()
+                && t >= 1
+            {
+                threads_ovr = Some(t.clamp(1, 32));
+            }
+            left.trim()
+        } else {
+            s.as_str()
+        };
+        let (mode_str, allow_3tier) = if let Some(stripped) = mode_raw.strip_suffix("+3tier") {
+            (stripped.trim(), true)
+        } else {
+            (mode_raw, false)
+        };
+        let (gpu_miss_num, gpu_miss_den) = match mode_str {
+            "1" | "on" | "true" | "auto" => (1u32, 3u32),
+            "cpu" | "all" | "gpu0" => (0u32, 1u32),
+            "half" => (1u32, 2u32),
+            "quarter" => (1u32, 4u32),
+            other => {
+                if let Some((a, b)) = other.split_once('/')
+                    && let (Ok(num), Ok(den)) = (a.trim().parse::<u32>(), b.trim().parse::<u32>())
+                    && den >= 1
+                {
+                    (num.min(den), den)
+                } else {
+                    (1u32, 3u32)
+                }
+            }
+        };
+        let threads = threads_ovr.unwrap_or_else(|| tm_cpu::recommended_threads().clamp(1, 16));
+        Some(Self {
+            threads,
+            gpu_miss_num,
+            gpu_miss_den,
+            allow_3tier,
+        })
+    }
+}
+
+#[repr(C, align(128))]
+struct MoeHybridHeader {
+    // Cache line 0 (0..128): Host -> GPU control
+    armed: AtomicU32,
+    gpu_miss_num: u32,
+    gpu_miss_den: u32,
+    max_slots: u32,
+    _pad0: [u32; 28],
+
+    // Cache lines 1..4 (128..640): GPU -> Host miss request
+    req_seq: AtomicU32,
+    layer_idx: u32,
+    n_tok: u32,
+    n_cpu_miss: u32,
+    ku: u32,
+    d: u32,
+    _pad1: [u32; 2],
+    miss_ts: [u32; HYBRID_MAX_SLOTS],
+    miss_hslot: [u32; HYBRID_MAX_SLOTS],
+    miss_weight: [f32; HYBRID_MAX_SLOTS],
+    _pad1_tail: [u32; 24],
+
+    // Cache line 5 (640..768): Host -> GPU completion signal
+    done_seq: AtomicU32,
+    _pad2: [u32; 31],
+
+    // Cache line 6 (768..896): GPU -> Host full-step completion signal
+    step_done_seq: AtomicU32,
+    _pad3: [u32; 31],
+
+    // Cache line 7 (896..1024): Reserved / alignment padding to 1024 B
+    _pad4: [u32; 32],
+}
+
+const _: () = assert!(core::mem::size_of::<MoeHybridHeader>() == 1024);
+
+fn cuda_tag_to_cpu_dtype(tag: i32) -> Option<DType> {
+    match tag {
+        0 => Some(DType::F32),
+        1 => Some(DType::F16),
+        2 => Some(DType::Q4_0),
+        3 => Some(DType::Q4_1),
+        7 => Some(DType::Q5_1),
+        8 => Some(DType::Q8_0),
+        12 => Some(DType::Q4K),
+        13 => Some(DType::Q5K),
+        14 => Some(DType::Q6K),
+        20 => Some(DType::Iq4Nl),
+        30 => Some(DType::BF16),
+        40 => Some(DType::NvFp4),
+        42 => Some(DType::Q2_0),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct HybridLayerDesc {
+    n_embd: usize,
+    n_ff_exp: usize,
+    gate_ptr: usize,
+    gate_bytes: usize,
+    gate_exp_bytes: usize,
+    gate_dtype: Option<DType>,
+    up_ptr: usize,
+    up_bytes: usize,
+    up_exp_bytes: usize,
+    up_sub_off: usize,
+    up_dtype: DType,
+    down_ptr: usize,
+    down_bytes: usize,
+    down_exp_bytes: usize,
+    down_dtype: DType,
+}
+
+struct HybridWorkerScratch {
+    mv_scratch: MatvecScratch,
+    exp_gate_all: Vec<f32>,
+    exp_up_all: Vec<f32>,
+    exp_out_all: Vec<f32>,
+    last_req_seq: u32,
+    host_step_seq: u32,
+}
+
+/// Zero-allocation, `CudaGraphExec`-compatible CPU hybrid miss pool (`ADR-050`).
+pub(crate) struct HybridCpuMissEngine {
+    pub cfg: HybridCpuMissConfig,
+    pub mailbox: CudaBuffer,
+    pub cpu_out_off_bytes: usize,
+    pub gpu_top_ids: CudaBuffer,
+    pub d_seq: CudaBuffer,
+    pub d_active_seq: CudaBuffer,
+    pub d_step_seq: CudaBuffer,
+    layers: Vec<HybridLayerDesc>,
+    pool: ThreadPool,
+    kt: &'static KernelTable,
+    scratch: Mutex<HybridWorkerScratch>,
+    layers_triggered: AtomicU64,
+    cpu_miss_experts: AtomicU64,
+}
+
+impl HybridCpuMissEngine {
+    pub(crate) fn try_new(
+        ctx: &CudaContext,
+        kernels: &CudaKernels,
+        n_embd: usize,
+        max_n_ff_exp: usize,
+        max_ku: usize,
+        layers: &mut [&mut CudaMoeLayer],
+    ) -> Result<Option<Self>, CudaError> {
+        let Some(cfg) = HybridCpuMissConfig::from_env() else {
+            return Ok(None);
+        };
+        if !kernels.has_hybrid_cpu_miss() || n_embd == 0 || max_n_ff_exp == 0 {
+            return Ok(None);
+        }
+        let has_3tier_disk = layers.iter().any(|l| l.tier3.is_some());
+        if has_3tier_disk && !cfg.allow_3tier {
+            eprintln!(
+                "[tm-cuda] hybrid CPU miss pool auto-skipped on 3-tier SSD mode (use +3tier suffix to force)"
+            );
+            return Ok(None);
+        }
+
+        let mut descs = Vec::new();
+        for layer in layers.iter_mut() {
+            if !layer.host_mapped {
+                continue;
+            }
+            let n_ff = layer.cfg.n_ff_exp;
+            let desc = match &layer.experts {
+                CudaPackedExperts::Separate {
+                    gate_exps,
+                    gate_dtype,
+                    gate_exp_bytes,
+                    up_exps,
+                    up_dtype,
+                    up_exp_bytes,
+                    down_exps,
+                    down_dtype,
+                    down_exp_bytes,
+                    ..
+                } => {
+                    let Some(u_dt) = cuda_tag_to_cpu_dtype(*up_dtype) else {
+                        continue;
+                    };
+                    let Some(d_dt) = cuda_tag_to_cpu_dtype(*down_dtype) else {
+                        continue;
+                    };
+                    let (g_ptr, g_bytes, g_dt) = match gate_exps {
+                        Some(ge) => {
+                            let (Some(gp), Some(gdt)) =
+                                (ge.host_mapped_ptr(), cuda_tag_to_cpu_dtype(*gate_dtype))
+                            else {
+                                continue;
+                            };
+                            (gp as usize, ge.byte_len(), Some(gdt))
+                        }
+                        None => (0usize, 0usize, None),
+                    };
+                    let (Some(up_p), Some(dn_p)) =
+                        (up_exps.host_mapped_ptr(), down_exps.host_mapped_ptr())
+                    else {
+                        continue;
+                    };
+                    HybridLayerDesc {
+                        n_embd,
+                        n_ff_exp: n_ff,
+                        gate_ptr: g_ptr,
+                        gate_bytes: g_bytes,
+                        gate_exp_bytes: *gate_exp_bytes,
+                        gate_dtype: g_dt,
+                        up_ptr: up_p as usize,
+                        up_bytes: up_exps.byte_len(),
+                        up_exp_bytes: *up_exp_bytes,
+                        up_sub_off: 0,
+                        up_dtype: u_dt,
+                        down_ptr: dn_p as usize,
+                        down_bytes: down_exps.byte_len(),
+                        down_exp_bytes: *down_exp_bytes,
+                        down_dtype: d_dt,
+                    }
+                }
+                CudaPackedExperts::FusedGateUp {
+                    gate_up_exps,
+                    gate_up_dtype,
+                    gate_up_exp_bytes,
+                    half_exp_bytes,
+                    down_exps,
+                    down_dtype,
+                    down_exp_bytes,
+                    ..
+                } => {
+                    let (Some(gu_dt), Some(d_dt)) = (
+                        cuda_tag_to_cpu_dtype(*gate_up_dtype),
+                        cuda_tag_to_cpu_dtype(*down_dtype),
+                    ) else {
+                        continue;
+                    };
+                    let (Some(gu_p), Some(dn_p)) =
+                        (gate_up_exps.host_mapped_ptr(), down_exps.host_mapped_ptr())
+                    else {
+                        continue;
+                    };
+                    HybridLayerDesc {
+                        n_embd,
+                        n_ff_exp: n_ff,
+                        gate_ptr: gu_p as usize,
+                        gate_bytes: gate_up_exps.byte_len(),
+                        gate_exp_bytes: *gate_up_exp_bytes,
+                        gate_dtype: Some(gu_dt),
+                        up_ptr: gu_p as usize,
+                        up_bytes: gate_up_exps.byte_len(),
+                        up_exp_bytes: *gate_up_exp_bytes,
+                        up_sub_off: *half_exp_bytes,
+                        up_dtype: gu_dt,
+                        down_ptr: dn_p as usize,
+                        down_bytes: down_exps.byte_len(),
+                        down_exp_bytes: *down_exp_bytes,
+                        down_dtype: d_dt,
+                    }
+                }
+            };
+            let lid = descs.len();
+            descs.push(desc);
+            layer.hybrid_layer_id = Some(lid);
+        }
+
+        if descs.is_empty() {
+            return Ok(None);
+        }
+
+        let max_tok_x = (MAX_SPEC_WINDOW + 1).max(4);
+        let x_bytes = (max_tok_x * n_embd * 4).next_multiple_of(256);
+        let cpu_out_off_bytes = core::mem::size_of::<MoeHybridHeader>() + x_bytes;
+        let cpu_out_bytes = (HYBRID_MAX_SLOTS * n_embd * 4).next_multiple_of(256);
+        let total_mb_bytes = cpu_out_off_bytes + cpu_out_bytes;
+
+        let mailbox = ctx.alloc_host_mapped_zeroed(total_mb_bytes)?;
+        let gpu_top_ids = ctx.alloc_zeroed((MAX_CUDA_BATCH * max_ku.max(16) * 4).max(256))?;
+        let d_seq = ctx.alloc_zeroed(16)?;
+        let d_active_seq = ctx.alloc_zeroed(16)?;
+        let d_step_seq = ctx.alloc_zeroed(16)?;
+
+        // Initialize mailbox control fields.
+        if let Some(hp) = mailbox.host_mapped_ptr() {
+            // SAFETY: `mailbox` is 4096-byte aligned and zeroed, >= 1024 bytes (`MoeHybridHeader`).
+            let hdr = unsafe { &mut *hp.cast::<MoeHybridHeader>() };
+            hdr.armed.store(0, Ordering::Relaxed);
+            hdr.gpu_miss_num = cfg.gpu_miss_num;
+            hdr.gpu_miss_den = cfg.gpu_miss_den;
+            hdr.max_slots = HYBRID_MAX_SLOTS as u32;
+        }
+
+        let kt = tm_cpu::active_kernels();
+        let pool = ThreadPool::new_pinned_per_core(cfg.threads);
+        // `MatvecScratch` needs capacity for `n_embd` input + `HYBRID_MAX_SLOTS * max_n_ff_exp` intermediate.
+        let mv_cols = n_embd.max(max_n_ff_exp) * (HYBRID_MAX_SLOTS + 1);
+        let scratch = Mutex::new(HybridWorkerScratch {
+            mv_scratch: MatvecScratch::new(mv_cols),
+            exp_gate_all: vec![0.0f32; HYBRID_MAX_SLOTS * max_n_ff_exp],
+            exp_up_all: vec![0.0f32; HYBRID_MAX_SLOTS * max_n_ff_exp],
+            exp_out_all: vec![0.0f32; HYBRID_MAX_SLOTS * n_embd],
+            last_req_seq: 0,
+            host_step_seq: 0,
+        });
+
+        eprintln!(
+            "[tm-cuda] hybrid CPU miss pool enabled: threads={} ({}), gpu_miss_ratio={}/{}, layers={}",
+            cfg.threads,
+            tm_cpu::effective_isa().name(),
+            cfg.gpu_miss_num,
+            cfg.gpu_miss_den,
+            descs.len()
+        );
+
+        Ok(Some(Self {
+            cfg,
+            mailbox,
+            cpu_out_off_bytes,
+            gpu_top_ids,
+            d_seq,
+            d_active_seq,
+            d_step_seq,
+            layers: descs,
+            pool,
+            kt,
+            scratch,
+            layers_triggered: AtomicU64::new(0),
+            cpu_miss_experts: AtomicU64::new(0),
+        }))
+    }
+
+    #[inline]
+    fn header(&self) -> &MoeHybridHeader {
+        let hp = self
+            .mailbox
+            .host_mapped_ptr()
+            .expect("hybrid mailbox is host-mapped");
+        // SAFETY: `mailbox` is 4096-byte aligned and >= `sizeof(MoeHybridHeader)` for the lifetime of `self`.
+        unsafe { &*hp.cast::<MoeHybridHeader>() }
+    }
+
+    #[inline]
+    pub(crate) fn is_non_graph_armed(&self) -> bool {
+        self.header().armed.load(Ordering::Relaxed) == 2
+    }
+
+    /// Arms mailbox for a `CudaGraphExec` step and returns the expected `step_done_seq`.
+    pub(crate) fn arm_graph_step(&self) -> Result<u32, CudaError> {
+        let mut ws = self
+            .scratch
+            .lock()
+            .map_err(|_| CudaError::InvalidDimensions("hybrid scratch lock poisoned".into()))?;
+        ws.host_step_seq = ws.host_step_seq.wrapping_add(1);
+        let expected = ws.host_step_seq;
+        self.header().armed.store(1, Ordering::Release);
+        Ok(expected)
+    }
+
+    /// Arms mailbox for non-graph per-layer servicing (`ADR-048` 3-Tier path).
+    pub(crate) fn arm_non_graph(&self) {
+        self.header().armed.store(2, Ordering::Release);
+    }
+
+    #[inline]
+    pub(crate) fn disarm(&self) {
+        self.header().armed.store(0, Ordering::Release);
+    }
+
+    pub(crate) fn snapshot(&self) -> HybridMissStatsSnapshot {
+        HybridMissStatsSnapshot {
+            threads: self.cfg.threads,
+            gpu_miss_num: self.cfg.gpu_miss_num,
+            gpu_miss_den: self.cfg.gpu_miss_den,
+            registered_layers: self.layers.len(),
+            layers_triggered: self.layers_triggered.load(Ordering::Relaxed),
+            cpu_miss_experts: self.cpu_miss_experts.load(Ordering::Relaxed),
+        }
+    }
+
+    fn eval_request_locked(&self, req_seq: u32, ws: &mut HybridWorkerScratch) {
+        let hp = self
+            .mailbox
+            .host_mapped_ptr()
+            .expect("hybrid mailbox is host-mapped");
+        let hdr = self.header();
+        let layer_idx = hdr.layer_idx as usize;
+        let n_tok = hdr.n_tok as usize;
+        let n_cpu = (hdr.n_cpu_miss as usize).min(HYBRID_MAX_SLOTS);
+        let ku = (hdr.ku as usize).max(1);
+        let d = hdr.d as usize;
+
+        if n_cpu == 0 || layer_idx >= self.layers.len() || n_tok == 0 {
+            hdr.done_seq.store(req_seq, Ordering::Release);
+            return;
+        }
+        let desc = self.layers[layer_idx];
+        debug_assert_eq!(d, desc.n_embd);
+        let n_ff = desc.n_ff_exp;
+
+        // SAFETY: `mailbox` payload starts at offset `1024` (`x_f32`) and `cpu_out_off_bytes` (`cpu_slot_outs`);
+        // GPU published `req_seq` with `__threadfence_system()` and waits on `done_seq` before reading `cpu_slot_outs`.
+        let (x_all, out_all_mb) = unsafe {
+            let x_ptr = hp
+                .add(core::mem::size_of::<MoeHybridHeader>())
+                .cast::<f32>();
+            let out_ptr = hp.add(self.cpu_out_off_bytes).cast::<f32>();
+            (
+                core::slice::from_raw_parts(x_ptr, n_tok * d),
+                core::slice::from_raw_parts_mut(out_ptr, n_cpu * d),
+            )
+        };
+
+        // Stack arrays (`0` heap allocations on token path!) for grouping by `tok` (`1..=4`).
+        let mut tok_m_indices = [0usize; HYBRID_MAX_SLOTS];
+        let mut slots_buf: [MoeExpertSlot<'_>; HYBRID_MAX_SLOTS] = [MoeExpertSlot {
+            gate: None,
+            up: (DType::F32, &[]),
+            down: (DType::F32, &[]),
+        }; HYBRID_MAX_SLOTS];
+
+        for tok in 0..n_tok {
+            let mut cnt = 0usize;
+            for m in 0..n_cpu {
+                let ts = hdr.miss_ts[m] as usize;
+                if ts / ku != tok {
+                    continue;
+                }
+                let hslot = hdr.miss_hslot[m] as usize;
+                let u_off = hslot.saturating_mul(desc.up_exp_bytes) + desc.up_sub_off;
+                let u_len = n_ff * desc.up_dtype.row_bytes(d);
+                let d_off = hslot.saturating_mul(desc.down_exp_bytes);
+                let d_len = d * desc.down_dtype.row_bytes(n_ff);
+                if u_off + u_len > desc.up_bytes || d_off + d_len > desc.down_bytes {
+                    continue;
+                }
+                let gate_opt = if let Some(g_dt) = desc.gate_dtype {
+                    let g_off = hslot.saturating_mul(desc.gate_exp_bytes);
+                    let g_len = n_ff * g_dt.row_bytes(d);
+                    if g_off + g_len > desc.gate_bytes {
+                        continue;
+                    }
+                    // SAFETY: `gate_ptr` points into pinned `DEVICEMAP` `CudaBuffer` live for the runner's lifetime;
+                    // bounds verified above and GPU finished any prior swap before `__threadfence_system()`.
+                    let g_slice = unsafe {
+                        core::slice::from_raw_parts((desc.gate_ptr as *const u8).add(g_off), g_len)
+                    };
+                    Some((g_dt, g_slice))
+                } else {
+                    None
+                };
+                // SAFETY: `up_ptr` and `down_ptr` point into pinned `DEVICEMAP` `CudaBuffer`s; bounds verified above.
+                let (u_slice, d_slice) = unsafe {
+                    (
+                        core::slice::from_raw_parts((desc.up_ptr as *const u8).add(u_off), u_len),
+                        core::slice::from_raw_parts((desc.down_ptr as *const u8).add(d_off), d_len),
+                    )
+                };
+                tok_m_indices[cnt] = m;
+                slots_buf[cnt] = MoeExpertSlot {
+                    gate: gate_opt,
+                    up: (desc.up_dtype, u_slice),
+                    down: (desc.down_dtype, d_slice),
+                };
+                cnt += 1;
+            }
+            if cnt == 0 {
+                continue;
+            }
+            let xt = &x_all[tok * d..(tok + 1) * d];
+            let ok = eval_moe_slots_parallel(
+                &self.pool,
+                self.kt,
+                &slots_buf[..cnt],
+                xt,
+                d,
+                n_ff,
+                &mut ws.mv_scratch,
+                &mut ws.exp_gate_all[..cnt * n_ff],
+                &mut ws.exp_up_all[..cnt * n_ff],
+                &mut ws.exp_out_all[..cnt * d],
+            );
+            for (j, &m) in tok_m_indices[..cnt].iter().enumerate() {
+                let dst = &mut out_all_mb[m * d..(m + 1) * d];
+                if ok {
+                    let w = hdr.miss_weight[m];
+                    let src = &ws.exp_out_all[j * d..(j + 1) * d];
+                    for (o, &v) in dst.iter_mut().zip(src.iter()) {
+                        *o = v * w;
+                    }
+                } else {
+                    dst.fill(0.0);
+                }
+            }
+        }
+
+        self.layers_triggered.fetch_add(1, Ordering::Relaxed);
+        self.cpu_miss_experts
+            .fetch_add(n_cpu as u64, Ordering::Relaxed);
+        hdr.done_seq.store(req_seq, Ordering::Release);
+    }
+
+    /// Services all layer miss requests emitted by a launched `CudaGraphExec` until
+    /// `moe_hybrid_mark_step_done` publishes `expected_step_seq` (or stream finishes/errors).
+    pub(crate) fn drain_until_step_done(
+        &self,
+        expected_step_seq: u32,
+        ctx: &CudaContext,
+    ) -> Result<(), CudaError> {
+        struct DisarmGuard<'a>(&'a HybridCpuMissEngine);
+        impl Drop for DisarmGuard<'_> {
+            fn drop(&mut self) {
+                self.0.pool.set_spin_hold(false);
+                self.0.disarm();
+            }
+        }
+        let _guard = DisarmGuard(self);
+        tm_cpu::affinity::pin_current_thread_to_perf_slot(0, self.cfg.threads);
+        self.pool.set_spin_hold(true);
+
+        let mut ws = self
+            .scratch
+            .lock()
+            .map_err(|_| CudaError::InvalidDimensions("hybrid scratch lock poisoned".into()))?;
+        let hdr = self.header();
+        let mut spins = 0u32;
+        loop {
+            let req = hdr.req_seq.load(Ordering::Acquire);
+            if req != ws.last_req_seq {
+                ws.last_req_seq = req;
+                self.eval_request_locked(req, &mut ws);
+                spins = 0;
+                continue;
+            }
+            if hdr.step_done_seq.load(Ordering::Acquire) == expected_step_seq {
+                break;
+            }
+            core::hint::spin_loop();
+            spins = spins.wrapping_add(1);
+            if (spins & 0x3F_FFFF) == 0 && ctx.query_stream_ready()? {
+                let req2 = hdr.req_seq.load(Ordering::Acquire);
+                if req2 != ws.last_req_seq {
+                    ws.last_req_seq = req2;
+                    self.eval_request_locked(req2, &mut ws);
+                }
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Services one layer's miss request on the non-graph (`ADR-048` 3-Tier) decode path.
+    pub(crate) fn service_non_graph_layer(&self, ctx: &CudaContext) -> Result<(), CudaError> {
+        let mut ws = self
+            .scratch
+            .lock()
+            .map_err(|_| CudaError::InvalidDimensions("hybrid scratch lock poisoned".into()))?;
+        let hdr = self.header();
+        let mut spins = 0u32;
+        loop {
+            let req = hdr.req_seq.load(Ordering::Acquire);
+            if req != ws.last_req_seq {
+                ws.last_req_seq = req;
+                if hdr.n_cpu_miss > 0 {
+                    self.eval_request_locked(req, &mut ws);
+                }
+                return Ok(());
+            }
+            core::hint::spin_loop();
+            spins = spins.wrapping_add(1);
+            if (spins & 0x3F_FFFF) == 0 && ctx.query_stream_ready()? {
+                let req2 = hdr.req_seq.load(Ordering::Acquire);
+                if req2 != ws.last_req_seq {
+                    ws.last_req_seq = req2;
+                    if hdr.n_cpu_miss > 0 {
+                        self.eval_request_locked(req2, &mut ws);
+                    }
+                }
+                return Ok(());
+            }
+        }
+    }
 }
 
 pub(crate) struct CudaMoeScratch {
@@ -527,6 +1165,7 @@ pub(crate) struct CudaMoeScratch {
     pub shexp_xq: CudaBuffer,
     pub shexp_gate: CudaBuffer,
     pub prefill_stage: Option<CudaMoePrefillStage>,
+    pub hybrid_cpu_miss: Option<HybridCpuMissEngine>,
 }
 
 impl CudaMoeScratch {
@@ -616,6 +1255,7 @@ impl CudaMoeScratch {
             shexp_xq: ctx.alloc_zeroed(MAX_CUDA_BATCH * (shexp_q_cols / 32) * BLOCK_Q8_1_BYTES)?,
             shexp_gate: ctx.alloc_zeroed(MAX_CUDA_BATCH * 4)?,
             prefill_stage,
+            hybrid_cpu_miss: None,
         })
     }
 }
@@ -2161,6 +2801,7 @@ impl CudaMoeLayer {
             vram_cache,
             shared_expert,
             tier3,
+            hybrid_layer_id: None,
         })
     }
 
@@ -4039,6 +4680,7 @@ impl CudaMoeLayer {
         // 3a. `P0-A` + `ADR-032` + `ADR-034` + `ADR-044`: Grouped MoE prefill (`n_tok >= 16`)
         //     with native INT8 `dp4a` (`Q8_0 x Q8_1`, adaptive `tile_n = 8 / 16`) + `2 x 32` ping-pong
         //     `aux_stream` wave staging overlapping PCIe H2D with compute!
+        let mut hybrid_dispatched = false;
         if use_grouped_wmma {
             let mmq_dtype_ok = |dt: i32, cols: usize| -> bool {
                 (dt == 8
@@ -4740,9 +5382,42 @@ impl CudaMoeLayer {
                 }
             }
         } else {
-            // 3b. `P0-3` + `P1` + `ADR-034` + `ADR-035`: Fused dual `Gate + Up + SwiGLU` `__dp4a` decode/verify path
-            // with full-SM (`108` CTAs) `__ballot_sync` split PCIe staging (`part_mask = 1` on `main_stream`,
-            // `part_mask = 2` `down_exps` overlapped on `aux_stream` behind `moe_indexed_dual_gu_act_staged`!):
+            // 3b. `P0-3` + `P1` + `ADR-034` + `ADR-035` + `ADR-050`: Fused dual `Gate + Up + SwiGLU` `__dp4a`
+            // decode/verify path with optional CPU hybrid miss dispatch (`TM_CUDA_HYBRID_CPU_MISS`) and
+            // full-SM `__ballot_sync` split PCIe staging (`part_mask = 1` on `main_stream`, `part_mask = 2`
+            // `down_exps` overlapped on `aux_stream` behind `moe_indexed_dual_gu_act_staged`!):
+            let decode_top_ids_ptr = if let (Some(h_lid), Some(hyb)) =
+                (self.hybrid_layer_id, &scratch.hybrid_cpu_miss)
+                && rows_slots <= HYBRID_MAX_SLOTS
+                && kernels.has_hybrid_cpu_miss()
+            {
+                let host_lim: i32 = match self.tier3 {
+                    Some(ref t3) => t3.host_slots as i32,
+                    None => -1,
+                };
+                kernels.launch_moe_hybrid_dispatch_decode(
+                    ctx,
+                    scratch.top_ids.device_ptr(),
+                    scratch.top_weights.device_ptr(),
+                    slot_of_exp_ptr,
+                    ffn_in_ptr,
+                    hyb.gpu_top_ids.device_ptr(),
+                    hyb.mailbox.device_ptr(),
+                    hyb.d_seq.device_ptr(),
+                    hyb.d_active_seq.device_ptr(),
+                    h_lid,
+                    rows_slots,
+                    n_tok,
+                    ku,
+                    d,
+                    host_lim,
+                )?;
+                hybrid_dispatched = true;
+                hyb.gpu_top_ids.device_ptr()
+            } else {
+                scratch.top_ids.device_ptr()
+            };
+
             let req_sub_bytes = self.max_single_sub_exp_bytes();
             let mut down_staged_on_aux = false;
             let (decode_stage_ptr, decode_stage_cap) = if self.host_mapped
@@ -4797,7 +5472,7 @@ impl CudaMoeLayer {
                 if !skip_host_stage {
                     kernels.launch_moe_stage_decode_misses(
                         ctx,
-                        scratch.top_ids.device_ptr(),
+                        decode_top_ids_ptr,
                         slot_of_exp_ptr,
                         hg,
                         gb,
@@ -4813,7 +5488,7 @@ impl CudaMoeLayer {
                     if let Some(aux_down_ctx) = ctx.fork_aux_stream()? {
                         kernels.launch_moe_stage_decode_misses(
                             &aux_down_ctx,
-                            scratch.top_ids.device_ptr(),
+                            decode_top_ids_ptr,
                             slot_of_exp_ptr,
                             hg,
                             gb,
@@ -4830,7 +5505,7 @@ impl CudaMoeLayer {
                     } else {
                         kernels.launch_moe_stage_decode_misses(
                             ctx,
-                            scratch.top_ids.device_ptr(),
+                            decode_top_ids_ptr,
                             slot_of_exp_ptr,
                             hg,
                             gb,
@@ -4896,7 +5571,7 @@ impl CudaMoeLayer {
                                 decode_stage_cap,
                                 in_xq_ptr,
                                 ffn_in_ptr,
-                                scratch.top_ids.device_ptr(),
+                                decode_top_ids_ptr,
                                 0,
                                 0,
                                 scratch.exp_up.device_ptr(),
@@ -4929,7 +5604,7 @@ impl CudaMoeLayer {
                                 ge.device_ptr(),
                                 up_exps.device_ptr(),
                                 in_xq_ptr,
-                                scratch.top_ids.device_ptr(),
+                                decode_top_ids_ptr,
                                 0,
                                 0,
                                 scratch.exp_up.device_ptr(),
@@ -4958,7 +5633,7 @@ impl CudaMoeLayer {
                                 slot_of_exp_ptr,
                                 in_xq_ptr,
                                 ffn_in_ptr,
-                                scratch.top_ids.device_ptr(),
+                                decode_top_ids_ptr,
                                 0,
                                 0,
                                 scratch.exp_up.device_ptr(),
@@ -5001,7 +5676,7 @@ impl CudaMoeLayer {
                                 decode_stage_cap,
                                 in_xq_ptr,
                                 ffn_in_ptr,
-                                scratch.top_ids.device_ptr(),
+                                decode_top_ids_ptr,
                                 scratch.top_weights.device_ptr(),
                                 0,
                                 scratch.exp_up.device_ptr(),
@@ -5023,7 +5698,7 @@ impl CudaMoeLayer {
                                 slot_of_exp_ptr,
                                 in_xq_ptr,
                                 ffn_in_ptr,
-                                scratch.top_ids.device_ptr(),
+                                decode_top_ids_ptr,
                                 scratch.top_weights.device_ptr(),
                                 0,
                                 scratch.exp_up.device_ptr(),
@@ -5065,7 +5740,7 @@ impl CudaMoeLayer {
                             decode_stage_cap,
                             down_xq_ptr,
                             down_f32_ptr,
-                            scratch.top_ids.device_ptr(),
+                            decode_top_ids_ptr,
                             scratch.top_weights.device_ptr(),
                             0,
                             scratch.slot_outs.device_ptr(),
@@ -5087,7 +5762,7 @@ impl CudaMoeLayer {
                             slot_of_exp_ptr,
                             down_xq_ptr,
                             down_f32_ptr,
-                            scratch.top_ids.device_ptr(),
+                            decode_top_ids_ptr,
                             scratch.top_weights.device_ptr(),
                             0,
                             scratch.slot_outs.device_ptr(),
@@ -5126,7 +5801,7 @@ impl CudaMoeLayer {
                             decode_stage_cap,
                             in_xq_ptr,
                             ffn_in_ptr,
-                            scratch.top_ids.device_ptr(),
+                            decode_top_ids_ptr,
                             0,
                             0,
                             scratch.exp_up.device_ptr(),
@@ -5157,7 +5832,7 @@ impl CudaMoeLayer {
                             gate_up_exps.device_ptr(),
                             gate_up_exps.device_ptr(),
                             in_xq_ptr,
-                            scratch.top_ids.device_ptr(),
+                            decode_top_ids_ptr,
                             0,
                             0,
                             scratch.exp_up.device_ptr(),
@@ -5186,7 +5861,7 @@ impl CudaMoeLayer {
                             slot_of_exp_ptr,
                             in_xq_ptr,
                             ffn_in_ptr,
-                            scratch.top_ids.device_ptr(),
+                            decode_top_ids_ptr,
                             0,
                             0,
                             scratch.exp_up.device_ptr(),
@@ -5233,7 +5908,7 @@ impl CudaMoeLayer {
                             decode_stage_cap,
                             down_xq_ptr,
                             scratch.exp_up.device_ptr(),
-                            scratch.top_ids.device_ptr(),
+                            decode_top_ids_ptr,
                             scratch.top_weights.device_ptr(),
                             0,
                             scratch.slot_outs.device_ptr(),
@@ -5255,7 +5930,7 @@ impl CudaMoeLayer {
                             slot_of_exp_ptr,
                             down_xq_ptr,
                             scratch.exp_up.device_ptr(),
-                            scratch.top_ids.device_ptr(),
+                            decode_top_ids_ptr,
                             scratch.top_weights.device_ptr(),
                             0,
                             scratch.slot_outs.device_ptr(),
@@ -5300,6 +5975,19 @@ impl CudaMoeLayer {
                 ctx.join_aux_stream()?;
             }
 
+            // `ADR-050`: Collect CPU-computed missed expert slots into `scratch.slot_outs` BEFORE
+            // deterministic `0..ku` reduction so GPU + CPU + SharedExpert execute maximally overlapped!
+            if hybrid_dispatched && let Some(ref hyb) = scratch.hybrid_cpu_miss {
+                kernels.launch_moe_hybrid_collect_slots(
+                    ctx,
+                    hyb.mailbox.device_ptr(),
+                    hyb.cpu_out_off_bytes,
+                    hyb.d_active_seq.device_ptr(),
+                    scratch.slot_outs.device_ptr(),
+                    d,
+                )?;
+            }
+
             let opt_gate_ptr = if fuse_router_shexp_gate {
                 scratch.logits.device_ptr() + (ne * 4) as u64
             } else if sh.w_gate_inp_shexp.is_some() {
@@ -5337,6 +6025,16 @@ impl CudaMoeLayer {
                 kernels.launch_add_scaled(ctx, ffn_out_ptr, hb2_ptr, 1.0, n_tok * d)?;
             }
         } else {
+            if hybrid_dispatched && let Some(ref hyb) = scratch.hybrid_cpu_miss {
+                kernels.launch_moe_hybrid_collect_slots(
+                    ctx,
+                    hyb.mailbox.device_ptr(),
+                    hyb.cpu_out_off_bytes,
+                    hyb.d_active_seq.device_ptr(),
+                    scratch.slot_outs.device_ptr(),
+                    d,
+                )?;
+            }
             // Deterministic `0..ku` slot reduction (`[n_tok, ku, d] -> [n_tok, d]`, zero atomicAdd!)
             kernels.launch_moe_reduce_slots(
                 ctx,
@@ -5346,6 +6044,13 @@ impl CudaMoeLayer {
                 ku,
                 n_tok,
             )?;
+        }
+
+        if hybrid_dispatched
+            && let Some(ref hyb) = scratch.hybrid_cpu_miss
+            && hyb.is_non_graph_armed()
+        {
+            hyb.service_non_graph_layer(ctx)?;
         }
 
         Ok(())
@@ -5644,7 +6349,7 @@ impl LlamaCudaRunner {
         let hb2 = ctx.alloc_zeroed(MAX_CUDA_BATCH * ff_max.max(1) * 4)?;
         let xq_scratch = ctx.alloc_zeroed(MAX_CUDA_BATCH * (max_cols / 32) * BLOCK_Q8_1_BYTES)?;
 
-        let moe_scratch = if cfg.n_expert > 0 {
+        let mut moe_scratch = if cfg.n_expert > 0 {
             Some(CudaMoeScratch::alloc_with_stage(
                 &ctx,
                 cfg.n_embd,
@@ -5656,6 +6361,20 @@ impl LlamaCudaRunner {
         } else {
             None
         };
+        if let Some(ref mut ms) = moe_scratch
+            && offload_moe_count > 0
+        {
+            let mut moe_refs: Vec<&mut CudaMoeLayer> =
+                layers.iter_mut().filter_map(|l| l.moe.as_mut()).collect();
+            ms.hybrid_cpu_miss = HybridCpuMissEngine::try_new(
+                &ctx,
+                &kernels,
+                cfg.n_embd,
+                cfg.max_n_ff_exp,
+                cfg.n_expert_used,
+                &mut moe_refs,
+            )?;
+        }
 
         let spec_rows = MAX_SPEC_WINDOW + 1;
         let logits_dev = ctx.alloc_zeroed(spec_rows * cfg.vocab_size * 4)?;
@@ -6180,6 +6899,15 @@ impl LlamaCudaRunner {
                 )?;
             }
         }
+        if let Some(ref ms) = self.moe_scratch
+            && let Some(ref hyb) = ms.hybrid_cpu_miss
+        {
+            self.kernels.launch_moe_hybrid_mark_step_done(
+                &self.ctx,
+                hyb.mailbox.device_ptr(),
+                hyb.d_step_seq.device_ptr(),
+            )?;
+        }
         Ok(())
     }
 
@@ -6240,10 +6968,23 @@ impl LlamaCudaRunner {
                 })?;
                 self.decode_graphs[slot] = Some(g);
             }
+            let hybrid_step = if let Some(ref ms) = self.moe_scratch
+                && let Some(ref hyb) = ms.hybrid_cpu_miss
+            {
+                Some(hyb.arm_graph_step()?)
+            } else {
+                None
+            };
             self.decode_graphs[slot]
                 .as_ref()
                 .expect("captured decode graph")
-                .launch()
+                .launch()?;
+            if let (Some(expected_step), Some(ms)) = (hybrid_step, &self.moe_scratch)
+                && let Some(ref hyb) = ms.hybrid_cpu_miss
+            {
+                hyb.drain_until_step_done(expected_step, &self.ctx)?;
+            }
+            Ok(())
         } else {
             self.encode_chunk(1, pos, 0, false, compute_logits, compute_argmax)
         }
