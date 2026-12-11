@@ -10,6 +10,7 @@ pub mod lifecycle;
 pub mod template;
 pub mod tool_parser;
 pub mod types;
+pub mod vision;
 
 pub use engine::{
     EngineConfig, EngineError, GenerationInput, GenerationParams, ModelInfo, RequestCancelGuard,
@@ -36,3 +37,4 @@ pub use types::{
     ToolCallDelta, ToolCallFunction, ToolCallFunctionDelta, ToolChoice, ToolDefinition,
     ToolFunctionDef, Usage,
 };
+pub use vision::{PreparedPrompt, PromptSegment, decode_image_source, messages_have_images};

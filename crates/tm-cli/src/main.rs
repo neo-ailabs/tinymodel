@@ -34,7 +34,7 @@ fn print_usage() {
   tinymodel lora-merge -m <base.gguf> --lora <adapter.gguf>[:scale] -o <out.gguf> [--quant <fmt>] [--lm-head-quant <fmt>]
   tinymodel run -m <model.gguf|model.strata> [--engram <engram.strata>] [--mmproj <mmproj.gguf> --image <img.ppm|bmp>] [-md <dspark.gguf>] [--draft-max <k>] [-p <prompt> | -f <file>] [-n <tokens>] [-t <threads>] [-c <ctx>] [--kv-type f16|q8_0] [--spec off|auto|suffix|mtp] [--mtp <mtp.gguf>] [--lora <adapter.gguf>[:scale]] [--cuda | --vulkan | --metal | --gpu <cuda|vulkan|metal|cpu>] [--hybrid-cpu-miss[=auto|cpu|half|quarter|A/B[:Nt]]]
   tinymodel chat -m <model.gguf> [-s <system>] [-n <tokens>] [-t <threads>] [-c <ctx>] [--kv-type f16|q8_0] [--temp <T>] [--lora <adapter.gguf>[:scale]] [--chat-template <file.jinja>]
-  tinymodel serve -m <model.gguf> [--host 127.0.0.1] [--port 8080] [--slots 4] [-c <ctx>] [--page-size 16] [--kv-pages <N>] [--kv-type f16|q8_0] [-t <threads>] [--lora <adapter.gguf>[:scale]] [--chat-template <file.jinja>] [--model-id <name>]
+  tinymodel serve -m <model.gguf> [--mmproj <mmproj.gguf>] [--host 127.0.0.1] [--port 8080] [--slots 4] [-c <ctx>] [--page-size 16] [--kv-pages <N>] [--kv-type f16|q8_0] [-t <threads>] [--lora <adapter.gguf>[:scale]] [--chat-template <file.jinja>] [--model-id <name>] [--cuda] [--mtp <mtp.gguf>] [--spec off|auto|mtp] [--draft-max <k>]
   tinymodel bench -m <model.gguf|model.strata> [--engram <engram.strata>] [-md <dspark.gguf>] [--draft-max <k>] [-p <prompt> | -f <file>] [-n <tokens>] [-t <threads>] [-c <ctx>] [--kv-type f16|q8_0] [--spec off|auto|suffix|mtp] [--mtp <mtp.gguf>] [--lora <adapter.gguf>[:scale]] [--cuda | --vulkan | --metal | --gpu <cuda|vulkan|metal|cpu>] [--hybrid-cpu-miss[=auto|cpu|half|quarter|A/B[:Nt]]] [--json]
   tinymodel profile -m <model.gguf|model.strata> [--engram <engram.strata>] [-n <tokens>] [-t <threads>] [-c <ctx>] [--lora <adapter.gguf>[:scale]] [--cuda | --vulkan | --metal | --gpu <cuda|vulkan|metal|cpu>]
   tinymodel logits -m <model.gguf|model.strata> [--engram <engram.strata>] -o <out.bin> [-p <prompt> | --tokens 1,2,3] [-t <threads>] [-c <ctx>] [--kv-type f16|q8_0] [--lora <adapter.gguf>[:scale]] [--cuda | --vulkan | --metal | --gpu <cuda|vulkan|metal|cpu>]
@@ -7612,6 +7612,7 @@ fn cmd_serve(args: &[String]) -> Result<()> {
     let mut model_id: Option<String> = None;
     let mut prefix_cache_mib: usize = 64;
     let mut use_cuda = false;
+    let mut mmproj_path: Option<PathBuf> = None;
     let mut mtp_path: Option<PathBuf> = None;
     let mut spec_mode = SpecMode::Off;
     let mut draft_max: Option<usize> = None;
@@ -7716,6 +7717,12 @@ fn cmd_serve(args: &[String]) -> Result<()> {
             "--cuda" => {
                 use_cuda = true;
             }
+            "--mmproj" => {
+                i += 1;
+                mmproj_path = Some(PathBuf::from(
+                    args.get(i).context("missing value for --mmproj")?,
+                ));
+            }
             "--mtp" => {
                 i += 1;
                 mtp_path = Some(PathBuf::from(
@@ -7757,6 +7764,7 @@ fn cmd_serve(args: &[String]) -> Result<()> {
     cfg.prefix_cache_mib = prefix_cache_mib;
     cfg.chat_template_override = chat_template;
     cfg.use_cuda = use_cuda;
+    cfg.mmproj_path = mmproj_path;
     cfg.mtp_path = mtp_path;
     cfg.spec_draft_k =
         if cfg.mtp_path.is_some() || matches!(spec_mode, SpecMode::Mtp | SpecMode::Auto) {
@@ -7772,7 +7780,7 @@ fn cmd_serve(args: &[String]) -> Result<()> {
         .with_context(|| format!("invalid bind address '{host}:{port}'"))?;
     let api_key = tm_server::api_key_from_env();
     eprintln!(
-        "[tinymodel serve] listening on http://{addr} | backend={} device={:?} model={} arch={} ctx={} slots={} paged_kv={} tool_format={:?} auth={}",
+        "[tinymodel serve] listening on http://{addr} | backend={} device={:?} model={} arch={} ctx={} slots={} paged_kv={} vision={} tool_format={:?} auth={}",
         info.backend,
         info.device,
         info.model_id,
@@ -7780,6 +7788,7 @@ fn cmd_serve(args: &[String]) -> Result<()> {
         info.max_ctx,
         info.max_slots,
         info.uses_paged_kv,
+        info.vision,
         info.tool_format,
         if api_key.is_some() { "bearer" } else { "none" }
     );

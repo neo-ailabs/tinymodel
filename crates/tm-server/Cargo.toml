@@ -13,7 +13,9 @@ cuda = ["dep:tm-cuda"]
 
 [dependencies]
 axum = "0.8"
+base64 = "0.22"
 futures-core = "0.3"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "pnm", "gif"] }
 minijinja = { version = "3.1", features = ["builtins", "macros", "json", "loop_controls", "serde", "preserve_order"] }
 minijinja-contrib = { version = "3.1", features = ["pycompat"] }
 serde = { version = "1", features = ["derive"] }

@@ -770,3 +770,29 @@
     - **Rockchip RK3588（`4×A76 + 4×A55`，`8/16/32 GB` Linux SBC）**：端侧 `edge` 构建完全隔离 `tm-cuda`，`6.5–9.5 W` 功耗与 `aarch64` 纯静态交叉编译零回退；`new_pinned_per_core` 在 RK3588 上可精确将 `1..=4` 个工作线程 1:1 绑定到 `4×Cortex-A76` 大核（`perf_cpus = [4,5,6,7]`）避免跨核迁移。
     - **Raspberry Pi 5（`4×A76`，`4/8 GB`）**：`edge` 构建隔离 `tm-cuda` 无回归；`new_pinned_per_core` 与 `set_spin_hold` 为纯安全原子操作，不引入额外内存或平台依赖。
     - **Raspberry Pi 4B / Zero 2W（`micro` 档 `ARMv8.0 NEON`）**：`micro` 档完全隔离 `tm-cuda`，`tm-cpu` 仅增加极少量 `affinity`/`pool` 代码，纯静态 stripped 二进制维持 `≤ 2 MiB`、`0` 条 `sdot`/`smmla` 指令及生成路径零堆分配不变。
+
+## ADR-051：`tm-server` OpenAI 多模态视觉服务（`--mmproj` + Base64 `image_url`）与 `Qwen4Exp` 批处理视觉预填充（2026-12-07）
+
+- **状态**：Accepted（2026-12-07）
+- **背景**：`ADR-019` 已在 `tm-models`/`tm-runtime`/`tm-cuda` 与 `tinymodel run` 落地 4 大视觉编码器家族（含 `Qwen3-VL / Qwen3.5 / Qwen4` 的 `qwen3vl_merger` `BF16/F32` `mmproj`），但 OpenAI 兼容服务 `tm-server`（`tinymodel serve` 与 `tinymodel:cuda-offline` 容器）尚不支持 `--mmproj`、Base64 PNG/JPEG/WebP 等 `image_url` 载荷解码，以及图文交错预填充。同时在 `Qwen4-35B-A3B Q8`（`60 GB`）等 MoE 模型上，单 token 逐一调用 `forward_embed` 预填充 `576` 个视觉 token 会产生 `576` 遍稀疏专家扫描，且若未同步 MTP QSA KV 缓存会与 `SPEC_MODE=mtp` 冲突。
+- **决策**：
+  1. **100% 安全 Rust 图像解码、通用 Jinja2 占位归一化与图文分段（`crates/tm-server/src/vision.rs`、`http.rs`）**：
+     - 在 `tm-server`（完全隔离于 `micro` feature）引入纯 Rust `base64 0.22` 与 `image 0.25`（仅启用 `png`/`jpeg`/`webp`/`bmp`/`pnm`/`gif`，`default-features = false`），支持 OpenAI `image_url`（对象或字符串）、`input_image` 与 HF/Anthropic `image` 载荷的 `data:image/...;base64,...` 及裸 Base64 解码，显式拒绝离线不可达的 `http(s)://` 远程 URL；
+     - 将 `axum` 路由请求体上限由默认 `2 MiB` 提升至 `64 MiB`（`DefaultBodyLimit::max(64 * 1024 * 1024)`），避免高分辨率手机截图与多图请求触发 `413 Payload Too Large`；
+     - 未携带 `--mmproj` 启动时，收到含图请求在 HTTP 边界即时返回 `400 Bad Request`（`code="vision_not_enabled"`），不触碰引擎状态（Rule #6）；
+     - 渲染 Jinja2 模板前抽取并替换 Base64 载荷为轻量占位符（避免数十 MB 字符串在 MiniJinja 中重复拷贝），同时兼容视觉感知模板（`Qwen3.5/Qwen4` `<|vision_start|><|image_pad|><|vision_end|>`、`Gemma 3/4` `<start_of_image>`、`Pixtral` `[IMG]`、`LLaVA/SmolVLM` `<image>`）与纯文本回退模板，并仅在首段文本注入 BOS，按精确占位符切分为 `PromptSegment::{Tokens, Image}` 序列。
+  2. **启动期零显存校验 + 统一 CPU/CUDA 引擎接入（`tm-server/src/engine.rs`、`tm-cli`）**：
+     - 启动期即打开 `mmproj` `GgufFile`（只读 `mmap`，`0 MiB` 脏内存、`0 MiB` VRAM）并校验全部视觉张量及 `d_proj == n_embd`（Rule #6），在 `/health` 与 `/v1/models` 暴露 `"vision": true|false`；
+     - CPU 侧：`CpuModel::Llama` 开启 `--mmproj` 时自动走 `Session::prefill_multimodal`（不破坏无 `--mmproj` 时的多槽 CoW 分页 KV 连续批处理路径），其余架构在 `run_hybrid_session_loop` 复用 `Session::prefill_multimodal`；
+     - CUDA 侧：解耦 `run_cuda_session_loop` 的解码位置 `cur_pos` 与文本前缀缓存 `gpu_tokens`（新增 `gpu_cache_valid` 标志），多模态请求严格重置并失效文本前缀缓存，后续纯文本请求安全重建缓存。
+  3. **`Qwen4ExpCudaRunner::forward_embed_batch` 批处理视觉预填充与 MTP 同步（`tm-cuda`）**：
+     - 复用已预分配的 `cur_buf`（`MAX_CUDA_BATCH * n_embd * 4 B`）将 `576` 个视觉嵌入按 `MAX_CUDA_BATCH` 波次批量送入 `encode_chunk`，同步写入 `ple_image_token_id` 对应的 PLE 与 `self.mtp` QSA KV 缓存，消除 `576` 次单 token 专家重读并保持 `SPEC_MODE=mtp` 贪心投机兼容。
+  4. **离线 Docker 自动发现（`docker/entrypoint.sh`）**：
+     - 当挂载的 `/models` 目录存在 `mmproj*.gguf` 且未设置 `VISION=off` 时自动附加 `--mmproj`，实现 `Qwen4-35B-A3B` + `mmproj-BF16.gguf` 离线零配置识图上线。
+- **后果与全参考设备分析**：
+  - **独立 CUDA GPU 主机（`RTX 2080 Ti 22GB + 128GB RAM`、`T1000 8GB`、`T4 15GB`、`Blackwell 96GB`）**：视觉编码器在主机 CPU `mmap` 运行，占用 **`0 MiB` VRAM**（完全不挤占 `22 GB` 显存中的热专家槽位与 KV Cache）；`forward_embed_batch` 将 `Qwen4-35B-A3B` 576 视觉 token 预填充由 `576` 遍单步专家扫描压降至 `9` 个批处理 GEMM 波次，提速一个数量级且 `SPEC_MODE=mtp` 全程可用。
+  - **Apple M4（`16 GB` macOS）**：`tm-server` 纯安全 Rust 图像解码与 `Session::prefill_multimodal` 原位可用，只读 `mmap` 持有 `mmproj` 不增加常驻脏内存与 `12–22 W` 功耗基线。
+  - **Google Pixel 8（Tensor G3，`8 GB` Android）**：`edge` 档本地 `tinymodel serve --mmproj` 支持常见移动端 JPEG/PNG 拍照与截图 Base64 识图，零显存额外预留，`Q8_0` KV 下保持 `< 5 W` 功耗边界。
+  - **Rockchip RK3588（`4×A76 + 4×A55`，`8/16/32 GB` Linux SBC）**：`edge` 档单二进制可直接作为局域网视觉 + 文本 OpenAI 网关，`6.5–9.5 W` 功耗下运行 `SmolVLM`/`Qwen3.5-VL`/`Gemma 3/4` 多模态识图服务。
+  - **Raspberry Pi 5（`4×A76`，`4/8 GB`）**：`edge` 档可运行轻量 `SmolVLM`/`Qwen3.5-0.8B` 多模态服务，无任何外部 C 图像库（libpng/libjpeg）依赖，纯 Rust 静态交叉编译零负担。
+  - **Raspberry Pi 4B / Zero 2W（`micro` 档 `ARMv8.0 NEON`）**：`micro` feature 完全隔离 `tm-server` 及新增 `base64`/`image` 依赖，`micro` 纯静态 stripped ELF 严格保持 `≤ 2 MiB`、`0` 条 `sdot`/`smmla` 指令及生成热路径零堆分配不变。

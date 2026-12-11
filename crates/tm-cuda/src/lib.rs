@@ -203,6 +203,16 @@ impl CudaRunner {
         }
     }
 
+    pub fn n_embd(&self) -> usize {
+        match self {
+            CudaRunner::Llama(r) => r.cfg.n_embd,
+            CudaRunner::Qwen35(r) => r.cfg.n_embd,
+            CudaRunner::Qwen4Exp(r) => r.cfg.n_embd,
+            CudaRunner::Inkling2(r) => r.cfg.n_embd,
+            CudaRunner::Hy4(r) => r.cfg.n_embd,
+        }
+    }
+
     pub fn vram_allocated_bytes(&self) -> usize {
         match self {
             CudaRunner::Llama(r) => r.vram_bytes,
@@ -458,6 +468,43 @@ impl CudaRunner {
             CudaRunner::Inkling2(r) => r.forward_embed(embed, pos, compute_logits),
             CudaRunner::Hy4(r) => r.forward_embed(embed, pos, compute_logits),
         }
+    }
+
+    /// Evaluates `n_tokens` contiguous pre-projected embeddings (`[n_tokens, n_embd]`) starting
+    /// at `start_pos`, using batched GEMM waves on `Qwen4Exp` and sequential `forward_embed`
+    /// fallback on other architectures (`ADR-051`).
+    pub fn forward_embed_batch(
+        &mut self,
+        embeds: &[f32],
+        n_tokens: usize,
+        start_pos: usize,
+        compute_last_logits: bool,
+    ) -> Result<&[f32], CudaError> {
+        if let CudaRunner::Qwen4Exp(r) = self {
+            return r.forward_embed_batch(embeds, n_tokens, start_pos, compute_last_logits);
+        }
+        if n_tokens == 0 {
+            return self.forward_batch(&[], start_pos, false);
+        }
+        let d = self.n_embd();
+        let expected_len = n_tokens.checked_mul(d).ok_or_else(|| {
+            CudaError::InvalidDimensions("embed batch length overflow".to_string())
+        })?;
+        if embeds.len() != expected_len {
+            return Err(CudaError::InvalidDimensions(format!(
+                "invalid embed batch len {} (expected {expected_len} for {n_tokens}x{d})",
+                embeds.len()
+            )));
+        }
+        for i in 0..(n_tokens - 1) {
+            let _ = self.forward_embed(&embeds[i * d..(i + 1) * d], start_pos + i, false)?;
+        }
+        let last = n_tokens - 1;
+        self.forward_embed(
+            &embeds[last * d..(last + 1) * d],
+            start_pos + last,
+            compute_last_logits,
+        )
     }
 
     pub fn profile(

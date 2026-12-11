@@ -351,6 +351,7 @@ pub struct ModelObject {
     pub architecture: String,
     pub vocab_size: usize,
     pub max_ctx: usize,
+    pub vision: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -367,6 +368,7 @@ pub struct HealthResponse {
     pub backend: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
+    pub vision: bool,
     pub paged_kv: bool,
     pub max_slots: usize,
     pub active_requests: usize,

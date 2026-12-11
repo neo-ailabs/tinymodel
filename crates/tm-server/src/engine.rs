@@ -23,7 +23,10 @@ use tm_models::{
     DEFAULT_KV_PAGE_SIZE, LlamaModel, LlamaPagedScratch, PagedDecodeItem, PagedKvPool, Sampler,
     SamplerConfig, SeqPageTable,
 };
-use tm_runtime::{CpuModel, HoldbackStep, Session, StopHoldback, has_non_finite_logits};
+use tm_runtime::{
+    CpuModel, HoldbackStep, MultimodalChunk, Session, StopHoldback, VisionModel,
+    has_non_finite_logits,
+};
 use tm_tokenizer::Tokenizer;
 use tokio::sync::mpsc;
 
@@ -33,6 +36,10 @@ use crate::tool_parser::{
     ParseEvent, StreamingToolParser, ToolFormat, ToolParamSchemas, extract_param_schemas,
 };
 use crate::types::{ChatMessage, HealthResponse, LlamaTimings, ToolDefinition};
+use crate::vision::{
+    PreparedPrompt, PromptSegment, build_multimodal_prompt, messages_have_images,
+    prepare_messages_and_extract_images,
+};
 
 #[derive(Debug, Error)]
 pub enum EngineError {
@@ -66,6 +73,8 @@ pub struct EngineConfig {
     pub chat_template_override: Option<String>,
     /// Run inference on NVIDIA CUDA GPU (`tm-cuda`) instead of CPU.
     pub use_cuda: bool,
+    /// Optional multimodal vision projector GGUF (`mmproj*.gguf`, `ADR-019` / `ADR-051`).
+    pub mmproj_path: Option<PathBuf>,
     /// Optional external MTP draft GGUF (e.g. `mtp-Qwen4-35B-A3B-Q8_0.gguf`) for CUDA greedy speculation.
     pub mtp_path: Option<PathBuf>,
     /// Speculative draft window (`0` = off; `1..=3` enables CUDA built-in/external MTP greedy fast-path).
@@ -89,6 +98,7 @@ impl EngineConfig {
             prefill_chunk_size: 128,
             chat_template_override: None,
             use_cuda: false,
+            mmproj_path: None,
             mtp_path: None,
             spec_draft_k: 0,
         }
@@ -102,6 +112,7 @@ pub struct ModelInfo {
     pub arch: String,
     pub backend: &'static str,
     pub device: Option<String>,
+    pub vision: bool,
     pub vocab_size: usize,
     pub n_layers: usize,
     pub max_ctx: usize,
@@ -260,6 +271,7 @@ impl ServerEngineHandle {
             arch: self.info.arch.clone(),
             backend: self.info.backend,
             device: self.info.device.clone(),
+            vision: self.info.vision,
             paged_kv: self.info.uses_paged_kv,
             max_slots: self.info.max_slots,
             active_requests: self.telemetry.active_requests.load(Ordering::Relaxed),
@@ -352,11 +364,12 @@ fn prepare_prompt_and_parser(
     req: &EngineRequest,
     tok: &Tokenizer,
     tmpl: &ChatTemplateEngine,
-) -> Result<(Vec<u32>, Option<StreamingToolParser>), String> {
+    vision: Option<(&VisionModel<'_>, &ThreadPool)>,
+) -> Result<(PreparedPrompt, Option<StreamingToolParser>), String> {
     match &req.input {
         GenerationInput::RawPrompt { prompt } => {
             let ids = tok.encode(prompt, tok.add_bos);
-            Ok((ids, None))
+            Ok((PreparedPrompt::TextOnly(ids), None))
         }
         GenerationInput::Chat {
             messages,
@@ -367,15 +380,46 @@ fn prepare_prompt_and_parser(
             if messages.is_empty() {
                 return Err("messages must not be empty".to_string());
             }
-            let rendered = tmpl
-                .render(messages, tools.as_deref(), true, *enable_thinking)
-                .map_err(|e| e.to_string())?;
-            // Chat templates already inject `<|begin_of_text|>` / BOS when needed; avoid double BOS.
-            let has_bos_already = !rendered.is_empty()
-                && (rendered.starts_with("<|begin_of_text|>")
-                    || rendered.starts_with("<bos>")
-                    || rendered.starts_with("<s>"));
-            let ids = tok.encode(&rendered, tok.add_bos && !has_bos_already);
+            let has_images = messages_have_images(messages);
+            if has_images && vision.is_none() {
+                return Err(
+                    "this server was started without --mmproj; pass --mmproj <mmproj.gguf> to enable multimodal image inputs"
+                        .to_string(),
+                );
+            }
+            let (rendered, prepared) = if has_images {
+                let (vmodel, vpool) = vision.ok_or_else(|| {
+                    "this server was started without --mmproj; pass --mmproj <mmproj.gguf> to enable multimodal image inputs"
+                        .to_string()
+                })?;
+                let (sanitized_msgs, rgb_images) =
+                    prepare_messages_and_extract_images(messages, tmpl.template_source())?;
+                let rendered = tmpl
+                    .render(&sanitized_msgs, tools.as_deref(), true, *enable_thinking)
+                    .map_err(|e| e.to_string())?;
+                let kt = active_kernels();
+                let mut encoded_images = Vec::with_capacity(rgb_images.len());
+                for img in &rgb_images {
+                    let pre = img.preprocess(&vmodel.cfg);
+                    let emb = vmodel
+                        .encode(&pre, vpool, kt)
+                        .map_err(|e| format!("vision encode failed: {e}"))?;
+                    encoded_images.push(emb);
+                }
+                let prep = build_multimodal_prompt(&rendered, tok, encoded_images);
+                (rendered, prep)
+            } else {
+                let rendered = tmpl
+                    .render(messages, tools.as_deref(), true, *enable_thinking)
+                    .map_err(|e| e.to_string())?;
+                // Chat templates already inject `<|begin_of_text|>` / BOS when needed; avoid double BOS.
+                let has_bos_already = !rendered.is_empty()
+                    && (rendered.starts_with("<|begin_of_text|>")
+                        || rendered.starts_with("<bos>")
+                        || rendered.starts_with("<s>"));
+                let ids = tok.encode(&rendered, tok.add_bos && !has_bos_already);
+                (rendered, PreparedPrompt::TextOnly(ids))
+            };
             let parser = if *parse_tools {
                 let fmt = if tools.as_ref().is_some_and(|t| !t.is_empty()) {
                     tmpl.tool_format()
@@ -388,7 +432,7 @@ fn prepare_prompt_and_parser(
             } else {
                 None
             };
-            Ok((ids, parser))
+            Ok((prepared, parser))
         }
     }
 }
@@ -650,6 +694,47 @@ fn run_engine_worker(
         }
     };
 
+    let mmproj_gguf = match config.mmproj_path {
+        Some(ref mp) => match GgufFile::open(mp) {
+            Ok(g) => Some(g),
+            Err(e) => {
+                let _ = init_tx.send(Err(EngineError::ModelLoad(format!(
+                    "failed to open --mmproj '{}': {e}",
+                    mp.display()
+                ))));
+                return;
+            }
+        },
+        None => None,
+    };
+    let vision_model = match mmproj_gguf {
+        Some(ref mg) => match VisionModel::from_gguf(mg) {
+            Ok(vm) => {
+                if vm.cfg.d_proj != model.n_embd() {
+                    let _ = init_tx.send(Err(EngineError::ModelLoad(format!(
+                        "mmproj projection_dim {} does not match model n_embd {}",
+                        vm.cfg.d_proj,
+                        model.n_embd()
+                    ))));
+                    return;
+                }
+                eprintln!(
+                    "[tm-server] Vision mmproj ready: projector={:?} image_size={} patch_size={} d_proj={}",
+                    vm.cfg.projector_type, vm.cfg.image_size, vm.cfg.patch_size, vm.cfg.d_proj
+                );
+                Some(vm)
+            }
+            Err(e) => {
+                let _ = init_tx.send(Err(EngineError::ModelLoad(format!(
+                    "failed to load --mmproj vision encoder: {e}"
+                ))));
+                return;
+            }
+        },
+        None => None,
+    };
+    let has_vision = vision_model.is_some();
+
     let model_id = config.model_id.clone().unwrap_or_else(|| {
         config
             .model_path
@@ -658,12 +743,13 @@ fn run_engine_worker(
             .unwrap_or("tinymodel")
             .to_string()
     });
-    let uses_paged_kv = matches!(model, CpuModel::Llama(_));
+    let uses_paged_kv = matches!(model, CpuModel::Llama(_)) && !has_vision;
     let info = ModelInfo {
         model_id,
         arch,
         backend: "cpu",
         device: None,
+        vision: has_vision,
         vocab_size: model.vocab_size(),
         n_layers: model.n_layers(),
         max_ctx: config.max_ctx,
@@ -673,9 +759,17 @@ fn run_engine_worker(
         created_unix: now_unix_secs(),
     };
     let pool = ThreadPool::new(config.threads);
+    eprintln!(
+        "[tm-server] CPU backend ready: arch={} threads={} paged_kv={} kv={} max_ctx={} vision={has_vision}",
+        info.arch,
+        pool.num_threads(),
+        uses_paged_kv,
+        config.kv_type.as_str(),
+        config.max_ctx,
+    );
 
     match &model {
-        CpuModel::Llama(llama) => {
+        CpuModel::Llama(llama) if !has_vision => {
             let page_size = config.page_size.max(1);
             let default_pages = ((config.max_ctx * max_slots).div_ceil(page_size)).max(16);
             let total_pages = config.max_kv_pages.unwrap_or(default_pages).max(4);
@@ -713,6 +807,7 @@ fn run_engine_worker(
                 &tok,
                 &tmpl,
                 &pool,
+                vision_model.as_ref(),
                 &config,
                 cmd_rx,
                 &telemetry,
@@ -794,13 +889,21 @@ fn run_paged_llama_loop(
                 let _ = lc.cancel();
                 continue;
             }
-            let (prompt_tokens, tool_parser) = match prepare_prompt_and_parser(&req, tok, tmpl) {
+            let (prepared, tool_parser) = match prepare_prompt_and_parser(&req, tok, tmpl, None) {
                 Ok(v) => v,
                 Err(msg) => {
                     let _ = lc.fail(&msg);
                     let _ = req.tx.send(StreamEvent::Error(msg));
                     continue;
                 }
+            };
+            let PreparedPrompt::TextOnly(prompt_tokens) = prepared else {
+                let msg =
+                    "this server was started without --mmproj; pass --mmproj <mmproj.gguf> to enable multimodal image inputs"
+                        .to_string();
+                let _ = lc.fail(&msg);
+                let _ = req.tx.send(StreamEvent::Error(msg));
+                continue;
             };
             if prompt_tokens.is_empty() {
                 let msg = "rendered prompt tokenized to 0 tokens".to_string();
@@ -1033,12 +1136,14 @@ fn update_paged_telemetry(
 }
 
 /// Fallback sequential + LRU `PrefixCache` worker loop for hybrid/recurrent models
-/// (`Qwen3.5`, `Gemma 4`, `LFM2`, `Mamba2`, `Qwen4Exp`, `Inkling2`).
+/// (`Qwen3.5`, `Gemma 4`, `LFM2`, `Mamba2`, `Qwen4Exp`, `Inkling2`) and CPU multimodal models.
+#[allow(clippy::too_many_arguments)]
 fn run_hybrid_session_loop(
     session: &mut Session<'_>,
     tok: &Tokenizer,
     tmpl: &ChatTemplateEngine,
     pool: &ThreadPool,
+    vision: Option<&VisionModel<'_>>,
     config: &EngineConfig,
     cmd_rx: std::sync::mpsc::Receiver<EngineCommand>,
     telemetry: &EngineTelemetry,
@@ -1073,32 +1178,64 @@ fn run_hybrid_session_loop(
             .store(queue.len(), Ordering::Relaxed);
 
         let mut lc = RequestLifecycle::new(req.request_id.clone());
-        let (prompt_tokens, mut tool_parser) = match prepare_prompt_and_parser(&req, tok, tmpl) {
-            Ok(v) => v,
-            Err(msg) => {
-                let _ = lc.fail(&msg);
-                let _ = req.tx.send(StreamEvent::Error(msg));
-                continue;
-            }
-        };
-        if prompt_tokens.is_empty() || prompt_tokens.len() >= config.max_ctx {
+        let (prepared, mut tool_parser) =
+            match prepare_prompt_and_parser(&req, tok, tmpl, vision.map(|v| (v, pool))) {
+                Ok(v) => v,
+                Err(msg) => {
+                    let _ = lc.fail(&msg);
+                    let _ = req.tx.send(StreamEvent::Error(msg));
+                    continue;
+                }
+            };
+        let total_prompt_positions = prepared.total_positions();
+        if total_prompt_positions == 0 || total_prompt_positions >= config.max_ctx {
             let msg = format!(
                 "invalid prompt length {} (max_ctx={})",
-                prompt_tokens.len(),
-                config.max_ctx
+                total_prompt_positions, config.max_ctx
             );
             let _ = lc.fail(&msg);
             let _ = req.tx.send(StreamEvent::Error(msg));
             continue;
         }
         let _ = lc.start_prefill();
-        let rep = match session.prefill_with_cache(pool, &prompt_tokens, ckpt_every) {
-            Ok(r) => r,
-            Err(e) => {
-                let msg = e.to_string();
-                let _ = lc.fail(&msg);
-                let _ = req.tx.send(StreamEvent::Error(msg));
-                continue;
+        let (evaluated_tokens, cached_tokens, total_prompt_tokens, mut history) = match prepared {
+            PreparedPrompt::TextOnly(prompt_tokens) => {
+                match session.prefill_with_cache(pool, &prompt_tokens, ckpt_every) {
+                    Ok(r) => (
+                        r.evaluated_tokens,
+                        r.cached_tokens,
+                        r.total_tokens,
+                        prompt_tokens,
+                    ),
+                    Err(e) => {
+                        let msg = e.to_string();
+                        let _ = lc.fail(&msg);
+                        let _ = req.tx.send(StreamEvent::Error(msg));
+                        continue;
+                    }
+                }
+            }
+            PreparedPrompt::Multimodal {
+                segments,
+                total_positions,
+                history_tokens,
+            } => {
+                let chunks: Vec<MultimodalChunk<'_>> = segments
+                    .iter()
+                    .map(|seg| match seg {
+                        PromptSegment::Tokens(toks) => MultimodalChunk::Tokens(toks.as_slice()),
+                        PromptSegment::Image(vis) => MultimodalChunk::Image(vis),
+                    })
+                    .collect();
+                match session.prefill_multimodal(pool, &chunks) {
+                    Ok(pos) => (pos, 0usize, total_positions, history_tokens),
+                    Err(e) => {
+                        let msg = e.to_string();
+                        let _ = lc.fail(&msg);
+                        let _ = req.tx.send(StreamEvent::Error(msg));
+                        continue;
+                    }
+                }
             }
         };
         if has_non_finite_logits(session.logits()) {
@@ -1112,7 +1249,6 @@ fn run_hybrid_session_loop(
         let _ = lc.start_decode();
         let mut sampler = Sampler::new(req.params.sampler, session.model.vocab_size());
         let mut holdback = StopHoldback::new(&req.params.stop_strings);
-        let mut history = prompt_tokens.clone();
         let mut saw_tool_calls = false;
         let mut generated_count = 0usize;
         let mut finish_reason = FinishReason::Length;
@@ -1198,16 +1334,11 @@ fn run_hybrid_session_loop(
                 finish_reason = FinishReason::ToolCalls;
             }
             let _ = lc.complete(finish_reason);
-            let timings = build_timings(
-                rep.evaluated_tokens,
-                rep.cached_tokens,
-                generated_count,
-                &lc,
-            );
+            let timings = build_timings(evaluated_tokens, cached_tokens, generated_count, &lc);
             let _ = req.tx.send(StreamEvent::Finished {
                 finish_reason,
-                prompt_tokens: rep.total_tokens,
-                cached_tokens: rep.cached_tokens,
+                prompt_tokens: total_prompt_tokens,
+                cached_tokens,
                 completion_tokens: generated_count,
                 timings,
             });
@@ -1346,6 +1477,56 @@ fn run_cuda_engine_worker(
         return;
     }
 
+    let mmproj_gguf = match config.mmproj_path {
+        Some(ref mp) => match GgufFile::open(mp) {
+            Ok(g) => Some(g),
+            Err(e) => {
+                let _ = init_tx.send(Err(EngineError::ModelLoad(format!(
+                    "failed to open --mmproj '{}': {e}",
+                    mp.display()
+                ))));
+                return;
+            }
+        },
+        None => None,
+    };
+    let vision_model = match mmproj_gguf {
+        Some(ref mg) => match VisionModel::from_gguf(mg) {
+            Ok(vm) => {
+                if vm.cfg.d_proj != runner.n_embd() {
+                    let _ = init_tx.send(Err(EngineError::ModelLoad(format!(
+                        "mmproj projection_dim {} does not match model n_embd {}",
+                        vm.cfg.d_proj,
+                        runner.n_embd()
+                    ))));
+                    return;
+                }
+                Some(vm)
+            }
+            Err(e) => {
+                let _ = init_tx.send(Err(EngineError::ModelLoad(format!(
+                    "failed to load --mmproj vision encoder: {e}"
+                ))));
+                return;
+            }
+        },
+        None => None,
+    };
+    let has_vision = vision_model.is_some();
+    let vision_pool = vision_model
+        .as_ref()
+        .map(|_| ThreadPool::new(config.threads));
+    if let (Some(vm), Some(vp)) = (&vision_model, &vision_pool) {
+        eprintln!(
+            "[tm-server] Vision mmproj ready (zero-VRAM CPU mmap, threads={}): projector={:?} image_size={} patch_size={} d_proj={}",
+            vp.num_threads(),
+            vm.cfg.projector_type,
+            vm.cfg.image_size,
+            vm.cfg.patch_size,
+            vm.cfg.d_proj
+        );
+    }
+
     let dev = runner.device_info();
     let dev_name = dev.name.clone();
     let sm_major = dev.cc_major;
@@ -1360,7 +1541,7 @@ fn run_cuda_engine_worker(
         }
     });
     eprintln!(
-        "[tm-server] CUDA backend ready: device='{dev_name}' (sm_{sm_major}{sm_minor}) vram_alloc={vram_mib:.1} MiB weights={wmode} kv={} max_ctx={} mtp={:?} draft_k={}",
+        "[tm-server] CUDA backend ready: device='{dev_name}' (sm_{sm_major}{sm_minor}) vram_alloc={vram_mib:.1} MiB weights={wmode} kv={} max_ctx={} mtp={:?} draft_k={} vision={has_vision}",
         config.kv_type.as_str(),
         config.max_ctx,
         runner.builtin_spec_name(),
@@ -1380,6 +1561,7 @@ fn run_cuda_engine_worker(
         arch: runner.arch().to_string(),
         backend: "cuda",
         device: Some(dev_name),
+        vision: has_vision,
         vocab_size: runner.vocab_size(),
         n_layers: runner.n_layers(),
         max_ctx: config.max_ctx,
@@ -1390,7 +1572,16 @@ fn run_cuda_engine_worker(
     };
     let _ = init_tx.send(Ok(info));
 
-    run_cuda_session_loop(&mut runner, &tok, &tmpl, &config, cmd_rx, &telemetry);
+    run_cuda_session_loop(
+        &mut runner,
+        &tok,
+        &tmpl,
+        vision_model.as_ref(),
+        vision_pool.as_ref(),
+        &config,
+        cmd_rx,
+        &telemetry,
+    );
 }
 
 #[cfg(feature = "cuda")]
@@ -1429,16 +1620,20 @@ fn emit_text_through_holdback(
 }
 
 #[cfg(feature = "cuda")]
+#[allow(clippy::too_many_arguments)]
 fn run_cuda_session_loop(
     runner: &mut tm_cuda::CudaRunner,
     tok: &Tokenizer,
     tmpl: &ChatTemplateEngine,
+    vision: Option<&VisionModel<'_>>,
+    vision_pool: Option<&ThreadPool>,
     config: &EngineConfig,
     cmd_rx: std::sync::mpsc::Receiver<EngineCommand>,
     telemetry: &EngineTelemetry,
 ) {
     let mut queue: VecDeque<EngineRequest> = VecDeque::new();
     let mut gpu_tokens: Vec<u32> = Vec::with_capacity(config.max_ctx);
+    let mut gpu_cache_valid = true;
     let mut committed_buf: Vec<u32> = Vec::with_capacity(tm_models::MAX_SPEC_WINDOW + 1);
     let vocab_size = runner.vocab_size();
 
@@ -1469,95 +1664,238 @@ fn run_cuda_session_loop(
             .store(queue.len(), Ordering::Relaxed);
 
         let mut lc = RequestLifecycle::new(req.request_id.clone());
-        let (prompt_tokens, mut tool_parser) = match prepare_prompt_and_parser(&req, tok, tmpl) {
-            Ok(v) => v,
-            Err(msg) => {
-                let _ = lc.fail(&msg);
-                let _ = req.tx.send(StreamEvent::Error(msg));
-                continue;
-            }
-        };
-        if prompt_tokens.is_empty() || prompt_tokens.len() >= config.max_ctx {
+        let (prepared, mut tool_parser) =
+            match prepare_prompt_and_parser(&req, tok, tmpl, vision.zip(vision_pool)) {
+                Ok(v) => v,
+                Err(msg) => {
+                    let _ = lc.fail(&msg);
+                    let _ = req.tx.send(StreamEvent::Error(msg));
+                    continue;
+                }
+            };
+        let total_prompt_positions = prepared.total_positions();
+        if total_prompt_positions == 0 || total_prompt_positions >= config.max_ctx {
             let msg = format!(
                 "invalid prompt length {} (max_ctx={})",
-                prompt_tokens.len(),
-                config.max_ctx
+                total_prompt_positions, config.max_ctx
             );
             let _ = lc.fail(&msg);
             let _ = req.tx.send(StreamEvent::Error(msg));
             continue;
         }
+        let is_multimodal = prepared.is_multimodal();
 
         let _ = lc.start_prefill();
-        let cached_tokens = if !gpu_tokens.is_empty()
-            && prompt_tokens.len() > gpu_tokens.len()
-            && prompt_tokens.starts_with(&gpu_tokens)
-        {
-            gpu_tokens.len()
-        } else {
-            if let Err(e) = runner.reset_state() {
-                gpu_tokens.clear();
-                let msg = e.to_string();
-                let _ = lc.fail(&msg);
-                let _ = req.tx.send(StreamEvent::Error(msg));
-                continue;
-            }
-            gpu_tokens.clear();
-            0
-        };
-
-        let to_eval = &prompt_tokens[cached_tokens..];
-        let evaluated_tokens = to_eval.len();
         let mut sampler = Sampler::new(req.params.sampler, vocab_size);
-        let mut history = prompt_tokens.clone();
         let mut prefill_next_tok: Option<u32> = None;
         let mut prefill_failed = false;
+        let mut cur_pos = 0usize;
+        let cached_tokens: usize;
+        let evaluated_tokens: usize;
+        let mut history: Vec<u32>;
 
-        let mut offset = 0usize;
-        while offset < to_eval.len() {
-            if offset > 0 && (req.cancelled.load(Ordering::Acquire) || req.tx.is_closed()) {
-                let _ = runner.reset_state();
-                gpu_tokens.clear();
-                let _ = lc.cancel();
-                prefill_failed = true;
-                break;
-            }
-            let chunk_len = (to_eval.len() - offset).min(tm_cuda::llama_runner::MAX_CUDA_BATCH);
-            let chunk = &to_eval[offset..offset + chunk_len];
-            let start_pos = cached_tokens + offset;
-            let is_last = offset + chunk_len == to_eval.len();
-            match runner.forward_batch(chunk, start_pos, is_last) {
-                Ok(logits) => {
-                    gpu_tokens.extend_from_slice(chunk);
-                    if is_last {
-                        if has_non_finite_logits(logits) {
+        match prepared {
+            PreparedPrompt::TextOnly(prompt_tokens) => {
+                cached_tokens = if gpu_cache_valid
+                    && !gpu_tokens.is_empty()
+                    && prompt_tokens.len() > gpu_tokens.len()
+                    && prompt_tokens.starts_with(&gpu_tokens)
+                {
+                    gpu_tokens.len()
+                } else {
+                    if let Err(e) = runner.reset_state() {
+                        gpu_tokens.clear();
+                        gpu_cache_valid = false;
+                        let msg = e.to_string();
+                        let _ = lc.fail(&msg);
+                        let _ = req.tx.send(StreamEvent::Error(msg));
+                        continue;
+                    }
+                    gpu_tokens.clear();
+                    gpu_cache_valid = true;
+                    0
+                };
+                cur_pos = cached_tokens;
+                let to_eval = &prompt_tokens[cached_tokens..];
+                evaluated_tokens = to_eval.len();
+                history = prompt_tokens.clone();
+
+                let mut offset = 0usize;
+                while offset < to_eval.len() {
+                    if offset > 0 && (req.cancelled.load(Ordering::Acquire) || req.tx.is_closed()) {
+                        let _ = runner.reset_state();
+                        gpu_tokens.clear();
+                        gpu_cache_valid = false;
+                        let _ = lc.cancel();
+                        prefill_failed = true;
+                        break;
+                    }
+                    let chunk_len =
+                        (to_eval.len() - offset).min(tm_cuda::llama_runner::MAX_CUDA_BATCH);
+                    let chunk = &to_eval[offset..offset + chunk_len];
+                    let start_pos = cached_tokens + offset;
+                    let is_last = offset + chunk_len == to_eval.len();
+                    match runner.forward_batch(chunk, start_pos, is_last) {
+                        Ok(logits) => {
+                            gpu_tokens.extend_from_slice(chunk);
+                            cur_pos += chunk_len;
+                            if is_last {
+                                if has_non_finite_logits(logits) {
+                                    let _ = runner.reset_state();
+                                    gpu_tokens.clear();
+                                    gpu_cache_valid = false;
+                                    let msg =
+                                        "non-finite logits detected during CUDA prefill; state reset"
+                                            .to_string();
+                                    let _ = lc.fail(&msg);
+                                    let _ = req.tx.send(StreamEvent::Error(msg));
+                                    prefill_failed = true;
+                                    break;
+                                }
+                                prefill_next_tok = Some(sampler.sample_with_bias(
+                                    logits,
+                                    &history,
+                                    &req.params.logit_bias,
+                                ));
+                            }
+                        }
+                        Err(e) => {
                             let _ = runner.reset_state();
                             gpu_tokens.clear();
-                            let msg = "non-finite logits detected during CUDA prefill; state reset"
-                                .to_string();
+                            gpu_cache_valid = false;
+                            let msg = e.to_string();
                             let _ = lc.fail(&msg);
                             let _ = req.tx.send(StreamEvent::Error(msg));
                             prefill_failed = true;
                             break;
                         }
-                        prefill_next_tok = Some(sampler.sample_with_bias(
-                            logits,
-                            &history,
-                            &req.params.logit_bias,
-                        ));
                     }
+                    offset += chunk_len;
                 }
-                Err(e) => {
-                    let _ = runner.reset_state();
+            }
+            PreparedPrompt::Multimodal {
+                segments,
+                total_positions,
+                history_tokens,
+            } => {
+                if let Err(e) = runner.reset_state() {
                     gpu_tokens.clear();
+                    gpu_cache_valid = false;
                     let msg = e.to_string();
                     let _ = lc.fail(&msg);
                     let _ = req.tx.send(StreamEvent::Error(msg));
-                    prefill_failed = true;
-                    break;
+                    continue;
+                }
+                gpu_tokens.clear();
+                gpu_cache_valid = false;
+                cached_tokens = 0;
+                evaluated_tokens = total_positions;
+                history = history_tokens;
+
+                for seg in &segments {
+                    if cur_pos > 0 && (req.cancelled.load(Ordering::Acquire) || req.tx.is_closed())
+                    {
+                        let _ = runner.reset_state();
+                        let _ = lc.cancel();
+                        prefill_failed = true;
+                        break;
+                    }
+                    match seg {
+                        PromptSegment::Tokens(toks) => {
+                            let mut offset = 0usize;
+                            while offset < toks.len() {
+                                if cur_pos > 0
+                                    && (req.cancelled.load(Ordering::Acquire) || req.tx.is_closed())
+                                {
+                                    let _ = runner.reset_state();
+                                    let _ = lc.cancel();
+                                    prefill_failed = true;
+                                    break;
+                                }
+                                let chunk_len = (toks.len() - offset)
+                                    .min(tm_cuda::llama_runner::MAX_CUDA_BATCH);
+                                let chunk = &toks[offset..offset + chunk_len];
+                                let is_last = cur_pos + chunk_len == total_positions;
+                                match runner.forward_batch(chunk, cur_pos, is_last) {
+                                    Ok(logits) => {
+                                        cur_pos += chunk_len;
+                                        if is_last {
+                                            if has_non_finite_logits(logits) {
+                                                let _ = runner.reset_state();
+                                                let msg =
+                                                    "non-finite logits detected during CUDA multimodal prefill; state reset"
+                                                        .to_string();
+                                                let _ = lc.fail(&msg);
+                                                let _ = req.tx.send(StreamEvent::Error(msg));
+                                                prefill_failed = true;
+                                                break;
+                                            }
+                                            prefill_next_tok = Some(sampler.sample_with_bias(
+                                                logits,
+                                                &history,
+                                                &req.params.logit_bias,
+                                            ));
+                                        }
+                                    }
+                                    Err(e) => {
+                                        let _ = runner.reset_state();
+                                        let msg = e.to_string();
+                                        let _ = lc.fail(&msg);
+                                        let _ = req.tx.send(StreamEvent::Error(msg));
+                                        prefill_failed = true;
+                                        break;
+                                    }
+                                }
+                                offset += chunk_len;
+                            }
+                            if prefill_failed {
+                                break;
+                            }
+                        }
+                        PromptSegment::Image(vis) => {
+                            if vis.n_tokens == 0 {
+                                continue;
+                            }
+                            let is_last = cur_pos + vis.n_tokens == total_positions;
+                            match runner.forward_embed_batch(
+                                &vis.embeddings,
+                                vis.n_tokens,
+                                cur_pos,
+                                is_last,
+                            ) {
+                                Ok(logits) => {
+                                    cur_pos += vis.n_tokens;
+                                    if is_last {
+                                        if has_non_finite_logits(logits) {
+                                            let _ = runner.reset_state();
+                                            let msg =
+                                                "non-finite logits detected during CUDA vision prefill; state reset"
+                                                    .to_string();
+                                            let _ = lc.fail(&msg);
+                                            let _ = req.tx.send(StreamEvent::Error(msg));
+                                            prefill_failed = true;
+                                            break;
+                                        }
+                                        prefill_next_tok = Some(sampler.sample_with_bias(
+                                            logits,
+                                            &history,
+                                            &req.params.logit_bias,
+                                        ));
+                                    }
+                                }
+                                Err(e) => {
+                                    let _ = runner.reset_state();
+                                    let msg = e.to_string();
+                                    let _ = lc.fail(&msg);
+                                    let _ = req.tx.send(StreamEvent::Error(msg));
+                                    prefill_failed = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
                 }
             }
-            offset += chunk_len;
         }
         if prefill_failed {
             continue;
@@ -1573,8 +1911,10 @@ fn run_cuda_session_loop(
         let mut finish_reason = FinishReason::Length;
         let mut failed = false;
         let pure_greedy = is_pure_greedy_params(&req.params);
-        let use_mtp =
-            pure_greedy && config.spec_draft_k > 0 && runner.builtin_spec_name().is_some();
+        let use_mtp = pure_greedy
+            && config.spec_draft_k > 0
+            && runner.builtin_spec_name().is_some()
+            && (!is_multimodal || matches!(runner, tm_cuda::CudaRunner::Qwen4Exp(_)));
 
         while generated_count < req.params.max_tokens {
             if req.cancelled.load(Ordering::Acquire) || req.tx.is_closed() {
@@ -1599,12 +1939,12 @@ fn run_cuda_session_loop(
                 finish_reason = FinishReason::Stop;
                 break;
             }
-            if generated_count >= req.params.max_tokens || gpu_tokens.len() >= config.max_ctx {
+            if generated_count >= req.params.max_tokens || cur_pos >= config.max_ctx {
                 finish_reason = FinishReason::Length;
                 break;
             }
 
-            let pos = gpu_tokens.len();
+            let pos = cur_pos;
             if use_mtp {
                 let rem_gen = req.params.max_tokens - generated_count;
                 let rem_ctx = config.max_ctx.saturating_sub(pos + 1);
@@ -1617,14 +1957,21 @@ fn run_cuda_session_loop(
                     match runner.spec_step_builtin_greedy(next_tok, pos, ask_k, &mut committed_buf)
                     {
                         Ok(_) if !committed_buf.is_empty() => {
-                            gpu_tokens.push(next_tok);
+                            cur_pos += 1;
+                            if gpu_cache_valid {
+                                gpu_tokens.push(next_tok);
+                            }
                             let last_idx = committed_buf.len() - 1;
                             let mut stopped_mid = false;
                             for &ct in &committed_buf[..last_idx] {
-                                gpu_tokens.push(ct);
+                                cur_pos += 1;
+                                if gpu_cache_valid {
+                                    gpu_tokens.push(ct);
+                                }
                                 if tok.is_stop_token(ct) {
                                     finish_reason = FinishReason::Stop;
                                     gpu_tokens.clear();
+                                    gpu_cache_valid = false;
                                     stopped_mid = true;
                                     break;
                                 }
@@ -1640,12 +1987,14 @@ fn run_cuda_session_loop(
                                 ) {
                                     finish_reason = FinishReason::Stop;
                                     gpu_tokens.clear();
+                                    gpu_cache_valid = false;
                                     stopped_mid = true;
                                     break;
                                 }
                                 if generated_count >= req.params.max_tokens {
                                     finish_reason = FinishReason::Length;
                                     gpu_tokens.clear();
+                                    gpu_cache_valid = false;
                                     stopped_mid = true;
                                     break;
                                 }
@@ -1659,6 +2008,7 @@ fn run_cuda_session_loop(
                         Ok(_) => {
                             let _ = runner.reset_state();
                             gpu_tokens.clear();
+                            gpu_cache_valid = false;
                             let msg = "CUDA MTP step returned empty commit window".to_string();
                             let _ = lc.fail(&msg);
                             let _ = req.tx.send(StreamEvent::Error(msg));
@@ -1668,6 +2018,7 @@ fn run_cuda_session_loop(
                         Err(e) => {
                             let _ = runner.reset_state();
                             gpu_tokens.clear();
+                            gpu_cache_valid = false;
                             let msg = e.to_string();
                             let _ = lc.fail(&msg);
                             let _ = req.tx.send(StreamEvent::Error(msg));
@@ -1681,12 +2032,16 @@ fn run_cuda_session_loop(
             if pure_greedy {
                 match runner.forward_token_greedy(next_tok, pos) {
                     Ok(sampled) => {
-                        gpu_tokens.push(next_tok);
+                        cur_pos += 1;
+                        if gpu_cache_valid {
+                            gpu_tokens.push(next_tok);
+                        }
                         next_tok = sampled;
                     }
                     Err(e) => {
                         let _ = runner.reset_state();
                         gpu_tokens.clear();
+                        gpu_cache_valid = false;
                         let msg = e.to_string();
                         let _ = lc.fail(&msg);
                         let _ = req.tx.send(StreamEvent::Error(msg));
@@ -1700,6 +2055,7 @@ fn run_cuda_session_loop(
                         if has_non_finite_logits(logits) {
                             let _ = runner.reset_state();
                             gpu_tokens.clear();
+                            gpu_cache_valid = false;
                             let msg = "non-finite logits detected during CUDA decode; state reset"
                                 .to_string();
                             let _ = lc.fail(&msg);
@@ -1707,13 +2063,17 @@ fn run_cuda_session_loop(
                             failed = true;
                             break;
                         }
-                        gpu_tokens.push(next_tok);
+                        cur_pos += 1;
+                        if gpu_cache_valid {
+                            gpu_tokens.push(next_tok);
+                        }
                         next_tok =
                             sampler.sample_with_bias(logits, &history, &req.params.logit_bias);
                     }
                     Err(e) => {
                         let _ = runner.reset_state();
                         gpu_tokens.clear();
+                        gpu_cache_valid = false;
                         let msg = e.to_string();
                         let _ = lc.fail(&msg);
                         let _ = req.tx.send(StreamEvent::Error(msg));
@@ -1745,7 +2105,7 @@ fn run_cuda_session_loop(
             let timings = build_timings(evaluated_tokens, cached_tokens, generated_count, &lc);
             let _ = req.tx.send(StreamEvent::Finished {
                 finish_reason,
-                prompt_tokens: prompt_tokens.len(),
+                prompt_tokens: total_prompt_positions,
                 cached_tokens,
                 completion_tokens: generated_count,
                 timings,

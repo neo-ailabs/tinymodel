@@ -40,6 +40,8 @@ pub struct ThreadPool {
 
 impl ThreadPool {
     /// Creates a pool with `n_threads` total execution threads (including the caller).
+    /// Passing `0` automatically selects `crate::affinity::recommended_threads()` (all physical
+    /// performance cores, excluding SMT sibling threads and heterogeneous LITTLE cores).
     /// On heterogeneous Linux/Android SoCs (e.g. Pixel 8, RK3588), automatically pins
     /// caller and worker threads to performance cores unless already pinned via `taskset`.
     pub fn new(n_threads: usize) -> Self {
@@ -55,7 +57,12 @@ impl ThreadPool {
     }
 
     fn build(n_threads: usize, pin_per_core: bool) -> Self {
-        let n_threads = n_threads.max(1);
+        let n_threads = if n_threads == 0 {
+            crate::affinity::recommended_threads()
+        } else {
+            n_threads
+        }
+        .max(1);
         if pin_per_core {
             crate::affinity::pin_current_thread_to_perf_slot(0, n_threads);
         } else {
@@ -408,5 +415,15 @@ mod tests {
         for (i, &v) in buf.iter().enumerate() {
             assert_eq!(v, i * 3 + 1);
         }
+    }
+
+    #[test]
+    fn thread_pool_zero_uses_recommended_threads() {
+        let expected = crate::affinity::recommended_threads().max(1);
+        let auto_pool = ThreadPool::new(0);
+        assert_eq!(auto_pool.num_threads(), expected);
+
+        let single_pool = ThreadPool::new(1);
+        assert_eq!(single_pool.num_threads(), 1);
     }
 }

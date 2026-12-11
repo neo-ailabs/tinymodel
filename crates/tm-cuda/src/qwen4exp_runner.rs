@@ -5472,6 +5472,134 @@ impl Qwen4ExpCudaRunner {
         Ok(&self.logits_host)
     }
 
+    /// Evaluates a contiguous batch of `n_tokens` pre-projected embeddings (e.g. visual tokens
+    /// from `VisionModel::encode`) in `MAX_CUDA_BATCH` waves while keeping PLE and optional MTP
+    /// QSA KV caches synchronized (`ADR-051`).
+    pub fn forward_embed_batch(
+        &mut self,
+        embeds: &[f32],
+        n_tokens: usize,
+        start_pos: usize,
+        compute_last_logits: bool,
+    ) -> Result<&[f32], CudaError> {
+        if n_tokens == 0 {
+            return Ok(&self.logits_host);
+        }
+        let d = self.cfg.n_embd;
+        let expected_len = n_tokens.checked_mul(d).ok_or_else(|| {
+            CudaError::InvalidDimensions("embed batch length overflow".to_string())
+        })?;
+        if embeds.len() != expected_len {
+            return Err(CudaError::InvalidDimensions(format!(
+                "invalid embed batch len {} (expected {expected_len} for {n_tokens}x{d})",
+                embeds.len()
+            )));
+        }
+        let end_pos = start_pos.checked_add(n_tokens).ok_or_else(|| {
+            CudaError::InvalidDimensions("embed batch position overflow".to_string())
+        })?;
+        if end_pos > self.max_ctx {
+            return Err(CudaError::InvalidDimensions(format!(
+                "embed batch end {end_pos} exceeds max_ctx {}",
+                self.max_ctx
+            )));
+        }
+        let img_ids = [self.cfg.ple_image_token_id; MAX_CUDA_BATCH];
+        let hc_dim = self.cfg.hc_count * self.cfg.n_embd;
+        let mut off = 0usize;
+        while off < n_tokens {
+            let chunk_n = (n_tokens - off).min(MAX_CUDA_BATCH);
+            let is_last = off + chunk_n == n_tokens;
+            let chunk_ids = &img_ids[..chunk_n];
+            self.cur_buf
+                .copy_from_f32(&embeds[off * d..(off + chunk_n) * d])?;
+            self.stage_ple_to_gpu(chunk_ids, start_pos + off)?;
+            self.encode_chunk(
+                chunk_n,
+                start_pos + off,
+                0,
+                true,
+                compute_last_logits && is_last,
+                false,
+            )?;
+
+            if let Some(ref mtp) = self.mtp {
+                // Keep MTP QSA KV cache synchronized across visual token spans.
+                if start_pos + off > 0 {
+                    if mtp.n_fix > 0 {
+                        let nf = mtp.n_fix;
+                        self.pinned_ids.write_u32_at(0, &mtp.fix_tokens[..nf]);
+                        self.token_ids_buf.copy_from_pinned_async(
+                            0,
+                            &self.pinned_ids,
+                            0,
+                            nf * 4,
+                        )?;
+                        self.encode_mtp_chunk(
+                            mtp,
+                            mtp.fix_seeds.device_ptr(),
+                            self.token_ids_buf.device_ptr(),
+                            nf,
+                            (start_pos + off - 1).saturating_sub(nf),
+                            0,
+                            0,
+                        )?;
+                    }
+                    self.pinned_ids.write_u32_at(0, &chunk_ids[..1]);
+                    self.token_ids_buf
+                        .copy_from_pinned_async(0, &self.pinned_ids, 0, 4)?;
+                    self.encode_mtp_chunk(
+                        mtp,
+                        mtp.hlast_hc.device_ptr(),
+                        self.token_ids_buf.device_ptr(),
+                        1,
+                        start_pos + off - 1,
+                        0,
+                        0,
+                    )?;
+                }
+                if chunk_n >= 2 {
+                    self.pinned_ids.write_u32_at(0, &chunk_ids[1..]);
+                    self.token_ids_buf.copy_from_pinned_async(
+                        0,
+                        &self.pinned_ids,
+                        0,
+                        (chunk_n - 1) * 4,
+                    )?;
+                    self.encode_mtp_chunk(
+                        mtp,
+                        mtp.trunk_hc_hist.device_ptr(),
+                        self.token_ids_buf.device_ptr(),
+                        chunk_n - 1,
+                        start_pos + off,
+                        0,
+                        0,
+                    )?;
+                }
+                let last_src = mtp.trunk_hc_hist.device_ptr() + ((chunk_n - 1) * hc_dim * 4) as u64;
+                self.kernels.launch_copy_2d_rows(
+                    &self.ctx,
+                    mtp.hlast_hc.device_ptr(),
+                    last_src,
+                    hc_dim,
+                    hc_dim,
+                    hc_dim,
+                    1,
+                )?;
+            }
+            if let Some(ref mut mtp) = self.mtp {
+                mtp.n_fix = 0;
+            }
+            off += chunk_n;
+        }
+        if compute_last_logits {
+            self.logits_dev.copy_to_f32(&mut self.logits_host)?;
+        } else {
+            self.ctx.synchronize()?;
+        }
+        Ok(&self.logits_host)
+    }
+
     pub fn profile(
         &mut self,
         n_runs: usize,

@@ -11,7 +11,7 @@ services:
     ports:
       - "8080:8080"
     volumes:
-      # Replace with your local Qwen4-35B-A3B-UD-Q8_K_XL directory (containing both shards)
+      # Replace with your local Qwen4-35B-A3B-UD-Q8_K_XL directory (both shards + optional mmproj-BF16.gguf)
       - /data/models/Qwen4-35B-A3B-UD-Q8_K_XL:/models:ro
     environment:
       BACKEND: cuda
@@ -19,6 +19,10 @@ services:
       PORT: "8080"
       CTX_SIZE: "8192"
       KV_TYPE: "q8_0"
+      # Multimodal vision: automatically enables --mmproj when mmproj*.gguf exists in /models
+      # Set MMPROJ_PATH to pick a specific file, or VISION: "off" to disable vision loading.
+      # MMPROJ_PATH: "/models/mmproj-BF16.gguf"
+      # VISION: "off"
       # Optional: set TM_API_KEY to enforce Authorization: Bearer <key>
       # TM_API_KEY: "sk-your-secret-key"
       # Optional: enable built-in nextn MTP greedy acceleration (for temperature=0 requests)

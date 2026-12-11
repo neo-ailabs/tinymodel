@@ -67,6 +67,27 @@ if [ -n "${CHAT_TEMPLATE:-}" ]; then
     ARGS+=(--chat-template "$CHAT_TEMPLATE")
 fi
 
+# Auto-discover mmproj*.gguf inside /models unless MMPROJ_PATH is explicit or VISION=off
+MMPROJ_PATH="${MMPROJ_PATH:-}"
+if [ "${VISION:-auto}" != "off" ] && [ "${VISION:-auto}" != "0" ] && [ "${VISION:-auto}" != "false" ]; then
+    if [ -z "$MMPROJ_PATH" ]; then
+        MMPROJ_PATH="$(find /models -maxdepth 3 -type f \( -iname 'mmproj*.gguf' -o -iname '*mmproj*.gguf' \) 2>/dev/null | sort | head -n 1 || true)"
+    fi
+    if [ -n "$MMPROJ_PATH" ]; then
+        if [ ! -f "$MMPROJ_PATH" ]; then
+            echo "[tinymodel-docker] ERROR: MMPROJ_PATH='${MMPROJ_PATH}' does not exist." >&2
+            exit 2
+        fi
+        ARGS+=(--mmproj "$MMPROJ_PATH")
+    fi
+else
+    MMPROJ_PATH=""
+fi
+
+if [ -n "${THREADS:-}" ]; then
+    ARGS+=(-t "$THREADS")
+fi
+
 if [ "$RESOLVED_BACKEND" = "cuda" ]; then
     MEMLOCK_KB="$(ulimit -l 2>/dev/null || echo "unknown")"
     if [ "$MEMLOCK_KB" != "unlimited" ] && [ "$MEMLOCK_KB" != "unknown" ]; then
@@ -80,10 +101,8 @@ if [ "$RESOLVED_BACKEND" = "cuda" ]; then
     elif [ "${SPEC_MODE:-off}" != "off" ]; then
         ARGS+=(--spec "${SPEC_MODE}" --draft-max "${DRAFT_MAX:-2}")
     fi
-else
-    ARGS+=(-t "${THREADS:-16}")
 fi
 
-echo "[tinymodel-docker] backend=${RESOLVED_BACKEND} model=${MODEL_PATH}" >&2
+echo "[tinymodel-docker] backend=${RESOLVED_BACKEND} model=${MODEL_PATH} mmproj=${MMPROJ_PATH:-none}" >&2
 echo "[tinymodel-docker] exec: ${BIN} ${ARGS[*]} $*" >&2
 exec "$BIN" "${ARGS[@]}" "$@"

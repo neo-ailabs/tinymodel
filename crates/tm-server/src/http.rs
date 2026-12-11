@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
-use axum::extract::{Request, State};
+use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -54,6 +54,8 @@ pub fn build_router(engine: ServerEngineHandle, api_key: Option<String>) -> Rout
     Router::new()
         .route("/health", get(handle_health))
         .nest("/v1", v1)
+        // Allow up to 64 MiB JSON payloads for high-resolution Base64 multimodal image requests.
+        .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
         .with_state(state)
 }
 
@@ -182,6 +184,7 @@ async fn handle_models(State(state): State<HttpState>) -> Response {
             architecture: info.arch.clone(),
             vocab_size: info.vocab_size,
             max_ctx: info.max_ctx,
+            vision: info.vision,
         }],
     })
     .into_response()
@@ -266,6 +269,15 @@ async fn handle_chat_completions(
             "invalid_request_error",
             "empty_messages",
             "messages must not be empty".to_string(),
+        );
+    }
+    if crate::vision::messages_have_images(&req.messages) && !state.engine.info().vision {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "vision_not_enabled",
+            "this server was started without --mmproj; pass --mmproj <mmproj.gguf> to enable multimodal image inputs"
+                .to_string(),
         );
     }
     let disable_tools = matches!(&req.tool_choice, Some(ToolChoice::Mode(m)) if m == "none");
